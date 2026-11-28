@@ -1,6 +1,9 @@
 package net.yudichev.jiotty.common.async;
 
+import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.MutableReference;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
@@ -15,6 +18,8 @@ import static java.util.concurrent.CompletableFuture.failedFuture;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class TaskExecutorTest {
+    private static final Logger logger = LogManager.getLogger(TaskExecutorTest.class);
+
     private final ProgrammableClock clock = new ProgrammableClock();
     private final RejectingSchedulingExecutor executor = new RejectingSchedulingExecutor(clock.createSingleThreadedSchedulingExecutor("test"));
     private final SchedulingExecutor plainExecutor = clock.createSingleThreadedSchedulingExecutor("plain");
@@ -129,6 +134,20 @@ class TaskExecutorTest {
         assertThat(source).isNotDone();
         source.complete("value");
         assertThat(source).isCompletedWithValue("value");
+    }
+
+    /// A resource assigned by a task that is queued ahead of [TaskExecutor#executeClose] is closed, and a resource that no task assigns is skipped.
+    @Test
+    void executeCloseReadsTheResourcesWhenTheCloseRuns() {
+        List<String> closedResourceNames = new ArrayList<>();
+        var assignedResource = new MutableReference<@Nullable Closeable>();
+        var unassignedResource = new MutableReference<@Nullable Closeable>();
+        plainExecutor.execute("assign", () -> assignedResource.set(() -> closedResourceNames.add("assigned")));
+
+        plainExecutor.executeClose("teardown", logger, assignedResource::get, unassignedResource::get);
+        clock.tick();
+
+        assertThat(closedResourceNames).containsExactly("assigned");
     }
 
     /// @param value   the source's value, or `null` when the source failed

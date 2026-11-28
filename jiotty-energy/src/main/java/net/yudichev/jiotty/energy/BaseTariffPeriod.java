@@ -15,6 +15,9 @@ interface BaseTariffPeriod {
     /// Empty while the supplier has set no end date.
     Optional<Instant> to();
 
+    /// The name of the tariff's product, as the supplier displays it, such as `Intelligent Octopus Go`.
+    String productName();
+
     TariffPricing pricing();
 
     /// Whether the supplier controls the charging of the customer's car on this tariff, as on Intelligent Octopus Go.

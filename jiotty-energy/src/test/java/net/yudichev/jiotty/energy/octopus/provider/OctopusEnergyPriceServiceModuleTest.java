@@ -29,6 +29,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -38,11 +40,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.DoubleSupplier;
+import java.util.function.UnaryOperator;
+import java.util.stream.Stream;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
@@ -52,6 +57,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class OctopusEnergyPriceServiceModuleTest {
+    private static final Duration ACCOUNT_POLL_INTERVAL = Duration.ofHours(1);
+
     private final List<LifecycleComponent> startedComponents = new ArrayList<>();
     private final ProgrammableClock clock = new ProgrammableClock();
     @Mock
@@ -104,7 +111,7 @@ class OctopusEnergyPriceServiceModuleTest {
         when(accountService.getAccount()).thenReturn(completedFuture(OctopusAccountData.builder().build()));
         startAndSubscribeToAuthState(builder()
                                              .setAccountService(literally(accountService))
-                                             .withAccountPollInterval(literally(interval))
+                                             .setAccountPollInterval(literally(interval))
                                              .build());
         clock.tick();
 
@@ -145,17 +152,31 @@ class OctopusEnergyPriceServiceModuleTest {
         assertThatThrownBy(() -> builder().build()).isInstanceOf(IllegalArgumentException.class);
     }
 
-    @Test
-    void build_refusesNoForwardWindow() {
-        OctopusEnergyPriceServiceModule.Builder builder = OctopusEnergyPriceServiceModule.builder().setAccountService(literally(accountService));
+    @ParameterizedTest(name = "{1}")
+    @MethodSource
+    void build_refusesAMissingRequiredSetting(UnaryOperator<OctopusEnergyPriceServiceModule.Builder> setTheOtherSetting, String expectedMessage) {
+        OctopusEnergyPriceServiceModule.Builder builder =
+                setTheOtherSetting.apply(OctopusEnergyPriceServiceModule.builder().setAccountService(literally(accountService)));
 
-        assertThatThrownBy(builder::build).isInstanceOf(NullPointerException.class).hasMessage("setForwardWindow was not called");
+        assertThatThrownBy(builder::build).isInstanceOf(NullPointerException.class).hasMessage(expectedMessage);
+    }
+
+    static Stream<Arguments> build_refusesAMissingRequiredSetting() {
+        return Stream.of(arguments(setting(builder -> builder.setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))),
+                                   "setForwardWindow was not called"),
+                         arguments(setting(builder -> builder.setForwardWindow(literally(TestPrices.FORWARD_WINDOW))),
+                                   "setAccountPollInterval was not called"));
+    }
+
+    private static UnaryOperator<OctopusEnergyPriceServiceModule.Builder> setting(UnaryOperator<OctopusEnergyPriceServiceModule.Builder> setting) {
+        return setting;
     }
 
     @Test
     void nonPositiveForwardWindow_failsTheStart() {
         ExposedKeyModule<EnergyProviderService> module = OctopusEnergyPriceServiceModule.builder()
                                                                                         .setAccountService(literally(accountService))
+                                                                                        .setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))
                                                                                         .setForwardWindow(literally(Duration.ZERO))
                                                                                         .build();
 
@@ -164,7 +185,9 @@ class OctopusEnergyPriceServiceModuleTest {
     }
 
     private static OctopusEnergyPriceServiceModule.Builder builder() {
-        return OctopusEnergyPriceServiceModule.builder().setForwardWindow(literally(TestPrices.FORWARD_WINDOW));
+        return OctopusEnergyPriceServiceModule.builder()
+                                              .setForwardWindow(literally(TestPrices.FORWARD_WINDOW))
+                                              .setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL));
     }
 
     private static OctopusEnergyPriceServiceModule.Builder withOneCredential(OctopusEnergyPriceServiceModule.Builder builder, boolean apiKey) {

@@ -59,9 +59,11 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
@@ -90,7 +92,6 @@ import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 final class OctopusEnergyProviderService extends BaseGraphBasedServer implements EnergyProviderService {
     private static final Logger logger = LogManager.getLogger(OctopusEnergyProviderService.class);
 
-    public static final Duration DEFAULT_ACCOUNT_POLL_INTERVAL = Duration.ofHours(12);
     /// What a panic of the graph is reported to the [TaskFailureReporter] as.
     static final String GRAPH_TASK_NAME = "Running the Octopus provider graph";
     /// How far back [#latestConsumptionInstant] looks for the most recent published consumption slot. This bounds the search, not a lag assumption: it
@@ -139,7 +140,8 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     /// Created in [#createNodes]; `null` until then, and from a panic until the graph is next created.
     private @Nullable PublishedNodes publishedNodes;
 
-    /// @param forwardWindow how far ahead of now the agreements are joined; a non-positive value fails the construction
+    /// @param forwardWindow       how far ahead of now the agreements are joined; a non-positive value fails the construction
+    /// @param accountPollInterval the interval between account fetches; a non-positive value fails the construction
     @Inject
     public OctopusEnergyProviderService(@ExecutorProvider Provider<SchedulingExecutor> executorProvider,
                                         CurrentDateTimeProvider timeProvider,
@@ -147,6 +149,7 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
                                         OctopusEnergy octopusEnergy,
                                         @Dependency Provider<OctopusAccountService> accountServiceProvider,
                                         @ForwardWindow Duration forwardWindow,
+                                        @AccountNodeImpl.AccountPollInterval Duration accountPollInterval,
                                         TimeSeriesCache cache,
                                         TaskFailureReporter taskFailureReporter,
                                         AccountNodeImpl.Factory accountNodeFactory,
@@ -156,6 +159,7 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
                                         JoinedPricesNodeImpl.Factory joinedPricesNodeFactory) {
         super(executorProvider, timeProvider, backoffRng);
         checkArgument(forwardWindow.isPositive(), "forwardWindow must be positive: %s", forwardWindow);
+        checkArgument(accountPollInterval.isPositive(), "accountPollInterval must be positive: %s", accountPollInterval);
         this.octopusEnergy = checkNotNull(octopusEnergy);
         this.accountServiceProvider = checkNotNull(accountServiceProvider);
         this.cache = checkNotNull(cache);
@@ -187,49 +191,60 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     @Override
     public Optional<PriceResult> getPrices() {
         // Approved poll: EnergyPriceService.getPrices().
-        return whenStartedAndNotLifecycling(() -> Optional.ofNullable(priceResult.get()));
+        return whenStartedOr(() -> Optional.ofNullable(priceResult.get()), Optional::empty, "getPrices");
     }
 
     @Override
     public Closeable subscribeToPrices(Consumer<PriceResult> consumer) {
-        return whenStartedAndNotLifecycling(() -> priceResult.subscribe(filtering(consumer, Objects::nonNull)));
+        return whenStartedOr(() -> priceResult.subscribe(filtering(consumer, Objects::nonNull)), Closeable::noop, "subscribeToPrices");
     }
 
     @Override
     public Closeable subscribeToNextRefreshTime(Consumer<Instant> consumer) {
-        return whenStartedAndNotLifecycling(() -> nextRefreshTime.subscribe(executor(), filtering(consumer, Objects::nonNull)));
+        return whenStartedOr(() -> nextRefreshTime.subscribe(executor(), filtering(consumer, Objects::nonNull)),
+                             Closeable::noop,
+                             "subscribeToNextRefreshTime");
     }
 
     @Override
     public Closeable subscribeToTariffTimeline(Consumer<TariffTimeline> consumer) {
-        return whenStartedAndNotLifecycling(() -> tariffTimeline.subscribe(executor(), filtering(consumer, Objects::nonNull)));
+        return whenStartedOr(() -> tariffTimeline.subscribe(executor(), filtering(consumer, Objects::nonNull)),
+                             Closeable::noop,
+                             "subscribeToTariffTimeline");
     }
 
     @Override
     public Closeable subscribeToAuthState(Consumer<AuthState> consumer) {
-        return whenStartedAndNotLifecycling(() -> accountService.subscribeToAuthState(consumer));
+        return whenStartedOr(() -> accountService.subscribeToAuthState(consumer), Closeable::noop, "subscribeToAuthState");
     }
 
     @Override
     public Closeable subscribeToAccountDetails(Consumer<AccountFetchResult> consumer) {
-        return whenStartedAndNotLifecycling(() -> accountResult.subscribe(executor(), filtering(consumer, Objects::nonNull)));
+        return whenStartedOr(() -> accountResult.subscribe(executor(), filtering(consumer, Objects::nonNull)),
+                             Closeable::noop,
+                             "subscribeToAccountDetails");
     }
 
     @Override
     public CompletableFuture<ImmutableMap<Instant, ConsumptionRow>> queryConsumption(String userId, String mpan, String meterSerial, Instant from, Instant to) {
-        return whenStartedAndNotLifecycling(() -> OctopusStreams.consumptionStream(cache, accountService, userId, mpan, meterSerial).readRange(from, to));
+        return whenStartedOr(() -> OctopusStreams.consumptionStream(cache, accountService, userId, mpan, meterSerial).readRange(from, to),
+                             CompletableFuture::new,
+                             "queryConsumption");
     }
 
     @Override
     public CompletableFuture<ImmutableMap<Instant, StandardUnitRate>> queryRates(String productCode, String tariffCode, Instant from, Instant to) {
-        return whenStartedAndNotLifecycling(
-                () -> OctopusStreams.ratesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode).readRange(from, to));
+        return whenStartedOr(() -> OctopusStreams.ratesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode).readRange(from, to),
+                             CompletableFuture::new,
+                             "queryRates");
     }
 
     @Override
     public CompletableFuture<ImmutableMap<Instant, StandingCharge>> queryStandingCharges(String productCode, String tariffCode, Instant from, Instant to) {
-        return whenStartedAndNotLifecycling(
-                () -> OctopusStreams.standingChargesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode).readRange(from, to));
+        return whenStartedOr(() -> OctopusStreams.standingChargesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode)
+                                                 .readRange(from, to),
+                             CompletableFuture::new,
+                             "queryStandingCharges");
     }
 
     private OctopusRegionService regionService(String tariffCode) {
@@ -238,12 +253,12 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
 
     @Override
     public CompletableFuture<List<Product>> queryProducts(Instant availableAt) {
-        return whenStartedAndNotLifecycling(() -> octopusEnergy.listProducts(availableAt));
+        return whenStartedOr(() -> octopusEnergy.listProducts(availableAt), CompletableFuture::new, "queryProducts");
     }
 
     @Override
     public CompletableFuture<ProductDetails> queryProductDetails(String code) {
-        return whenStartedAndNotLifecycling(() -> octopusEnergy.getProductDetails(code));
+        return whenStartedOr(() -> octopusEnergy.getProductDetails(code), CompletableFuture::new, "queryProductDetails");
     }
 
     @Override
@@ -251,10 +266,25 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
         // Direct, uncached connector call (NOT OctopusStreams): this determines the publication frontier, the precondition on which the slot cache relies, so
         // routing it through the cache would tombstone the very not-yet-published slots we're checking for. The probe window comfortably exceeds Octopus'
         // worst-case publication delay; it bounds the search for the latest slot, it is not a lag assumption.
-        return whenStartedAndNotLifecycling(() -> {
+        return whenStartedOr(() -> {
             Instant now = timeProvider.currentInstant();
             return accountService.getConsumption(mpan, meterSerial, now.minus(CONSUMPTION_FRONTIER_PROBE_WINDOW), now)
                                  .thenApply(rows -> rows.stream().map(ConsumptionRow::intervalStart).max(Comparator.naturalOrder()));
+        }, CompletableFuture::new, "latestConsumptionInstant");
+    }
+
+    /// Returns the value of `action` while this service is started. Once this service has stopped, this method returns the value of
+    /// `stoppedResultSupplier` and logs that the call of `methodName` was ignored. Before the first start, it throws [IllegalStateException].
+    ///
+    /// @param <T> the type of the value that this method returns
+    private <T> T whenStartedOr(Supplier<T> action, Supplier<T> stoppedResultSupplier, String methodName) {
+        return whenNotLifecycling(() -> {
+            if (isStartedPlain()) {
+                return action.get();
+            }
+            checkState(accountService != null, "%s is not started", this);
+            logger.debug("Ignoring {}: the service is stopped", methodName);
+            return stoppedResultSupplier.get();
         });
     }
 

@@ -47,15 +47,16 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
     /// @param octopusApiKeySpec       the Octopus account's API key, or `null` when `accountServiceSpec` supplies the account
     /// @param octopusAccountIdSpec    the Octopus account's id, or `null` when `accountServiceSpec` supplies the account
     /// @param accountServiceSpec      the Octopus account, or `null` when the module opens the account from `octopusApiKeySpec` and `octopusAccountIdSpec`
-    /// @param accountPollIntervalSpec the interval between account fetches
-    /// @param forwardWindowSpec       the period ahead of now whose agreements are joined into the prices; `null` when [Builder#setForwardWindow] was not
-    ///                                called, which this constructor rejects
+    /// @param accountPollIntervalSpec the interval between account fetches, or `null` when [Builder#setAccountPollInterval] was not called. This
+    ///                                constructor rejects `null`.
+    /// @param forwardWindowSpec       the period ahead of now whose agreements are joined into the prices, or `null` when [Builder#setForwardWindow] was not
+    ///                                called. This constructor rejects `null`.
     private OctopusEnergyPriceServiceModule(SpecifiedAnnotation specifiedAnnotation,
                                             @Nullable BindingSpec<String> octopusApiKeySpec,
                                             @Nullable BindingSpec<String> octopusAccountIdSpec,
                                             @Nullable BindingSpec<OctopusAccountService> accountServiceSpec,
                                             BindingSpec<SchedulingExecutor> executorSpec,
-                                            BindingSpec<Duration> accountPollIntervalSpec,
+                                            @Nullable BindingSpec<Duration> accountPollIntervalSpec,
                                             @Nullable BindingSpec<Duration> forwardWindowSpec) {
         super(specifiedAnnotation);
         checkArgument(accountServiceSpec == null
@@ -66,7 +67,7 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
         this.octopusAccountIdSpec = octopusAccountIdSpec;
         this.accountServiceSpec = accountServiceSpec;
         this.executorSpec = checkNotNull(executorSpec);
-        this.accountPollIntervalSpec = checkNotNull(accountPollIntervalSpec);
+        this.accountPollIntervalSpec = checkNotNull(accountPollIntervalSpec, "setAccountPollInterval was not called");
         this.forwardWindowSpec = checkNotNull(forwardWindowSpec, "setForwardWindow was not called");
     }
 
@@ -81,12 +82,11 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
                                .annotatedWith(AccountNodeImpl.AccountPollInterval.class)
                                .installedBy(this::installLifecycleComponentModule);
         forwardWindowSpec.bind(Duration.class).annotatedWith(ForwardWindow.class).installedBy(this::installLifecycleComponentModule);
-        // Retry the account fetch with exponential backoff for up to half of DEFAULT_ACCOUNT_POLL_INTERVAL (about 6 hours), long enough to cover a long
-        // Octopus outage without leaving the user waiting a whole poll interval. A shorter poll interval keeps this bound, since AccountNodeImpl skips a
-        // poll while the previous fetch is still retrying. The predicate, OctopusEnergyProviderService
-        // .isRetryablePollFailure, retries every failure except a response that could not be parsed: each attempt fetches the account again, and an
-        // unchanged payload fails the same way. The predicate also retries a 401 or 403 response, although OctopusAccountService.subscribeToAuthState
-        // reports those separately.
+        // Retry the account fetch with exponential backoff for up to 6 hours (setMaxElapsedTime below), long enough to cover a long Octopus outage.
+        // AccountNodeImpl skips each poll that falls due while a fetch is retrying, so the retries of one fetch can span several poll intervals. The
+        // predicate, OctopusEnergyProviderService.isRetryablePollFailure, retries every failure except a response that could not be parsed: each attempt
+        // fetches the account again, and an unchanged payload fails the same way. The predicate also retries a 401 or 403 response, although
+        // OctopusAccountService.subscribeToAuthState reports those separately.
         // This backoff retry sits on top of the Octopus connector's own retry: the connector retries brief failures over minutes, and this retry keeps the
         // background poll going over hours.
         var backoffConfig = BackOffConfig.builder()
@@ -136,7 +136,7 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
                                                                                                .setThreadName(literally("Energy"))
                                                                                                .withAnnotation(forAnnotation(uniqueAnnotation()))
                                                                                                .build());
-        private BindingSpec<Duration> accountPollIntervalSpec = literally(OctopusEnergyProviderService.DEFAULT_ACCOUNT_POLL_INTERVAL);
+        private @Nullable BindingSpec<Duration> accountPollIntervalSpec;
         private @Nullable BindingSpec<Duration> forwardWindowSpec;
 
         public Builder setOctopusAccountId(BindingSpec<String> octopusAccountIdSpec) {
@@ -156,6 +156,13 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
             return this;
         }
 
+        /// Sets the interval between account fetches. This setting is required, and its value must be positive. A shorter interval makes a change to the
+        /// account's agreements reach the prices sooner. A poll that falls due while the previous fetch is retrying is skipped.
+        public Builder setAccountPollInterval(BindingSpec<Duration> accountPollIntervalSpec) {
+            this.accountPollIntervalSpec = checkNotNull(accountPollIntervalSpec);
+            return this;
+        }
+
         /// Sets how far ahead of now the agreements that are joined into the prices may start. This setting is required, and its value must be positive. The
         /// prices of a tariff reach only as far as the value set with [OctopusTariffPriceServiceRegistryModule.Builder#setForwardWindow], so pass the same
         /// value to both.
@@ -167,13 +174,6 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
         /// Reuses the specified executor for the service poll and retries. If not specified, uses own dedicated thread.
         public Builder withExecutor(BindingSpec<SchedulingExecutor> executorSpec) {
             this.executorSpec = checkNotNull(executorSpec);
-            return this;
-        }
-
-        /// Sets the interval between account fetches, 12 hours by default. A shorter interval makes a change to the account's agreements reach the prices
-        /// sooner; a poll is skipped while the previous fetch is still retrying.
-        public Builder withAccountPollInterval(BindingSpec<Duration> accountPollIntervalSpec) {
-            this.accountPollIntervalSpec = checkNotNull(accountPollIntervalSpec);
             return this;
         }
 

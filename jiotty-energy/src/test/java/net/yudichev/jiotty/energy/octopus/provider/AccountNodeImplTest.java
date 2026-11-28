@@ -37,6 +37,9 @@ import static org.mockito.Mockito.when;
 class AccountNodeImplTest {
     private static final Instant START = Instant.parse("2024-01-01T10:00:00Z");
     private static final Duration POLL_INTERVAL = Duration.ofHours(12);
+    private static final double RNG_VALUE = 0.25;
+    /// How long after its first poll a node with no fetch recorded polls again.
+    private static final Duration SECOND_POLL_DELAY = Duration.ofNanos((long) (POLL_INTERVAL.toNanos() * RNG_VALUE));
     private static final String MPAN = "9999999999999";
     private static final String METER_SERIAL = "99XXX99999";
     private static final OctopusAccountData ACCOUNT = createAccount();
@@ -62,6 +65,39 @@ class AccountNodeImplTest {
         graph.clock().advanceTimeAndTick(POLL_INTERVAL);
 
         assertThat(node.state()).isInstanceOf(Loaded.class).isNotSameAs(firstState);
+    }
+
+    @Test
+    void withNoFetchRecorded_theFirstPollStartsAtOnce_andTheSecondAfterTheRandomFractionOfThePollInterval() {
+        when(accountService.getAccount()).thenReturn(completedFuture(ACCOUNT));
+        registerNode(Optional.empty());
+        verify(accountService, times(1)).getAccount();
+
+        graph.clock().setTimeAndTick(START.plus(SECOND_POLL_DELAY).minusNanos(1));
+        verify(accountService, times(1)).getAccount();
+
+        graph.clock().setTimeAndTick(START.plus(SECOND_POLL_DELAY));
+        verify(accountService, times(2)).getAccount();
+
+        graph.clock().setTimeAndTick(START.plus(SECOND_POLL_DELAY).plus(POLL_INTERVAL).minusNanos(1));
+        verify(accountService, times(2)).getAccount();
+
+        graph.clock().setTimeAndTick(START.plus(SECOND_POLL_DELAY).plus(POLL_INTERVAL));
+        verify(accountService, times(3)).getAccount();
+    }
+
+    @Test
+    void withAFetchRecordedLongerAgoThanThePollInterval_theFirstPollStartsAtOnce_andTheSecondAfterThePollInterval() {
+        when(accountService.getAccount()).thenReturn(completedFuture(ACCOUNT));
+        fetchHistory.recordStart(START.minus(POLL_INTERVAL.multipliedBy(2)));
+        registerNode(Optional.of(new Loaded(ACCOUNT)));
+        verify(accountService, times(1)).getAccount();
+
+        graph.clock().setTimeAndTick(START.plus(POLL_INTERVAL).minusNanos(1));
+        verify(accountService, times(1)).getAccount();
+
+        graph.clock().setTimeAndTick(START.plus(POLL_INTERVAL));
+        verify(accountService, times(2)).getAccount();
     }
 
     @Test
@@ -153,7 +189,7 @@ class AccountNodeImplTest {
     }
 
     private void registerNode(Optional<AccountState> state) {
-        node = new AccountNodeImpl(RetryableOperationExecutor.noRetries(), POLL_INTERVAL, graph.runner(), accountService, fetchHistory, state);
+        node = new AccountNodeImpl(RetryableOperationExecutor.noRetries(), POLL_INTERVAL, () -> RNG_VALUE, graph.runner(), accountService, fetchHistory, state);
         node.registerInGraph();
         graph.runWave();
     }

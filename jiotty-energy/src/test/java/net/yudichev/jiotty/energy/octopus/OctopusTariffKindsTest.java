@@ -3,7 +3,6 @@ package net.yudichev.jiotty.energy.octopus;
 import com.google.common.collect.ImmutableMap;
 import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffKinds.TariffKind;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -17,17 +16,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 class OctopusTariffKindsTest {
-    @Test
-    void agileProduct_isAgile() {
-        ProductDetails details = createProductDetails("AGILE-24-10-01", "Agile Octopus", false, createVariants("E-1R-AGILE-24-10-01-A"), ImmutableMap.of());
-
-        assertThat(OctopusTariffKinds.isAgile("AGILE-24-10-01")).isTrue();
-        assertThat(OctopusTariffKinds.isAgile("VAR-22-11-01")).isFalse();
-        assertThat(OctopusTariffKinds.classify(details, "E-1R-AGILE-24-10-01-A")).isEqualTo(TariffKind.AGILE);
-    }
-
     static Stream<Arguments> classify() {
         return Stream.of(
+                // an Agile product is identified by its code, even with no tariff in its details
+                arguments(createProductDetails("AGILE-24-10-01", "Agile Octopus", false, ImmutableMap.of(), ImmutableMap.of()),
+                          "E-1R-AGILE-24-10-01-A",
+                          TariffKind.AGILE),
                 // a single-register tariff is priced from its standard unit rates
                 arguments(createProductDetails("VAR-22-11-01", "Flexible Octopus", false, createVariants("E-1R-VAR-22-11-01-A"), ImmutableMap.of()),
                           "E-1R-VAR-22-11-01-A",

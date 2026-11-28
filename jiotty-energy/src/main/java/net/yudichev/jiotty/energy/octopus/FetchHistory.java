@@ -16,6 +16,11 @@ public final class FetchHistory {
         latestStart = checkNotNull(start);
     }
 
+    /// @return `true` until a fetch has started
+    public boolean isEmpty() {
+        return latestStart == null;
+    }
+
     /// @return the later of `now` and the start of the latest fetch plus `spacing`; `now` when no fetch has started
     public Instant earliestNextStart(Instant now, Duration spacing) {
         if (latestStart == null) {

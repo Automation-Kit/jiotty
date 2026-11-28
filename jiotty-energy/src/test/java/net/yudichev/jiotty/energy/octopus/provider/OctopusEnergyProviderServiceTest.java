@@ -7,6 +7,7 @@ import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegist
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
+import net.yudichev.jiotty.common.inject.Bindings.Rng;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
@@ -18,6 +19,8 @@ import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountService;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusEnergy;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
+import net.yudichev.jiotty.connector.octopusenergy.Product;
+import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
 import net.yudichev.jiotty.connector.octopusenergy.StandardUnitRate;
 import net.yudichev.jiotty.connector.octopusenergy.StandingCharge;
 import net.yudichev.jiotty.connector.octopusenergy.Tariff;
@@ -45,6 +48,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -58,7 +63,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static com.google.common.base.Throwables.getCausalChain;
 import static java.util.concurrent.CompletableFuture.completedFuture;
@@ -66,12 +73,14 @@ import static java.util.concurrent.CompletableFuture.failedFuture;
 import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
 import static net.yudichev.jiotty.common.lang.EvenMoreObjects.mapIfNotNull;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
+import static net.yudichev.jiotty.energy.octopus.OctopusTariffCode.productCode;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW_SLOTS;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.createFlatPrices;
 import static net.yudichev.jiotty.energy.octopus.provider.OctopusEnergyProviderService.GRAPH_TASK_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -89,10 +98,15 @@ class OctopusEnergyProviderServiceTest {
     private static final String MPAN = "9999999999999";
     private static final String METER_SERIAL = "99XXX99999";
     private static final String AGILE_TARIFF_A = "E-1R-AGILE-23-12-06-A";
+    private static final String AGILE_PRODUCT = productCode(AGILE_TARIFF_A);
     private static final String AGILE_TARIFF_B = "E-1R-AGILE-23-12-06-B";
     private static final String TRACKER_TARIFF_A = "E-1R-SILVER-24-12-31-A";
     private static final String FLEXIBLE_TARIFF_A = "E-1R-VAR-22-11-01-A";
     private static final String IOG_TARIFF_A = "E-1R-IOG-SMB-VAR-26-11-04-A";
+    private static final String AGILE_NAME = "Agile Octopus";
+    private static final String FLEXIBLE_NAME = "Flexible Octopus";
+    private static final String IOG_NAME = "Intelligent Octopus Go";
+    private static final Duration ACCOUNT_POLL_INTERVAL = Duration.ofHours(1);
     private static final Instant TARIFF_VALID_FROM = Instant.parse("2020-01-01T00:00:00Z");
     private static final Instant TARIFF_VALID_TO = Instant.parse("2099-01-01T00:00:00Z");
     /// The clock's time when each test starts, which is when the first account poll runs.
@@ -105,6 +119,8 @@ class OctopusEnergyProviderServiceTest {
     private static final Duration SHORT_POLL_INTERVAL = Duration.ofMinutes(1);
     /// Longer than the first delay before a panicked graph is rebuilt, and shorter than [#SHORT_POLL_INTERVAL].
     private static final Duration REBUILD_WAIT = Duration.ofSeconds(1);
+    /// The value of the [Rng] supplier given to the service and to its [AccountNodeImpl].
+    private static final double RNG_VALUE = 0.5;
     private final InMemoryTimeSeriesCache cache = new InMemoryTimeSeriesCache();
     private final ListenerBackedTaskExceptionHandlerRegistry taskFailureRegistry = new ListenerBackedTaskExceptionHandlerRegistry();
     private ProgrammableClock clock;
@@ -139,11 +155,12 @@ class OctopusEnergyProviderServiceTest {
         forecastRegionB = new FakeForecastPriceService();
 
         lenient().when(octopusEnergy.account(ACCOUNT_ID, API_KEY)).thenReturn(accountService);
-        lenient().when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false));
-        lenient().when(tariffRegistry.forTariff(AGILE_TARIFF_B)).thenReturn(createPricedSource(agileRegionB, TariffPricing.DYNAMIC, false));
-        lenient().when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false));
-        lenient().when(tariffRegistry.forTariff(IOG_TARIFF_A)).thenReturn(createPricedSource(iogRegionA, TariffPricing.PUBLISHED, true));
-        lenient().when(tariffRegistry.forTariff(TRACKER_TARIFF_A)).thenReturn(completedFuture(TariffPriceSource.Unsupported.INSTANCE));
+        lenient().when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
+        lenient().when(tariffRegistry.forTariff(AGILE_TARIFF_B)).thenReturn(createPricedSource(agileRegionB, TariffPricing.DYNAMIC, false, AGILE_NAME));
+        lenient().when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A))
+                 .thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
+        lenient().when(tariffRegistry.forTariff(IOG_TARIFF_A)).thenReturn(createPricedSource(iogRegionA, TariffPricing.PUBLISHED, true, IOG_NAME));
+        lenient().when(tariffRegistry.forTariff(TRACKER_TARIFF_A)).thenReturn(completedFuture(new TariffPriceSource.Unsupported("Octopus Tracker")));
         lenient().when(priceForecastRegistry.forRegion('A')).thenReturn(forecastRegionA);
         lenient().when(priceForecastRegistry.forRegion('B')).thenReturn(forecastRegionB);
 
@@ -229,7 +246,7 @@ class OctopusEnergyProviderServiceTest {
         clock.tick();
         assertThat(agileRegionA.subscribers).hasSize(1);
 
-        // Next 12h poll: the account's agreements are now on tariff B (different region).
+        // Next poll: the account's agreements are now on tariff B (different region).
         when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_B)));
         advanceToPoll(1);
 
@@ -289,7 +306,7 @@ class OctopusEnergyProviderServiceTest {
         clock.tick();
         assertThat(deliveries).hasSize(1);
 
-        // Next 12h poll: same outage continues, identical exception text.
+        // Next poll: same outage continues, identical exception text.
         when(accountService.getAccount()).thenReturn(failure("octopus is down"));
         advanceToPoll(1);
 
@@ -629,7 +646,7 @@ class OctopusEnergyProviderServiceTest {
         clock.setTimeAndTick(laterAgileStart.minus(FORWARD_WINDOW).plus(OctopusPriceSlots.SLOT_LENGTH));
 
         assertThat(agileRegionA.subscribers).hasSize(1);
-        TariffPeriod laterAgilePeriod = createPeriod(laterAgileStart, null, TariffPricing.DYNAMIC, false);
+        TariffPeriod laterAgilePeriod = createPeriod(laterAgileStart, null, AGILE_NAME, TariffPricing.DYNAMIC, false);
         assertThat(timelines).last().satisfies(timeline -> assertThat(timeline.periods()).last().isEqualTo(laterAgilePeriod));
     }
 
@@ -637,7 +654,7 @@ class OctopusEnergyProviderServiceTest {
     void failedResolution_publishesARetrievalError_andIsRetried() {
         when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_A)));
         when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("products endpoint is down")))
-                                                         .thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false));
+                                                         .thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToPrices(deliveries::add);
@@ -668,8 +685,8 @@ class OctopusEnergyProviderServiceTest {
 
         assertThat(deliveries).satisfiesExactly(
                 first -> assertThat(first).isEqualTo(new TariffTimeline(ImmutableList.of(
-                        createPeriod(Instant.parse("2023-06-01T00:00:00Z"), SWITCH, TariffPricing.DYNAMIC, false),
-                        createPeriod(SWITCH, null, TariffPricing.PUBLISHED, true)))),
+                        createPeriod(Instant.parse("2023-06-01T00:00:00Z"), SWITCH, AGILE_NAME, TariffPricing.DYNAMIC, false),
+                        createPeriod(SWITCH, null, IOG_NAME, TariffPricing.PUBLISHED, true)))),
                 second -> assertThat(second).isInstanceOf(Prices.class));
     }
 
@@ -719,7 +736,7 @@ class OctopusEnergyProviderServiceTest {
         service.subscribeToAccountDetails(deliveries::add);
         clock.tick();
 
-        // Next 12h poll: same outage, identical exception text → deduplicated, not re-published.
+        // Next poll: same outage, identical exception text → deduplicated, not re-published.
         when(accountService.getAccount()).thenReturn(failure("octopus is down"));
         advanceToPoll(1);
 
@@ -779,7 +796,7 @@ class OctopusEnergyProviderServiceTest {
     void bugWhileRoutingTheAccount_panicsReportsAndRebuilds() {
         when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
         when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenThrow(new IllegalStateException("routing bug"))
-                                                      .thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false));
+                                                      .thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
         List<String> reportedTasks = captureReportedTasks();
         List<PriceResult> priceResults = new ArrayList<>();
         List<AccountFetchResult> accountResults = new ArrayList<>();
@@ -822,10 +839,10 @@ class OctopusEnergyProviderServiceTest {
         startShortPollingServiceWithAgileAPricesAndAForecast();
         panicAtTheSecondPollAndRebuild();
 
-        clock.setTimeAndTick(START.plus(SHORT_POLL_INTERVAL.multipliedBy(2)).minusNanos(1));
+        clock.setTimeAndTick(thirdShortPoll().minusNanos(1));
         verify(accountService, times(1)).getAccount();
 
-        clock.setTimeAndTick(START.plus(SHORT_POLL_INTERVAL.multipliedBy(2)));
+        clock.setTimeAndTick(thirdShortPoll());
         verify(accountService, times(2)).getAccount();
     }
 
@@ -836,7 +853,7 @@ class OctopusEnergyProviderServiceTest {
         panicAtTheSecondPollAndRebuild();
         doReturn(failure("octopus is down")).when(accountService).getAccount();
 
-        clock.setTimeAndTick(START.plus(SHORT_POLL_INTERVAL.multipliedBy(2)));
+        clock.setTimeAndTick(thirdShortPoll());
 
         verify(accountService, times(2)).getAccount();
         assertThat(deliveries.priceResults()).isEqualTo(priceResultsBeforePanic);
@@ -846,7 +863,7 @@ class OctopusEnergyProviderServiceTest {
     @Test
     void rebuildAfterAPanic_resolvesAFailedTariffOnceTheRetryDelayHasPassed() {
         when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("product details are down")))
-                                                      .thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false));
+                                                      .thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
         startShortPollingServiceWithAgileAPricesAndAForecast();
         panicAtTheSecondPollAndRebuild();
 
@@ -956,7 +973,7 @@ class OctopusEnergyProviderServiceTest {
         verify(tariffRegistry, times(1)).forTariff(FLEXIBLE_TARIFF_A);
 
         advanceToPoll(2);
-        pendingResolution.complete(new TariffPriceSource.Priced(flexibleRegionA, TariffPricing.PUBLISHED, false));
+        pendingResolution.complete(new TariffPriceSource.Priced(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         clock.tick();
 
         assertThat(flexibleRegionA.subscribers).isEmpty();
@@ -969,9 +986,9 @@ class OctopusEnergyProviderServiceTest {
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
                 createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
         when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")),
-                                                                  createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false));
+                                                                  createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
         when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")),
-                                                                     createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false));
+                                                                     createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         service.start();
         clock.tick();
 
@@ -1006,7 +1023,7 @@ class OctopusEnergyProviderServiceTest {
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
                 createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
         when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")),
-                                                                     createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false));
+                                                                     createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         List<Object> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToTariffTimeline(deliveries::add);
@@ -1088,6 +1105,89 @@ class OctopusEnergyProviderServiceTest {
         assertThat(retryingFetch).isCancelled();
     }
 
+    @Test
+    void getPrices_onAStoppedService_returnsEmpty() {
+        startWithAgileAPricesAndARefreshTime();
+        assertThat(service.getPrices()).isPresent();
+
+        service.stop();
+        clock.tick();
+
+        assertThat(service.getPrices()).isEmpty();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource
+    void subscriptionToAStoppedService_deliversNothing_andClosesQuietly(String methodName, StreamSubscriber subscriber) {
+        startWithAgileAPricesAndARefreshTime();
+        service.stop();
+        clock.tick();
+        List<Object> deliveries = new ArrayList<>();
+
+        Closeable subscription = subscriber.subscribe(service, deliveries);
+        clock.tick();
+        subscription.close();
+
+        assertThat(deliveries).isEmpty();
+    }
+
+    static Stream<Arguments> subscriptionToAStoppedService_deliversNothing_andClosesQuietly() {
+        return Stream.of(
+                arguments("subscribeToPrices", subscriber((service, deliveries) -> service.subscribeToPrices(deliveries::add))),
+                arguments("subscribeToNextRefreshTime", subscriber((service, deliveries) -> service.subscribeToNextRefreshTime(deliveries::add))),
+                arguments("subscribeToTariffTimeline", subscriber((service, deliveries) -> service.subscribeToTariffTimeline(deliveries::add))),
+                arguments("subscribeToAuthState", subscriber((service, deliveries) -> service.subscribeToAuthState(deliveries::add))),
+                arguments("subscribeToAccountDetails", subscriber((service, deliveries) -> service.subscribeToAccountDetails(deliveries::add))));
+    }
+
+    @Test
+    void callBeforeTheFirstStart_throws() {
+        assertThatThrownBy(() -> service.subscribeToPrices(_ -> {})).isInstanceOf(IllegalStateException.class).hasMessageEndingWith("is not started");
+        assertThatThrownBy(() -> service.getPrices()).isInstanceOf(IllegalStateException.class).hasMessageEndingWith("is not started");
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource
+    void queryOfAStoppedService_neverCompletes(String methodName, Function<OctopusEnergyProviderService, CompletableFuture<?>> query) {
+        startWithAgileAPricesAndARefreshTime();
+        service.stop();
+        clock.tick();
+
+        CompletableFuture<?> result = query.apply(service);
+        clock.tick();
+
+        assertThat(result).isNotDone();
+    }
+
+    static Stream<Arguments> queryOfAStoppedService_neverCompletes() {
+        Instant day = Instant.parse("2024-01-01T00:00:00Z");
+        return Stream.of(arguments("queryConsumption", query(service -> service.queryConsumption("user-1", MPAN, METER_SERIAL, day, day))),
+                         arguments("queryRates", query(service -> service.queryRates(AGILE_PRODUCT, AGILE_TARIFF_A, day, day))),
+                         arguments("queryStandingCharges", query(service -> service.queryStandingCharges(AGILE_PRODUCT, AGILE_TARIFF_A, day, day))),
+                         arguments("queryProducts", query(service -> service.queryProducts(day))),
+                         arguments("queryProductDetails", query(service -> service.queryProductDetails(AGILE_PRODUCT))),
+                         arguments("latestConsumptionInstant", query(service -> service.latestConsumptionInstant(MPAN, METER_SERIAL))));
+    }
+
+    /// Starts the service on [#AGILE_TARIFF_A], and has that tariff's price service publish prices and a refresh time, so that every value that the service
+    /// publishes is present.
+    private void startWithAgileAPricesAndARefreshTime() {
+        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
+        service.start();
+        clock.tick();
+        agileRegionA.publish(prices("10:00", 1, 5.0));
+        agileRegionA.publishRefreshTime(Instant.parse("2024-01-02T16:00:00Z"));
+        clock.tick();
+    }
+
+    private static StreamSubscriber subscriber(StreamSubscriber subscriber) {
+        return subscriber;
+    }
+
+    private static Function<OctopusEnergyProviderService, CompletableFuture<?>> query(Function<OctopusEnergyProviderService, CompletableFuture<?>> query) {
+        return query;
+    }
+
     // ---- Caching invariant: a second query over the same historical range is served from the cache, not re-fetched from Octopus ----
 
     @Test
@@ -1096,12 +1196,12 @@ class OctopusEnergyProviderServiceTest {
         Instant to = Instant.parse("2024-01-01T00:30:00Z");   // two half-hour slots
         when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
         when(octopusEnergy.region('A')).thenReturn(regionService);
-        when(regionService.getStandardUnitRates(eq("AGILE-23-12-06"), eq(AGILE_TARIFF_A), any(), any()))
+        when(regionService.getStandardUnitRates(eq(AGILE_PRODUCT), eq(AGILE_TARIFF_A), any(), any()))
                 .thenReturn(completedFuture(List.of(rate("2024-01-01T00:00:00Z", "2024-01-01T00:30:00Z", 14.0),
                                                     rate("2024-01-01T00:30:00Z", "2024-01-01T01:00:00Z", 15.0))));
         service.start();
 
-        readTwice(() -> service.queryRates("AGILE-23-12-06", AGILE_TARIFF_A, from, to));
+        readTwice(() -> service.queryRates(AGILE_PRODUCT, AGILE_TARIFF_A, from, to));
 
         verify(regionService, times(1)).getStandardUnitRates(any(), any(), any(), any());
     }
@@ -1111,11 +1211,11 @@ class OctopusEnergyProviderServiceTest {
         Instant day = Instant.parse("2024-01-01T00:00:00Z");   // daily resolution: one day slot
         when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
         when(octopusEnergy.region('A')).thenReturn(regionService);
-        when(regionService.getStandingCharges(eq("AGILE-23-12-06"), eq(AGILE_TARIFF_A), any(), any()))
+        when(regionService.getStandingCharges(eq(AGILE_PRODUCT), eq(AGILE_TARIFF_A), any(), any()))
                 .thenReturn(completedFuture(List.of(standingCharge("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z", 47.25))));
         service.start();
 
-        readTwice(() -> service.queryStandingCharges("AGILE-23-12-06", AGILE_TARIFF_A, day, day));
+        readTwice(() -> service.queryStandingCharges(AGILE_PRODUCT, AGILE_TARIFF_A, day, day));
 
         verify(regionService, times(1)).getStandingCharges(any(), any(), any(), any());
     }
@@ -1184,20 +1284,42 @@ class OctopusEnergyProviderServiceTest {
     }
 
     @Test
-    void construction_refusesANonPositiveForwardWindow() {
+    void queryProducts_returnsOctopusListingOfTheProductsAvailableThen() {
+        CompletableFuture<List<Product>> listing = completedFuture(List.of());
+        when(octopusEnergy.listProducts(START)).thenReturn(listing);
+        service.start();
+
+        assertThat(service.queryProducts(START)).isSameAs(listing);
+    }
+
+    @Test
+    void queryProductDetails_returnsOctopusDetailsOfTheProduct() {
+        CompletableFuture<ProductDetails> details = new CompletableFuture<>();
+        when(octopusEnergy.getProductDetails(AGILE_PRODUCT)).thenReturn(details);
+        service.start();
+
+        assertThat(service.queryProductDetails(AGILE_PRODUCT)).isSameAs(details);
+    }
+
+    @ParameterizedTest(name = "{2}")
+    @MethodSource
+    void construction_refusesANonPositiveDuration(Duration forwardWindow, Duration accountPollInterval, String expectedMessage) {
         SchedulingExecutor serviceExecutor = clock.createSingleThreadedSchedulingExecutor("refused-provider");
 
-        assertThatThrownBy(() -> createService(serviceExecutor,
-                                               RetryableOperationExecutor.noRetries(),
-                                               Duration.ZERO,
-                                               OctopusEnergyProviderService.DEFAULT_ACCOUNT_POLL_INTERVAL))
+        assertThatThrownBy(() -> createService(serviceExecutor, RetryableOperationExecutor.noRetries(), forwardWindow, accountPollInterval))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("forwardWindow must be positive: PT0S");
+                .hasMessage(expectedMessage);
+    }
+
+    static Stream<Arguments> construction_refusesANonPositiveDuration() {
+        return Stream.of(arguments(Duration.ZERO, ACCOUNT_POLL_INTERVAL, "forwardWindow must be positive: PT0S"),
+                         arguments(FORWARD_WINDOW, Duration.ZERO, "accountPollInterval must be positive: PT0S"),
+                         arguments(FORWARD_WINDOW, Duration.ofHours(-1), "accountPollInterval must be positive: PT-1H"));
     }
 
     /// Moves the clock just past the `pollNumber`-th account poll after the first one, and runs what is due.
     private void advanceToPoll(int pollNumber) {
-        clock.setTimeAndTick(START.plus(OctopusEnergyProviderService.DEFAULT_ACCOUNT_POLL_INTERVAL.multipliedBy(pollNumber)).plusSeconds(1));
+        clock.setTimeAndTick(START.plus(secondPollDelay(ACCOUNT_POLL_INTERVAL)).plus(ACCOUNT_POLL_INTERVAL.multipliedBy(pollNumber - 1)).plusSeconds(1));
     }
 
     private OctopusEnergyProviderService createService(SchedulingExecutor serviceExecutor) {
@@ -1205,7 +1327,7 @@ class OctopusEnergyProviderServiceTest {
     }
 
     private OctopusEnergyProviderService createService(SchedulingExecutor serviceExecutor, RetryableOperationExecutor retryExecutor) {
-        return createService(serviceExecutor, retryExecutor, FORWARD_WINDOW, OctopusEnergyProviderService.DEFAULT_ACCOUNT_POLL_INTERVAL);
+        return createService(serviceExecutor, retryExecutor, FORWARD_WINDOW, ACCOUNT_POLL_INTERVAL);
     }
 
     private OctopusEnergyProviderService createService(SchedulingExecutor serviceExecutor,
@@ -1215,14 +1337,16 @@ class OctopusEnergyProviderServiceTest {
         return new OctopusEnergyProviderService(
                 () -> serviceExecutor,
                 clock,
-                () -> 0.5,
+                () -> RNG_VALUE,
                 octopusEnergy,
                 () -> octopusEnergy.account(ACCOUNT_ID, API_KEY),
                 forwardWindow,
+                accountPollInterval,
                 cache,
                 taskFailureRegistry,
                 (runner, service, fetchHistory, state) -> new AccountNodeImpl(retryExecutor,
                                                                               accountPollInterval,
+                                                                              () -> RNG_VALUE,
                                                                               runner,
                                                                               service,
                                                                               fetchHistory,
@@ -1255,13 +1379,24 @@ class OctopusEnergyProviderServiceTest {
 
     private static CompletableFuture<TariffPriceSource> createPricedSource(OctopusTariffPriceService service,
                                                                            TariffPricing pricing,
-                                                                           boolean supplierManagedCharging) {
-        return completedFuture(new TariffPriceSource.Priced(service, pricing, supplierManagedCharging));
+                                                                           boolean supplierManagedCharging,
+                                                                           String productName) {
+        return completedFuture(new TariffPriceSource.Priced(service, pricing, supplierManagedCharging, productName));
     }
 
     /// @param to the period's exclusive end, `null` for an open-ended period
-    private static TariffPeriod createPeriod(Instant from, @Nullable Instant to, TariffPricing pricing, boolean supplierManagedCharging) {
-        return TariffPeriod.builder().setFrom(from).setTo(to).setPricing(pricing).setSupplierManagedCharging(supplierManagedCharging).build();
+    private static TariffPeriod createPeriod(Instant from,
+                                             @Nullable Instant to,
+                                             String productName,
+                                             TariffPricing pricing,
+                                             boolean supplierManagedCharging) {
+        return TariffPeriod.builder()
+                           .setFrom(from)
+                           .setTo(to)
+                           .setProductName(productName)
+                           .setPricing(pricing)
+                           .setSupplierManagedCharging(supplierManagedCharging)
+                           .build();
     }
 
     private static StandardUnitRate rate(String validFrom, String validTo, double valueIncVat) {
@@ -1395,8 +1530,18 @@ class OctopusEnergyProviderServiceTest {
     /// Runs the second poll of a service started by [#startShortPollingServiceWithAgileAPricesAndAForecast()]. That poll panics the graph of the service,
     /// and this method waits for the graph to be rebuilt.
     private void panicAtTheSecondPollAndRebuild() {
-        clock.setTimeAndTick(START.plus(SHORT_POLL_INTERVAL));
+        clock.setTimeAndTick(START.plus(secondPollDelay(SHORT_POLL_INTERVAL)));
         clock.advanceTimeAndTick(REBUILD_WAIT);
+    }
+
+    /// @return when a service started by [#startShortPollingServiceWithAgileAPricesAndAForecast()] polls the account for the third time
+    private static Instant thirdShortPoll() {
+        return START.plus(secondPollDelay(SHORT_POLL_INTERVAL)).plus(SHORT_POLL_INTERVAL);
+    }
+
+    /// @return how long after the first poll, which starts at [#START], the service polls the account a second time
+    private static Duration secondPollDelay(Duration pollInterval) {
+        return Duration.ofNanos((long) (pollInterval.toNanos() * RNG_VALUE));
     }
 
     /// @return the descriptions of the tasks whose failures are reported from now on
@@ -1407,6 +1552,11 @@ class OctopusEnergyProviderServiceTest {
     }
 
     private record Deliveries(List<AccountFetchResult> accountResults, List<PriceResult> priceResults) {
+    }
+
+    /// Subscribes to one of the streams of an [OctopusEnergyProviderService], adding each delivery to `deliveries`, and returns the subscription.
+    private interface StreamSubscriber {
+        Closeable subscribe(OctopusEnergyProviderService service, List<Object> deliveries);
     }
 
     /// A [RetryableOperationExecutor] that retries a failed attempt once, passing the failure to `backoffEventConsumer` first, as a real executor does between

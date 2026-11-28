@@ -17,10 +17,16 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
-/// A user's energy provider: everything [EnergyPriceService] offers, plus the account-level concerns bound to the same credentials — authentication state and
-/// the account's metering/tariff details — plus read-only queries over the provider's time-series data and product catalogue.
+/// An [EnergyPriceService] for one account with one provider. Beyond the prices, it publishes the account's authentication state and details, and returns
+/// the provider's data from the `query*` methods and [#latestConsumptionInstant].
 ///
-/// One instance represents one account with one provider.
+/// Beyond the shutdown contract of [EnergyPriceService], from the moment its shutdown begins:
+/// - [#subscribeToAuthState] and [#subscribeToAccountDetails] deliver nothing to their consumer and return a [Closeable] that does nothing;
+/// - [#queryConsumption], [#queryRates], [#queryStandingCharges], [#queryProducts], [#queryProductDetails] and [#latestConsumptionInstant] return a
+///   future that never completes.
+///
+/// A caller that may hold the service while its shutdown begins must bound each wait on such a future, for example with a timeout. That caller must not
+/// share such a future with a later call, whether by caching the future or by letting a later call join a query that is still in flight.
 ///
 /// @implSpec The `query*` methods over time-series data ([#queryConsumption], [#queryRates], [#queryStandingCharges]) are backed by a slot-level cache:
 /// historical slots, once fetched, are served from cache forever after, so repeated or overlapping queries only ever hit the provider for slots not yet

@@ -63,7 +63,7 @@ class TariffPricesNodeImplTest {
         RuntimeException failure = new RuntimeException("product details are down");
         tariffSourcesNode.set(Map.of("RESOLVING", Resolving.INSTANCE,
                                      "FAILED", new Failed(failure),
-                                     "UNSUPPORTED", new Resolved(TariffPriceSource.Unsupported.INSTANCE)));
+                                     "UNSUPPORTED", new Resolved(new TariffPriceSource.Unsupported("Octopus Tracker"))));
         graph.runWave();
 
         assertThat(node.priceStatesByTariffCode()).containsOnly(Map.entry("RESOLVING", TariffPriceState.Resolving.INSTANCE),
@@ -99,7 +99,7 @@ class TariffPricesNodeImplTest {
     }
 
     private Resolved createPricedResolution() {
-        return new Resolved(new TariffPriceSource.Priced(service, TariffPricing.DYNAMIC, false));
+        return new Resolved(new TariffPriceSource.Priced(service, TariffPricing.DYNAMIC, false, "Agile Octopus"));
     }
 
     /// A fake [OctopusTariffPriceService] that records its subscribers and, when the test calls [#publish(PriceResult, Instant)], delivers the prices and

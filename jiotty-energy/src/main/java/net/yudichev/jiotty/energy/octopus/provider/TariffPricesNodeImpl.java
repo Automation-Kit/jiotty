@@ -76,7 +76,7 @@ final class TariffPricesNodeImpl extends BaseServerNode implements TariffPricesN
             case Resolving _ -> TariffPriceState.Resolving.INSTANCE;
             case Failed(Throwable cause) -> new TariffPriceState.ResolutionFailed(cause);
             case Resolved(TariffPriceSource.Unsupported _) -> TariffPriceState.Unsupported.INSTANCE;
-            case Resolved(TariffPriceSource.Priced(var service, var pricing, _)) ->
+            case Resolved(TariffPriceSource.Priced(var service, var pricing, _, _)) ->
                     priceSubscriptionsByTariffCode.computeIfAbsent(tariffCode, _ -> new PriceSubscription(service)).applyDeliveries(pricing.isDynamic());
         }));
         ImmutableMap<String, TariffPriceState> newPriceStatesByTariffCode = newPriceStates.build();

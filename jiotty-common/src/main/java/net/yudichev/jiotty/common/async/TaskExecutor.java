@@ -2,6 +2,7 @@ package net.yudichev.jiotty.common.async;
 
 import net.yudichev.jiotty.common.lang.Closeable;
 import org.apache.logging.log4j.Logger;
+import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -12,6 +13,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import static java.util.concurrent.CompletableFuture.failedFuture;
+import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 
 public interface TaskExecutor extends Executor {
     <T> CompletableFuture<T> submit(Callable<? extends T> task);
@@ -73,13 +75,18 @@ public interface TaskExecutor extends Executor {
                      .thenCompose(Function.identity());
     }
 
-    /// Queues the closing of `resources` on this executor's thread and returns, for resources confined to that thread. Each resource closes independently,
-    /// a failure in one being logged and the others closed, as [Closeable#closeSafelyIfNotNull(Logger, Closeable...)] does.
+    /// Calls each of `resourceSuppliers` on this executor and closes the resource that it returns there. A supplier that returns `null` is skipped. Every
+    /// resource is closed even when another resource fails to close.
     ///
-    /// @param taskName       identifies the work in a failure report
-    /// @param resourceLogger the caller's logger, so a close failure is attributed to the component that owned the resource
-    default void executeClose(String taskName, Logger resourceLogger, Closeable... resources) {
-        execute(taskName, () -> Closeable.closeSafelyIfNotNull(resourceLogger, resources));
+    /// @param taskName          identifies the task in a failure report
+    /// @param resourceLogger    the logger to which each failure to close a resource is logged
+    /// @param resourceSuppliers one supplier per resource, such as `() -> subscription`
+    default void executeClose(String taskName, Logger resourceLogger, CloseableSupplier... resourceSuppliers) {
+        execute(taskName, () -> {
+            for (CloseableSupplier resourceSupplier : resourceSuppliers) {
+                closeSafelyIfNotNull(resourceLogger, resourceSupplier.get());
+            }
+        });
     }
 
     static Callable<Void> toCallable(Runnable command) {
@@ -87,5 +94,10 @@ public interface TaskExecutor extends Executor {
             command.run();
             return null;
         };
+    }
+
+    interface CloseableSupplier {
+        /// @return the resource to close, or `null` when there is none to close
+        @Nullable Closeable get();
     }
 }

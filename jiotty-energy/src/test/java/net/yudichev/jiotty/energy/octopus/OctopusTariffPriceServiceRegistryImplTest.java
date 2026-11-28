@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -25,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.stream.Stream;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
@@ -32,33 +35,47 @@ import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createProduc
 import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createVariants;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class OctopusTariffPriceServiceRegistryImplTest {
+    private static final String AGILE_PRODUCT = "AGILE-23-12-06";
     private static final String AGILE_TARIFF = "E-1R-AGILE-23-12-06-A";
+    private static final String OLDER_AGILE_PRODUCT = "AGILE-22-04-08";
+    private static final String OLDER_AGILE_TARIFF = "E-1R-AGILE-22-04-08-A";
+    private static final String AGILE_NAME = "Agile Octopus";
+    private static final ProductDetails AGILE_DETAILS = createProductDetails(AGILE_PRODUCT, AGILE_NAME, false, createVariants(AGILE_TARIFF), ImmutableMap.of());
     private static final String FLEXIBLE_PRODUCT = "VAR-22-11-01";
     private static final String FLEXIBLE_TARIFF = "E-1R-VAR-22-11-01-A";
+    private static final String FLEXIBLE_NAME = "Flexible Octopus";
     private static final String IOG_PRODUCT = "IOG-SMB-VAR-26-11-04";
     private static final String IOG_TARIFF = "E-1R-IOG-SMB-VAR-26-11-04-A";
+    private static final String IOG_NAME = "Intelligent Octopus Go";
     private static final String TRACKER_PRODUCT = "SILVER-24-12-31";
     private static final String TRACKER_TARIFF = "E-1R-SILVER-24-12-31-A";
+    private static final String TRACKER_NAME = "Octopus Tracker";
     private static final ProductDetails FLEXIBLE_DETAILS = createProductDetails(FLEXIBLE_PRODUCT,
-                                                                                "Flexible Octopus",
+                                                                                FLEXIBLE_NAME,
                                                                                 false,
                                                                                 createVariants(FLEXIBLE_TARIFF),
                                                                                 ImmutableMap.of());
+    private static final ProductDetails TRACKER_DETAILS = createProductDetails(TRACKER_PRODUCT,
+                                                                               TRACKER_NAME,
+                                                                               true,
+                                                                               createVariants(TRACKER_TARIFF),
+                                                                               ImmutableMap.of());
 
     @Mock
     private OctopusEnergy octopusEnergy;
     @Mock
     private OctopusRegionService regionServiceA;
     private final List<RateSchedule> createdRateSchedules = new ArrayList<>();
+    private final List<String> createdAgileTariffCodes = new ArrayList<>();
     private ProgrammableClock clock;
     private SchedulingExecutor executor;
     private OctopusTariffPriceServiceRegistryImpl registry;
@@ -70,6 +87,13 @@ class OctopusTariffPriceServiceRegistryImplTest {
         executor = clock.createSingleThreadedSchedulingExecutor("test");
         var cache = new InMemoryTimeSeriesCache();
         lenient().when(octopusEnergy.region('A')).thenReturn(regionServiceA);
+        lenient().when(octopusEnergy.getProductDetails(AGILE_PRODUCT)).thenReturn(completedFuture(AGILE_DETAILS));
+        lenient().when(octopusEnergy.getProductDetails(OLDER_AGILE_PRODUCT))
+                 .thenReturn(completedFuture(createProductDetails(OLDER_AGILE_PRODUCT,
+                                                                  AGILE_NAME,
+                                                                  false,
+                                                                  createVariants(OLDER_AGILE_TARIFF),
+                                                                  ImmutableMap.of())));
         lenient().when(regionServiceA.getStandardUnitRates(any(), any(), any(), any())).thenReturn(completedFuture(List.of()));
         lenient().when(regionServiceA.getDayUnitRates(any(), any(), any(), any())).thenReturn(completedFuture(List.of()));
         lenient().when(regionServiceA.getNightUnitRates(any(), any(), any(), any())).thenReturn(completedFuture(List.of()));
@@ -77,6 +101,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
         var factory = new OctopusTariffPriceServiceFactory() {
             @Override
             public OctopusAgilePriceServiceImpl createAgile(OctopusRegionService regionService, String productCode, String tariffCode) {
+                createdAgileTariffCodes.add(tariffCode);
                 return new OctopusAgilePriceServiceImpl(() -> executor,
                                                         clock,
                                                         () -> 0.5,
@@ -118,19 +143,20 @@ class OctopusTariffPriceServiceRegistryImplTest {
     }
 
     @Test
-    void forTariff_agileTariff_isDynamicWithoutAProductLookup() {
+    void forTariff_agileTariff_isDynamic_andNamedAsItsProduct() {
         assertThat(resolve(AGILE_TARIFF)).isInstanceOfSatisfying(TariffPriceSource.Priced.class, priced -> {
             assertThat(priced.pricing()).isEqualTo(TariffPricing.DYNAMIC);
             assertThat(priced.supplierManagedCharging()).isFalse();
             assertThat(priced.service()).isInstanceOf(OctopusAgilePriceServiceImpl.class);
+            assertThat(priced.productName()).isEqualTo(AGILE_NAME);
         });
-        verify(octopusEnergy, times(0)).getProductDetails(any());
+        assertThat(createdAgileTariffCodes).containsExactly(AGILE_TARIFF);
     }
 
     @Test
     void forTariff_differentProductsInSameRegionGetSeparateInstances() {
         OctopusTariffPriceService first = pricedService(resolve(AGILE_TARIFF));
-        OctopusTariffPriceService second = pricedService(resolve("E-1R-AGILE-22-04-08-A"));
+        OctopusTariffPriceService second = pricedService(resolve(OLDER_AGILE_TARIFF));
         assertThat(second).isNotSameAs(first);
     }
 
@@ -141,6 +167,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
         assertThat(resolve(FLEXIBLE_TARIFF)).isInstanceOfSatisfying(TariffPriceSource.Priced.class, priced -> {
             assertThat(priced.pricing()).isEqualTo(TariffPricing.PUBLISHED);
             assertThat(priced.supplierManagedCharging()).isFalse();
+            assertThat(priced.productName()).isEqualTo(FLEXIBLE_NAME);
         });
         assertThat(createdRateSchedules).containsExactly(RateSchedule.STANDARD_UNIT_RATES);
     }
@@ -148,34 +175,42 @@ class OctopusTariffPriceServiceRegistryImplTest {
     @Test
     void forTariff_fourRateTariff_isPublishedFromTheDayAndNightRates_andSupplierManaged() {
         when(octopusEnergy.getProductDetails(IOG_PRODUCT))
-                .thenReturn(completedFuture(createProductDetails(IOG_PRODUCT, "Intelligent Octopus Go", false, ImmutableMap.of(), createVariants(IOG_TARIFF))));
+                .thenReturn(completedFuture(createProductDetails(IOG_PRODUCT, IOG_NAME, false, ImmutableMap.of(), createVariants(IOG_TARIFF))));
 
         assertThat(resolve(IOG_TARIFF)).isInstanceOfSatisfying(TariffPriceSource.Priced.class, priced -> {
             assertThat(priced.pricing()).isEqualTo(TariffPricing.PUBLISHED);
             assertThat(priced.supplierManagedCharging()).isTrue();
+            assertThat(priced.productName()).isEqualTo(IOG_NAME);
         });
         assertThat(createdRateSchedules).containsExactly(RateSchedule.DAY_AND_NIGHT_RATES);
     }
 
     @Test
-    void forTariff_tracker_isUnsupported() {
-        when(octopusEnergy.getProductDetails(TRACKER_PRODUCT))
-                .thenReturn(completedFuture(createProductDetails(TRACKER_PRODUCT, "Octopus Tracker", true, createVariants(TRACKER_TARIFF), ImmutableMap.of())));
+    void forTariff_tracker_isUnsupported_andNamedAsItsProduct() {
+        when(octopusEnergy.getProductDetails(TRACKER_PRODUCT)).thenReturn(completedFuture(TRACKER_DETAILS));
 
-        assertThat(resolve(TRACKER_TARIFF)).isSameAs(TariffPriceSource.Unsupported.INSTANCE);
+        assertThat(resolve(TRACKER_TARIFF)).isEqualTo(new TariffPriceSource.Unsupported(TRACKER_NAME));
         assertThat(createdRateSchedules).isEmpty();
     }
 
-    @Test
-    void forTariff_failedProductLookup_failsAndIsTriedAgainOnTheNextCall() {
-        when(octopusEnergy.getProductDetails(FLEXIBLE_PRODUCT))
-                .thenReturn(failedFuture(new RuntimeException("octopus is down")))
-                .thenReturn(completedFuture(FLEXIBLE_DETAILS));
+    static Stream<Arguments> agileAndPublishedTariffs() {
+        return Stream.of(arguments(AGILE_TARIFF, AGILE_DETAILS),
+                         arguments(FLEXIBLE_TARIFF, FLEXIBLE_DETAILS));
+    }
 
-        CompletableFuture<TariffPriceSource> firstSource = registry.forTariff(FLEXIBLE_TARIFF);
+    @ParameterizedTest
+    @MethodSource("agileAndPublishedTariffs")
+    void forTariff_failedProductLookup_failsAndIsTriedAgainOnTheNextCall(String tariffCode, ProductDetails details) {
+        when(octopusEnergy.getProductDetails(details.code()))
+                .thenReturn(failedFuture(new RuntimeException("octopus is down")))
+                .thenReturn(completedFuture(details));
+
+        CompletableFuture<TariffPriceSource> firstSource = registry.forTariff(tariffCode);
         clock.tick();
         assertThat(firstSource).isCompletedExceptionally();
-        assertThat(resolve(FLEXIBLE_TARIFF)).isInstanceOf(TariffPriceSource.Priced.class);
+        assertThat(createdAgileTariffCodes).isEmpty();
+        assertThat(createdRateSchedules).isEmpty();
+        assertThat(resolve(tariffCode)).isInstanceOf(TariffPriceSource.Priced.class);
     }
 
     @ParameterizedTest
@@ -187,17 +222,19 @@ class OctopusTariffPriceServiceRegistryImplTest {
         verifyNoInteractions(octopusEnergy);
     }
 
-    @Test
-    void forTariff_registryStoppedBeforeTheClassificationEnds_neverCompletes() {
-        CompletableFuture<ProductDetails> details = new CompletableFuture<>();
-        when(octopusEnergy.getProductDetails(FLEXIBLE_PRODUCT)).thenReturn(details);
-        CompletableFuture<TariffPriceSource> source = registry.forTariff(FLEXIBLE_TARIFF);
+    @ParameterizedTest
+    @MethodSource("agileAndPublishedTariffs")
+    void forTariff_registryStoppedBeforeTheClassificationEnds_neverCompletes_andStartsNoService(String tariffCode, ProductDetails details) {
+        CompletableFuture<ProductDetails> detailsFetch = new CompletableFuture<>();
+        when(octopusEnergy.getProductDetails(details.code())).thenReturn(detailsFetch);
+        CompletableFuture<TariffPriceSource> source = registry.forTariff(tariffCode);
 
         registry.stop();
-        details.complete(FLEXIBLE_DETAILS);
+        detailsFetch.complete(details);
         clock.tick();
 
         assertThat(source).isNotDone();
+        assertThat(createdAgileTariffCodes).isEmpty();
         assertThat(createdRateSchedules).isEmpty();
     }
 
@@ -218,8 +255,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
     @Test
     void stop_stopsEveryPricedService_andClosesRegionServices() {
         when(octopusEnergy.getProductDetails(FLEXIBLE_PRODUCT)).thenReturn(completedFuture(FLEXIBLE_DETAILS));
-        when(octopusEnergy.getProductDetails(TRACKER_PRODUCT))
-                .thenReturn(completedFuture(createProductDetails(TRACKER_PRODUCT, "Octopus Tracker", true, createVariants(TRACKER_TARIFF), ImmutableMap.of())));
+        when(octopusEnergy.getProductDetails(TRACKER_PRODUCT)).thenReturn(completedFuture(TRACKER_DETAILS));
         OctopusTariffPriceService agileService = pricedService(resolve(AGILE_TARIFF));
         OctopusTariffPriceService flexibleService = pricedService(resolve(FLEXIBLE_TARIFF));
         resolve(TRACKER_TARIFF);
@@ -240,7 +276,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
     }
 
     private static OctopusTariffPriceService pricedService(TariffPriceSource source) {
-        if (source instanceof TariffPriceSource.Priced(var service, _, _)) {
+        if (source instanceof TariffPriceSource.Priced(var service, _, _, _)) {
             return service;
         }
         throw new AssertionError("Expected a priced source, got " + source);

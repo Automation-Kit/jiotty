@@ -128,7 +128,7 @@ class ForecastNodeImplTest {
         agreementWindowNode.set(agreements);
         Map<String, TariffResolution> resolutionsByTariffCode = new HashMap<>();
         pricingsByTariffCode.forEach((tariffCode, pricing) -> {
-            var source = new TariffPriceSource.Priced(tariffService, pricing, false);
+            var source = new TariffPriceSource.Priced(tariffService, pricing, false, "Octopus product");
             resolutionsByTariffCode.put(tariffCode, new Resolved(source));
         });
         tariffSourcesNode.set(resolutionsByTariffCode);

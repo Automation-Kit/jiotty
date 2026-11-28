@@ -25,14 +25,10 @@ final class OctopusTariffKinds {
         UNSUPPORTED
     }
 
-    /// @return whether `productCode` is the code of an Agile product, which the code alone identifies
-    public static boolean isAgile(String productCode) {
-        return productCode.startsWith(AGILE_PRODUCT_CODE_PREFIX);
-    }
-
-    /// @return how the prices of `tariffCode`, a tariff of the product described by `details`, are retrieved
+    /// Classifies `tariffCode`, a tariff of the product described by `details`, by how its prices are retrieved. The product's code alone identifies an
+    /// Agile product.
     public static TariffKind classify(ProductDetails details, String tariffCode) {
-        if (isAgile(details.code())) {
+        if (details.code().startsWith(AGILE_PRODUCT_CODE_PREFIX)) {
             return TariffKind.AGILE;
         }
         if (details.tracker()) {
@@ -47,7 +43,7 @@ final class OctopusTariffKinds {
         return TariffKind.UNSUPPORTED;
     }
 
-    /// @return whether Octopus manages the charging of the customer's car on the product described by `details`
+    /// Returns whether Octopus manages the charging of the customer's car on the product described by `details`.
     public static boolean supplierManagedCharging(ProductDetails details) {
         return IntelligentOctopusGoProducts.isIntelligentOctopusGo(details.code(), details.displayName());
     }

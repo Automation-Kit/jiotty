@@ -1,13 +1,20 @@
 package net.yudichev.jiotty.energy;
 
+import net.yudichev.jiotty.common.inject.LifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 
 import java.time.Instant;
 import java.util.Optional;
 import java.util.function.Consumer;
 
-/// The price-bearing view of an energy provider: the latest [PriceResult], a subscription to its changes, and when the provider expects those prices
-/// to reach further ahead. A vendor's own provider interface extends this with the account-level concerns (auth state, account details).
+/// The price-bearing view of an energy provider. A vendor's own provider interface extends this interface with the account's authentication state and
+/// details.
+///
+/// An implementation can be a [LifecycleComponent] or a [Closeable], and is shut down by stopping or closing it. From the moment its shutdown begins:
+/// - [#getPrices()] returns empty;
+/// - [#subscribeToPrices], [#subscribeToNextRefreshTime] and [#subscribeToTariffTimeline] deliver nothing to their consumer and return a [Closeable]
+///   that does nothing;
+/// - a consumer that subscribed earlier may or may not receive a value.
 public interface EnergyPriceService {
     /// The value that [#subscribeToNextRefreshTime] delivers when the provider expects no further prices: the profile ends where the account moves to a tariff
     /// that cannot be priced, or where no agreement follows. It is later than every profile end.

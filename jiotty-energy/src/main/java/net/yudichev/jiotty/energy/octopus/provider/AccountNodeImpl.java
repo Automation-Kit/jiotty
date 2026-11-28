@@ -6,6 +6,7 @@ import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.graph.server.BaseServerNode;
 import net.yudichev.jiotty.common.graph.server.GraphRunner;
+import net.yudichev.jiotty.common.inject.Bindings.Rng;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.DoubleSupplier;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.annotation.ElementType.FIELD;
@@ -40,12 +42,20 @@ import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY
 ///   [HumanReadableExceptionMessage#humanReadableMessage(Throwable)], so a run of identical failures changes the state once;
 /// - once a fetch has succeeded, the state after a failure is the latest [Loaded].
 ///
-/// The first poll waits for the poll interval after the start of the latest fetch that the [FetchHistory] records, or for
-/// [OctopusPriceSlots#FAILURE_RETRY_DELAY] while the state is not [Loaded]; with no fetch recorded, the first poll starts at once. The [FetchHistory]
-/// outlives the node, so the first poll of a node created in its place is timed from the latest fetch of this node.
+/// The first poll:
+///
+/// - when the [FetchHistory] records a fetch and the state is [Loaded], waits for the poll interval after the start of the latest fetch;
+/// - when the [FetchHistory] records a fetch and the state is not [Loaded], waits for [OctopusPriceSlots#FAILURE_RETRY_DELAY] after the start of the
+///   latest fetch;
+/// - when the [FetchHistory] records no fetch, starts at once. The second poll then follows after a random fraction of the poll interval, so accounts
+///   whose nodes start together poll at different times.
+///
+/// Each later poll follows the one before it by the poll interval. The [FetchHistory] outlives the node. The first poll of a node created in its place is
+/// timed from the latest fetch of this node.
 final class AccountNodeImpl extends BaseServerNode implements AccountNode {
     private final RetryableOperationExecutor retryExecutor;
     private final Duration pollInterval;
+    private final DoubleSupplier rng;
     private final OctopusAccountService accountService;
     private final FetchHistory fetchHistory;
 
@@ -63,6 +73,7 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
     @Inject
     public AccountNodeImpl(@PollRetry RetryableOperationExecutor retryExecutor,
                            @AccountPollInterval Duration pollInterval,
+                           @Rng DoubleSupplier rng,
                            @Assisted GraphRunner runner,
                            @Assisted OctopusAccountService accountService,
                            @Assisted FetchHistory fetchHistory,
@@ -70,6 +81,7 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
         super(runner);
         this.retryExecutor = checkNotNull(retryExecutor);
         this.pollInterval = checkNotNull(pollInterval);
+        this.rng = checkNotNull(rng);
         this.accountService = checkNotNull(accountService);
         this.fetchHistory = checkNotNull(fetchHistory);
         this.state = state.orElse(null);
@@ -131,8 +143,14 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
     }
 
     private void startPolling(Instant now) {
-        Instant firstPoll = fetchHistory.earliestNextStart(now, state instanceof Loaded ? pollInterval : FAILURE_RETRY_DELAY);
-        pollTimer = runner.executor().scheduleAtFixedRate(Duration.between(now, firstPoll), pollInterval, () -> {
+        Duration firstTimedPollDelay;
+        if (fetchHistory.isEmpty()) {
+            pendingPoll = true;
+            firstTimedPollDelay = Duration.ofNanos((long) (pollInterval.toNanos() * rng.getAsDouble()));
+        } else {
+            firstTimedPollDelay = Duration.between(now, fetchHistory.earliestNextStart(now, state instanceof Loaded ? pollInterval : FAILURE_RETRY_DELAY));
+        }
+        pollTimer = runner.executor().scheduleAtFixedRate(firstTimedPollDelay, pollInterval, () -> {
             pendingPoll = true;
             triggerMeAndParentsInNewWave("account poll due");
         });
@@ -173,8 +191,7 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
         AccountNodeImpl create(GraphRunner runner, OctopusAccountService accountService, FetchHistory fetchHistory, Optional<AccountState> state);
     }
 
-    /// Qualifies the interval between account fetches: the value passed to [OctopusEnergyPriceServiceModule.Builder#withAccountPollInterval], or
-    /// [OctopusEnergyProviderService#DEFAULT_ACCOUNT_POLL_INTERVAL] when that is not called.
+    /// Qualifies the interval between account fetches, the value passed to [OctopusEnergyPriceServiceModule.Builder#setAccountPollInterval].
     @BindingAnnotation
     @Target({FIELD, PARAMETER, METHOD})
     @Retention(RUNTIME)

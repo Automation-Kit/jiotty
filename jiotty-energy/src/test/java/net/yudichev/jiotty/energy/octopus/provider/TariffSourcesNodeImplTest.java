@@ -36,6 +36,7 @@ class TariffSourcesNodeImplTest {
     private static final String TARIFF_A = "E-1R-AGILE-23-12-06-A";
     private static final String TARIFF_B = "E-1R-VAR-22-11-01-A";
     private static final RuntimeException FAILURE = new RuntimeException("product details are down");
+    private static final TariffPriceSource UNSUPPORTED = new TariffPriceSource.Unsupported("Octopus Tracker");
 
     private final TestGraph graph = TestGraph.startingAt(START);
     private final ResolutionHistory resolutionHistory = new ResolutionHistory();
@@ -64,14 +65,14 @@ class TariffSourcesNodeImplTest {
 
     @Test
     void eachTariffInTheWindow_isResolvedOnce() {
-        when(registry.forTariff(TARIFF_A)).thenReturn(completedFuture(TariffPriceSource.Unsupported.INSTANCE));
+        when(registry.forTariff(TARIFF_A)).thenReturn(completedFuture(UNSUPPORTED));
         agreementWindowNode.set(List.of(createAgreement(TARIFF_A, START, null), createAgreement(TARIFF_A, START, null)));
         registerNode();
         agreementWindowNode.set(List.of(createAgreement(TARIFF_A, START, null)));
         graph.runWave();
 
         verify(registry, times(1)).forTariff(TARIFF_A);
-        assertThat(node.resolutionsByTariffCode()).containsOnly(entry(TARIFF_A, new Resolved(TariffPriceSource.Unsupported.INSTANCE)));
+        assertThat(node.resolutionsByTariffCode()).containsOnly(entry(TARIFF_A, new Resolved(UNSUPPORTED)));
     }
 
     @Test
@@ -85,16 +86,16 @@ class TariffSourcesNodeImplTest {
 
     @Test
     void failedResolutions_areRetriedTogetherAfterTheRetryDelay() {
-        when(registry.forTariff(TARIFF_A)).thenReturn(failedFuture(FAILURE), completedFuture(TariffPriceSource.Unsupported.INSTANCE));
-        when(registry.forTariff(TARIFF_B)).thenReturn(failedFuture(FAILURE), completedFuture(TariffPriceSource.Unsupported.INSTANCE));
+        when(registry.forTariff(TARIFF_A)).thenReturn(failedFuture(FAILURE), completedFuture(UNSUPPORTED));
+        when(registry.forTariff(TARIFF_B)).thenReturn(failedFuture(FAILURE), completedFuture(UNSUPPORTED));
         agreementWindowNode.set(List.of(createAgreement(TARIFF_A, START, null), createAgreement(TARIFF_B, START, null)));
         registerNode();
         assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Failed(FAILURE)).containsEntry(TARIFF_B, new Failed(FAILURE));
 
         graph.clock().advanceTimeAndTick(FAILURE_RETRY_DELAY);
 
-        assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Resolved(TariffPriceSource.Unsupported.INSTANCE))
-                                                  .containsEntry(TARIFF_B, new Resolved(TariffPriceSource.Unsupported.INSTANCE));
+        assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Resolved(UNSUPPORTED))
+                                                  .containsEntry(TARIFF_B, new Resolved(UNSUPPORTED));
     }
 
     @Test
@@ -102,7 +103,7 @@ class TariffSourcesNodeImplTest {
         Instant failedAt = START.minus(FAILURE_RETRY_DELAY.dividedBy(3));
         Instant retryTime = failedAt.plus(FAILURE_RETRY_DELAY);
         resolutionHistory.recordFailure(TARIFF_A, new FailedResolution(failedAt, FAILURE));
-        when(registry.forTariff(TARIFF_A)).thenReturn(completedFuture(TariffPriceSource.Unsupported.INSTANCE));
+        when(registry.forTariff(TARIFF_A)).thenReturn(completedFuture(UNSUPPORTED));
         agreementWindowNode.set(List.of(createAgreement(TARIFF_A, START, null)));
         registerNode();
         assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Failed(FAILURE));
@@ -112,7 +113,7 @@ class TariffSourcesNodeImplTest {
 
         graph.clock().setTimeAndTick(retryTime);
 
-        assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Resolved(TariffPriceSource.Unsupported.INSTANCE));
+        assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Resolved(UNSUPPORTED));
         assertThat(resolutionHistory.failedResolution(TARIFF_A)).isEmpty();
     }
 
@@ -120,13 +121,13 @@ class TariffSourcesNodeImplTest {
     void resolutionEndingAfterTheTariffLeftTheWindow_isIgnored() {
         var resolution = new CompletableFuture<TariffPriceSource>();
         when(registry.forTariff(TARIFF_A)).thenReturn(resolution);
-        when(registry.forTariff(TARIFF_B)).thenReturn(completedFuture(TariffPriceSource.Unsupported.INSTANCE));
+        when(registry.forTariff(TARIFF_B)).thenReturn(completedFuture(UNSUPPORTED));
         agreementWindowNode.set(List.of(createAgreement(TARIFF_A, START, null)));
         registerNode();
         agreementWindowNode.set(List.of(createAgreement(TARIFF_B, START, null)));
         graph.runWave();
 
-        resolution.complete(TariffPriceSource.Unsupported.INSTANCE);
+        resolution.complete(UNSUPPORTED);
         graph.clock().tick();
 
         assertThat(node.resolutionsByTariffCode()).containsOnlyKeys(TARIFF_B);

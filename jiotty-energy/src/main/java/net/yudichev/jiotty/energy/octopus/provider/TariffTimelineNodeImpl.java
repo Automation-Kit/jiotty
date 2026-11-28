@@ -68,17 +68,18 @@ final class TariffTimelineNodeImpl extends BaseServerNode implements TariffTimel
                 return null;
             }
             periods.add(switch (source) {
-                case TariffPriceSource.Priced(_, var pricing, var supplierManagedCharging) -> createPeriod(agreement, pricing, supplierManagedCharging);
-                case TariffPriceSource.Unsupported _ -> createPeriod(agreement, TariffPricing.UNSUPPORTED, false);
+                case TariffPriceSource.Priced priced -> createPeriod(agreement, priced.productName(), priced.pricing(), priced.supplierManagedCharging());
+                case TariffPriceSource.Unsupported unsupported -> createPeriod(agreement, unsupported.productName(), TariffPricing.UNSUPPORTED, false);
             });
         }
         return new TariffTimeline(periods.build());
     }
 
-    private static TariffPeriod createPeriod(Tariff agreement, TariffPricing pricing, boolean supplierManagedCharging) {
+    private static TariffPeriod createPeriod(Tariff agreement, String productName, TariffPricing pricing, boolean supplierManagedCharging) {
         return TariffPeriod.builder()
                            .setFrom(agreement.validFrom())
                            .setTo(agreement.validTo())
+                           .setProductName(productName)
                            .setPricing(pricing)
                            .setSupplierManagedCharging(supplierManagedCharging)
                            .build();

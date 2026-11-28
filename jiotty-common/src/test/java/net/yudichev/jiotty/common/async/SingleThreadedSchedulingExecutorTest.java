@@ -73,7 +73,7 @@ class SingleThreadedSchedulingExecutorTest {
     void closesResourcesOnTheExecutorThread() {
         var closingThread = new CompletableFuture<Thread>();
 
-        executor.executeClose("teardown", logger, () -> closingThread.complete(Thread.currentThread()));
+        executor.executeClose("teardown", logger, () -> () -> closingThread.complete(Thread.currentThread()));
 
         assertThat(closingThread).succeedsWithin(Duration.ofSeconds(10))
                                  .satisfies(thread -> assertThat(thread.getName()).startsWith("test-"));
@@ -83,9 +83,9 @@ class SingleThreadedSchedulingExecutorTest {
     void closesEveryResourceEvenWhenOneFails() {
         var secondClosed = new CompletableFuture<Void>();
 
-        executor.executeClose("teardown", logger, () -> {
+        executor.executeClose("teardown", logger, () -> () -> {
             throw new RuntimeException("boom");
-        }, () -> secondClosed.complete(null));
+        }, () -> () -> secondClosed.complete(null));
 
         assertThat(secondClosed).succeedsWithin(Duration.ofSeconds(10));
     }

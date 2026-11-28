@@ -25,14 +25,13 @@ import static net.yudichev.jiotty.energy.octopus.Bindings.ExecutorProvider;
 import static net.yudichev.jiotty.energy.octopus.OctopusTariffCode.productCode;
 import static net.yudichev.jiotty.energy.octopus.OctopusTariffCode.region;
 
-/// A lazy [OctopusTariffPriceServiceRegistry]. When a tariff is first asked for, the registry classifies it (an Agile tariff by its code alone, any other by
-/// the product details that Octopus publish), creates and starts its price service, and keeps the result. Later requests get the same result; a request
-/// after a failed classification classifies the tariff again.
+/// A lazy [OctopusTariffPriceServiceRegistry]. When a tariff is first asked for, the registry fetches the product details that Octopus publish, classifies
+/// the tariff from them with [OctopusTariffKinds#classify], creates and starts its price service, and keeps the result. A later [#forTariff] call with
+/// that tariff code returns the kept result. After a failed result, the next call fetches the product details and classifies the
+/// tariff again.
 ///
 /// Two accounts on the same Octopus tariff therefore share one price service and its retrieval. Two accounts on different products in the same region get
 /// separate services, so each account's tariff resolves to its own rates.
-///
-/// Stopping the registry stops every service it created and closes every [OctopusRegionService] it opened.
 public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleComponent implements OctopusTariffPriceServiceRegistry {
     private static final Logger logger = LogManager.getLogger(OctopusTariffPriceServiceRegistryImpl.class);
 
@@ -67,7 +66,7 @@ public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleCo
     protected void doStop() {
         for (CompletableFuture<TariffPriceSource> sourceFuture : sourceFuturesByTariffCode.values()) {
             sourceFuture.thenAccept(source -> {
-                if (source instanceof TariffPriceSource.Priced(var service, _, _)) {
+                if (source instanceof TariffPriceSource.Priced(var service, _, _, _)) {
                     closeSafelyIfNotNull(logger, service::stop);
                 }
             });
@@ -89,9 +88,6 @@ public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleCo
             return failedFuture(new IllegalArgumentException("Octopus tariff '" + tariffCode + "' names no known region"));
         }
         String productCode = productCode(tariffCode);
-        if (OctopusTariffKinds.isAgile(productCode)) {
-            return completedFuture(createAndStart(TariffKind.AGILE, productCode, tariffCode, false));
-        }
         return executor.handleWhile(() -> true,
                                     octopusEnergy.getProductDetails(productCode),
                                     "classifyOctopusTariff",
@@ -104,25 +100,24 @@ public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleCo
     }
 
     private TariffPriceSource classifyAndStart(ProductDetails details, String productCode, String tariffCode) {
-        return createAndStart(OctopusTariffKinds.classify(details, tariffCode), productCode, tariffCode, OctopusTariffKinds.supplierManagedCharging(details));
-    }
-
-    private TariffPriceSource createAndStart(TariffKind kind, String productCode, String tariffCode, boolean supplierManagedCharging) {
+        TariffKind kind = OctopusTariffKinds.classify(details, tariffCode);
         logger.info("Octopus tariff {} is {}", tariffCode, kind);
         return switch (kind) {
             case AGILE -> new TariffPriceSource.Priced(start(factory.createAgile(regionService(tariffCode), productCode, tariffCode)),
                                                        TariffPricing.DYNAMIC,
-                                                       false);
-            case STANDARD_UNIT_RATES -> createAndStartPublished(RateSchedule.STANDARD_UNIT_RATES, productCode, tariffCode, supplierManagedCharging);
-            case DAY_AND_NIGHT_RATES -> createAndStartPublished(RateSchedule.DAY_AND_NIGHT_RATES, productCode, tariffCode, supplierManagedCharging);
-            case UNSUPPORTED -> TariffPriceSource.Unsupported.INSTANCE;
+                                                       false,
+                                                       details.displayName());
+            case STANDARD_UNIT_RATES -> createAndStartPublished(RateSchedule.STANDARD_UNIT_RATES, details, productCode, tariffCode);
+            case DAY_AND_NIGHT_RATES -> createAndStartPublished(RateSchedule.DAY_AND_NIGHT_RATES, details, productCode, tariffCode);
+            case UNSUPPORTED -> new TariffPriceSource.Unsupported(details.displayName());
         };
     }
 
-    private TariffPriceSource createAndStartPublished(RateSchedule rateSchedule, String productCode, String tariffCode, boolean supplierManagedCharging) {
+    private TariffPriceSource createAndStartPublished(RateSchedule rateSchedule, ProductDetails details, String productCode, String tariffCode) {
         return new TariffPriceSource.Priced(start(factory.createPublished(regionService(tariffCode), rateSchedule, productCode, tariffCode)),
                                             TariffPricing.PUBLISHED,
-                                            supplierManagedCharging);
+                                            OctopusTariffKinds.supplierManagedCharging(details),
+                                            details.displayName());
     }
 
     private OctopusRegionService regionService(String tariffCode) {

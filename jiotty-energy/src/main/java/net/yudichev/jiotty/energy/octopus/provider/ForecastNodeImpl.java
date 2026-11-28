@@ -96,7 +96,8 @@ final class ForecastNodeImpl extends BaseServerNode implements ForecastNode {
     /// @return the region of the first agreement whose tariff is resolved to dynamic prices, `null` when there is none
     private static @Nullable Character dynamicRegion(List<Tariff> agreements, Map<String, TariffResolution> resolutionsByTariffCode) {
         for (Tariff agreement : agreements) {
-            if (resolutionsByTariffCode.get(agreement.tariffCode()) instanceof Resolved(TariffPriceSource.Priced(_, var pricing, _)) && pricing.isDynamic()) {
+            if (resolutionsByTariffCode.get(agreement.tariffCode()) instanceof Resolved(TariffPriceSource.Priced(_, var pricing, _, _))
+                && pricing.isDynamic()) {
                 return OctopusTariffCode.region(agreement.tariffCode());
             }
         }

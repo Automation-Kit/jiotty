@@ -14,15 +14,17 @@ class FetchHistoryTest {
     private final FetchHistory history = new FetchHistory();
 
     @Test
-    void noFetchStarted_allowsAFetchNow() {
+    void noFetchStarted_allowsAFetchNow_andIsEmpty() {
         assertThat(history.earliestNextStart(NOW, SPACING)).isEqualTo(NOW);
+        assertThat(history.isEmpty()).isTrue();
     }
 
     @Test
-    void recentFetch_spacesTheNextOne() {
+    void recentFetch_spacesTheNextOne_andIsNotEmpty() {
         history.recordStart(NOW.minus(SPACING.dividedBy(3)));
 
         assertThat(history.earliestNextStart(NOW, SPACING)).isEqualTo(NOW.minus(SPACING.dividedBy(3)).plus(SPACING));
+        assertThat(history.isEmpty()).isFalse();
     }
 
     @Test

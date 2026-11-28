@@ -31,8 +31,16 @@ class TariffTimelineNodeImplTest {
     private static final Instant SWITCH = Instant.parse("2024-01-03T00:00:00Z");
     private static final Tariff IOG = Tariff.builder().setTariffCode("E-1R-IOG-SMB-VAR-26-11-04-A").setValidFrom(START).setValidTo(SWITCH).build();
     private static final Tariff TRACKER = Tariff.builder().setTariffCode("E-1R-SILVER-24-12-31-A").setValidFrom(SWITCH).build();
-    private static final TariffTimeline IOG_TIMELINE = new TariffTimeline(List.of(
-            TariffPeriod.builder().setFrom(START).setTo(SWITCH).setPricing(TariffPricing.PUBLISHED).setSupplierManagedCharging(true).build()));
+    private static final String IOG_NAME = "Intelligent Octopus Go";
+    private static final String TRACKER_NAME = "Octopus Tracker";
+    private static final TariffPeriod IOG_PERIOD = TariffPeriod.builder()
+                                                               .setFrom(START)
+                                                               .setTo(SWITCH)
+                                                               .setProductName(IOG_NAME)
+                                                               .setPricing(TariffPricing.PUBLISHED)
+                                                               .setSupplierManagedCharging(true)
+                                                               .build();
+    private static final TariffTimeline IOG_TIMELINE = new TariffTimeline(List.of(IOG_PERIOD));
 
     private final TestGraph graph = TestGraph.startingAt(START);
     @Mock
@@ -67,18 +75,23 @@ class TariffTimelineNodeImplTest {
     }
 
     @Test
-    void everyTariffResolved_makesOnePeriodPerAgreement_pricedAsItsTariff() {
+    void everyTariffResolved_makesOnePeriodPerAgreement_pricedAndNamedAsItsTariff() {
         registerNode(Optional.empty());
         agreementWindowNode.set(List.of(IOG, TRACKER));
         tariffSourcesNode.set(Map.of(IOG.tariffCode(),
                                      createPricedResolution(),
                                      TRACKER.tariffCode(),
-                                     new Resolved(TariffPriceSource.Unsupported.INSTANCE)));
+                                     new Resolved(new TariffPriceSource.Unsupported(TRACKER_NAME))));
         graph.runWave();
 
         assertThat(node.timeline()).isEqualTo(new TariffTimeline(List.of(
-                TariffPeriod.builder().setFrom(START).setTo(SWITCH).setPricing(TariffPricing.PUBLISHED).setSupplierManagedCharging(true).build(),
-                TariffPeriod.builder().setFrom(SWITCH).setPricing(TariffPricing.UNSUPPORTED).setSupplierManagedCharging(false).build())));
+                IOG_PERIOD,
+                TariffPeriod.builder()
+                            .setFrom(SWITCH)
+                            .setProductName(TRACKER_NAME)
+                            .setPricing(TariffPricing.UNSUPPORTED)
+                            .setSupplierManagedCharging(false)
+                            .build())));
     }
 
     @Test
@@ -112,6 +125,6 @@ class TariffTimelineNodeImplTest {
     }
 
     private Resolved createPricedResolution() {
-        return new Resolved(new TariffPriceSource.Priced(iogService, TariffPricing.PUBLISHED, true));
+        return new Resolved(new TariffPriceSource.Priced(iogService, TariffPricing.PUBLISHED, true, IOG_NAME));
     }
 }
