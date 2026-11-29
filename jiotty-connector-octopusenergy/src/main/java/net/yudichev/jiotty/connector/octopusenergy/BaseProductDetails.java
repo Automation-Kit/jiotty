@@ -23,6 +23,14 @@ interface BaseProductDetails {
     @JsonProperty("display_name")
     String displayName();
 
+    /// Octopus' `full_name` of the product, which for some products adds a month and a version to [#displayName], as in `Agile Octopus October 2024 v1`;
+    /// equal to [#displayName] when the details carry no `full_name`.
+    @JsonProperty("full_name")
+    @Value.Default
+    default String fullName() {
+        return displayName();
+    }
+
     String brand();
 
     @JsonProperty("available_from")

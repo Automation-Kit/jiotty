@@ -15,7 +15,7 @@ interface BaseTariffPeriod {
     /// Empty while the supplier has set no end date.
     Optional<Instant> to();
 
-    /// The name of the tariff's product, as the supplier displays it, such as `Intelligent Octopus Go`.
+    /// The full name of the tariff's product, as the supplier publishes it, such as `Agile Octopus October 2024 v1`.
     String productName();
 
     TariffPricing pricing();

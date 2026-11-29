@@ -6,7 +6,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 /// Where the prices of one Octopus tariff come from.
 public sealed interface TariffPriceSource {
-    /// @return the name of the tariff's product, as Octopus displays it
+    /// @return the full name of the tariff's product, as Octopus publishes it, such as `Agile Octopus October 2024 v1`
     String productName();
 
     /// A tariff whose prices can be retrieved.
@@ -14,7 +14,7 @@ public sealed interface TariffPriceSource {
     /// @param service                 the service that publishes the tariff's prices
     /// @param pricing                 [TariffPricing#DYNAMIC] or [TariffPricing#PUBLISHED]
     /// @param supplierManagedCharging whether Octopus manages the charging of the customer's car on this tariff
-    /// @param productName             the name of the tariff's product, as Octopus displays it
+    /// @param productName             the full name of the tariff's product, as Octopus publishes it
     record Priced(OctopusTariffPriceService service, TariffPricing pricing, boolean supplierManagedCharging, String productName) implements TariffPriceSource {
         public Priced {
             checkNotNull(service);

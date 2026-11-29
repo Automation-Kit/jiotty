@@ -49,23 +49,31 @@ class OctopusTariffPriceServiceRegistryImplTest {
     private static final String OLDER_AGILE_PRODUCT = "AGILE-22-04-08";
     private static final String OLDER_AGILE_TARIFF = "E-1R-AGILE-22-04-08-A";
     private static final String AGILE_NAME = "Agile Octopus";
-    private static final ProductDetails AGILE_DETAILS = createProductDetails(AGILE_PRODUCT, AGILE_NAME, false, createVariants(AGILE_TARIFF), ImmutableMap.of());
+    private static final String AGILE_FULL_NAME = "Agile Octopus December 2023 v1";
+    private static final ProductDetails AGILE_DETAILS = createProductDetails(AGILE_PRODUCT,
+                                                                             AGILE_NAME,
+                                                                             AGILE_FULL_NAME,
+                                                                             false,
+                                                                             createVariants(AGILE_TARIFF),
+                                                                             ImmutableMap.of());
     private static final String FLEXIBLE_PRODUCT = "VAR-22-11-01";
     private static final String FLEXIBLE_TARIFF = "E-1R-VAR-22-11-01-A";
-    private static final String FLEXIBLE_NAME = "Flexible Octopus";
+    private static final String FLEXIBLE_FULL_NAME = "Flexible Octopus November 2022 v1";
     private static final String IOG_PRODUCT = "IOG-SMB-VAR-26-11-04";
     private static final String IOG_TARIFF = "E-1R-IOG-SMB-VAR-26-11-04-A";
     private static final String IOG_NAME = "Intelligent Octopus Go";
     private static final String TRACKER_PRODUCT = "SILVER-24-12-31";
     private static final String TRACKER_TARIFF = "E-1R-SILVER-24-12-31-A";
-    private static final String TRACKER_NAME = "Octopus Tracker";
+    private static final String TRACKER_FULL_NAME = "Octopus Tracker December 2024 v1";
     private static final ProductDetails FLEXIBLE_DETAILS = createProductDetails(FLEXIBLE_PRODUCT,
-                                                                                FLEXIBLE_NAME,
+                                                                                "Flexible Octopus",
+                                                                                FLEXIBLE_FULL_NAME,
                                                                                 false,
                                                                                 createVariants(FLEXIBLE_TARIFF),
                                                                                 ImmutableMap.of());
     private static final ProductDetails TRACKER_DETAILS = createProductDetails(TRACKER_PRODUCT,
-                                                                               TRACKER_NAME,
+                                                                               "Octopus Tracker",
+                                                                               TRACKER_FULL_NAME,
                                                                                true,
                                                                                createVariants(TRACKER_TARIFF),
                                                                                ImmutableMap.of());
@@ -143,12 +151,12 @@ class OctopusTariffPriceServiceRegistryImplTest {
     }
 
     @Test
-    void forTariff_agileTariff_isDynamic_andNamedAsItsProduct() {
+    void forTariff_agileTariff_isDynamic_andNamedByItsProductsFullName() {
         assertThat(resolve(AGILE_TARIFF)).isInstanceOfSatisfying(TariffPriceSource.Priced.class, priced -> {
             assertThat(priced.pricing()).isEqualTo(TariffPricing.DYNAMIC);
             assertThat(priced.supplierManagedCharging()).isFalse();
             assertThat(priced.service()).isInstanceOf(OctopusAgilePriceServiceImpl.class);
-            assertThat(priced.productName()).isEqualTo(AGILE_NAME);
+            assertThat(priced.productName()).isEqualTo(AGILE_FULL_NAME);
         });
         assertThat(createdAgileTariffCodes).containsExactly(AGILE_TARIFF);
     }
@@ -167,7 +175,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
         assertThat(resolve(FLEXIBLE_TARIFF)).isInstanceOfSatisfying(TariffPriceSource.Priced.class, priced -> {
             assertThat(priced.pricing()).isEqualTo(TariffPricing.PUBLISHED);
             assertThat(priced.supplierManagedCharging()).isFalse();
-            assertThat(priced.productName()).isEqualTo(FLEXIBLE_NAME);
+            assertThat(priced.productName()).isEqualTo(FLEXIBLE_FULL_NAME);
         });
         assertThat(createdRateSchedules).containsExactly(RateSchedule.STANDARD_UNIT_RATES);
     }
@@ -186,10 +194,10 @@ class OctopusTariffPriceServiceRegistryImplTest {
     }
 
     @Test
-    void forTariff_tracker_isUnsupported_andNamedAsItsProduct() {
+    void forTariff_tracker_isUnsupported_andNamedByItsProductsFullName() {
         when(octopusEnergy.getProductDetails(TRACKER_PRODUCT)).thenReturn(completedFuture(TRACKER_DETAILS));
 
-        assertThat(resolve(TRACKER_TARIFF)).isEqualTo(new TariffPriceSource.Unsupported(TRACKER_NAME));
+        assertThat(resolve(TRACKER_TARIFF)).isEqualTo(new TariffPriceSource.Unsupported(TRACKER_FULL_NAME));
         assertThat(createdRateSchedules).isEmpty();
     }
 

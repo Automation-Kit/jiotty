@@ -106,10 +106,10 @@ public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleCo
             case AGILE -> new TariffPriceSource.Priced(start(factory.createAgile(regionService(tariffCode), productCode, tariffCode)),
                                                        TariffPricing.DYNAMIC,
                                                        false,
-                                                       details.displayName());
+                                                       details.fullName());
             case STANDARD_UNIT_RATES -> createAndStartPublished(RateSchedule.STANDARD_UNIT_RATES, details, productCode, tariffCode);
             case DAY_AND_NIGHT_RATES -> createAndStartPublished(RateSchedule.DAY_AND_NIGHT_RATES, details, productCode, tariffCode);
-            case UNSUPPORTED -> new TariffPriceSource.Unsupported(details.displayName());
+            case UNSUPPORTED -> new TariffPriceSource.Unsupported(details.fullName());
         };
     }
 
@@ -117,7 +117,7 @@ public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleCo
         return new TariffPriceSource.Priced(start(factory.createPublished(regionService(tariffCode), rateSchedule, productCode, tariffCode)),
                                             TariffPricing.PUBLISHED,
                                             OctopusTariffKinds.supplierManagedCharging(details),
-                                            details.displayName());
+                                            details.fullName());
     }
 
     private OctopusRegionService regionService(String tariffCode) {

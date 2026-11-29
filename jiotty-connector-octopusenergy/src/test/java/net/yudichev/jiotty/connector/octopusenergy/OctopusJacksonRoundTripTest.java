@@ -55,6 +55,7 @@ class OctopusJacksonRoundTripTest {
                                             {
                                               "code": "AGILE-23-12-06",
                                               "display_name": "Agile Octopus",
+                                              "full_name": "Agile Octopus December 2023 v1",
                                               "brand": "OCTOPUS_ENERGY",
                                               "available_from": "2023-12-06T00:00:00Z",
                                               "available_to": null,
@@ -73,6 +74,7 @@ class OctopusJacksonRoundTripTest {
                                             """, ProductDetails.class);
 
         assertThat(details.code()).isEqualTo("AGILE-23-12-06");
+        assertThat(details.fullName()).isEqualTo("Agile Octopus December 2023 v1");
         assertThat(details.tariffsActiveAt()).isEqualTo(Instant.parse("2024-01-01T12:00:00Z"));
         assertThat(details.tracker()).isFalse();
         assertThat(details.fourRateEvElectricityTariffs()).isEmpty();
@@ -236,6 +238,23 @@ class OctopusJacksonRoundTripTest {
                                             """, ProductDetails.class);
 
         assertThat(details.tracker()).isTrue();
+    }
+
+    @Test
+    void productDetails_takesTheDisplayNameAsTheFullNameOfAPayloadWithoutOne() {
+        ProductDetails details = Json.parse("""
+                                            {
+                                              "code": "VAR-22-11-01",
+                                              "display_name": "Flexible Octopus",
+                                              "brand": "OCTOPUS_ENERGY",
+                                              "available_from": "2023-03-28T00:00:00Z",
+                                              "available_to": null,
+                                              "tariffs_active_at": "2026-11-21T12:00:00Z",
+                                              "single_register_electricity_tariffs": {}
+                                            }
+                                            """, ProductDetails.class);
+
+        assertThat(details.fullName()).isEqualTo("Flexible Octopus");
     }
 
     @Test
