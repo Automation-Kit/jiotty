@@ -4,6 +4,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.reflect.TypeToken;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.adminalerts.TestAdminAlertService;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -53,7 +54,6 @@ class TimeSeriesStreamTest {
     private final TestAdminAlertService adminAlertService = new TestAdminAlertService();
     private SingleThreadedSchedulingExecutor executor;
     private PersistenceDomainServiceImpl domainService;
-    private DataSourceFactory dataSourceFactory;
     private ProgrammableClock clock;
     private TimeSeriesCacheImpl cache;
 
@@ -62,9 +62,13 @@ class TimeSeriesStreamTest {
         clock = new ProgrammableClock();
         clock.setTime(T0);
         executor = new SingleThreadedSchedulingExecutor("time-series-stream-test");
-        dataSourceFactory = postgres.dataSourceFactory();
+        DataSourceFactory dataSourceFactory = postgres.dataSourceFactory();
         Provider<SchedulingExecutor> executorProvider = () -> executor;
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, executorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
+        domainService = new PersistenceDomainServiceImpl(dataSourceFactory,
+                                                         executorProvider,
+                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                         ApplicationLifecycleControl.NOOP,
+                                                         "time-series-stream-test");
         domainService.start();
         cache = newCache();
         cache.start();
@@ -342,8 +346,7 @@ class TimeSeriesStreamTest {
         var smileCodec = new SmileCodec();
         var jsonCodec = new JsonUtf8Codec();
         var codecRegistry = new CodecRegistry(smileCodec, ImmutableList.of(smileCodec, jsonCodec));
-        return new TimeSeriesCacheImpl(dataSourceFactory,
-                                       () -> executor,
+        return new TimeSeriesCacheImpl(() -> executor,
                                        domainService,
                                        clock,
                                        codecRegistry,

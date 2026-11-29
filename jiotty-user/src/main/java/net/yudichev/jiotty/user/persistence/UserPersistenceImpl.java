@@ -13,10 +13,9 @@ import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.misc.UniqueId;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
-import net.yudichev.jiotty.persistence.db.CloseableDataSource;
-import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainHandle;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainService;
 import org.apache.logging.log4j.LogManager;
@@ -42,14 +41,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOMAIN_PREFIX_PLACEHOLDER;
-import static net.yudichev.jiotty.user.persistence.UserPersistenceModule.Dependency;
 import static net.yudichev.jiotty.user.persistence.UserPersistenceModule.DomainName;
 import static net.yudichev.jiotty.user.persistence.UserPersistenceModule.Executor;
 import static net.yudichev.jiotty.user.persistence.UserPersistenceModule.InitStatements;
@@ -135,7 +131,6 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
             "CREATE INDEX IF NOT EXISTS " + DOMAIN_PREFIX_PLACEHOLDER + "identity_user_id_idx ON " + IDENTITY_TABLE_TEMPLATE + " (user_id);"
     );
 
-    private final DataSourceFactory dataSourceFactory;
     private final Provider<SchedulingExecutor> executorProvider;
     private final PersistenceDomainService persistenceDomainService;
     private final CurrentDateTimeProvider timeProvider;
@@ -184,11 +179,10 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     private final TaskFailureReporter taskFailureReporter;
 
     private SchedulingExecutor executor;
-    private CloseableDataSource dataSource;
+    private PersistenceDomainHandle domainHandle;
 
     @Inject
-    public UserPersistenceImpl(@Dependency DataSourceFactory dataSourceFactory,
-                               @Executor Provider<SchedulingExecutor> executorProvider,
+    public UserPersistenceImpl(@Executor Provider<SchedulingExecutor> executorProvider,
                                PersistenceDomainService persistenceDomainService,
                                CurrentDateTimeProvider timeProvider,
                                @SchemaVersion int schemaVersion,
@@ -198,7 +192,6 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
                                TaskFailureReporter taskFailureReporter) {
         this.taskFailureReporter = checkNotNull(taskFailureReporter, "taskFailureReporter");
         publisher = new UserStatePublisher();
-        this.dataSourceFactory = checkNotNull(dataSourceFactory, "dataSourceFactory");
         this.executorProvider = checkNotNull(executorProvider, "executorProvider");
         this.persistenceDomainService = checkNotNull(persistenceDomainService, "persistenceDomainService");
         this.timeProvider = checkNotNull(timeProvider, "timeProvider");
@@ -288,13 +281,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     @Override
     protected void doStart() {
         executor = executorProvider.get();
-        asUnchecked(() -> persistenceDomainService.ensureDomainReady(domainConfig).get(30, TimeUnit.SECONDS));
-        dataSource = dataSourceFactory.create("user-persistence");
-    }
-
-    @Override
-    protected void doStop() {
-        Closeable.closeSafelyIfNotNull(logger, dataSource);
+        domainHandle = persistenceDomainService.ensureDomainReady(domainConfig);
     }
 
     @Override
@@ -479,7 +466,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
 
     private UserCreationResult doGetOrCreateByIdentity(UserIdentity identity, UserProfileInput profile) {
         try {
-            try (Connection connection = dataSource.getConnection()) {
+            try (Connection connection = domainHandle.getConnection()) {
                 connection.setAutoCommit(false);
                 try {
                     UserProfile existing = selectUserByIdentity(connection, identity);
@@ -781,7 +768,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     }
 
     private void publishRecordAfterFailedCommit(String userId) {
-        try (Connection connection = dataSource.getConnection()) {
+        try (Connection connection = domainHandle.getConnection()) {
             UserRecord record = selectRecord(connection, userId);
             assert record != null : "a write that changed a record found its user, and no other write has run since";
             publisher.publishRecordChanged(record);
@@ -970,7 +957,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     ///                          `failureSubject`
     private <T> T withConnection(String failureDescriptionPrefix, Object failureSubject, SqlFunction<Connection, T> work) {
         try {
-            try (Connection connection = dataSource.getConnection()) {
+            try (Connection connection = domainHandle.getConnection()) {
                 return work.apply(connection);
             }
         } catch (SQLException e) {
@@ -1003,7 +990,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     }
 
     private void publishAfterFailedCommit(String userId, Iterable<UserIdentity> touchedIdentities) {
-        try (Connection connection = dataSource.getConnection()) {
+        try (Connection connection = domainHandle.getConnection()) {
             publishState(selectUserByIdWithDeletion(connection, userId));
             for (UserIdentity identity : publisher.subscribedIdentities(userId, touchedIdentities)) {
                 publisher.publishResolution(identity, resolveUserByIdentity(connection, identity));

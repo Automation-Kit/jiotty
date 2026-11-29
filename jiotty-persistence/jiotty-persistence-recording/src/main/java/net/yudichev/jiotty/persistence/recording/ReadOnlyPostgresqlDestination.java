@@ -4,7 +4,6 @@ import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.adminalerts.AdminAlertService;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
-import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainService;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -21,10 +20,9 @@ final class ReadOnlyPostgresqlDestination extends PostgresqlDestinationImpl {
 
     @Inject
     public ReadOnlyPostgresqlDestination(@PsqlExecutor Provider<SchedulingExecutor> executorProvider,
-                                         @Dependency DataSourceFactory dataSourceFactory,
                                          PersistenceDomainService persistenceDomainService,
                                          @Dependency AdminAlertService alertService) {
-        super(executorProvider, dataSourceFactory, persistenceDomainService, alertService);
+        super(executorProvider, persistenceDomainService, alertService);
     }
 
     @Override

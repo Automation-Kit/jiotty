@@ -5,6 +5,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.adminalerts.AdminAlertSeverity;
 import net.yudichev.jiotty.adminalerts.TestAdminAlertService;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
@@ -18,10 +19,13 @@ import net.yudichev.jiotty.timeseriescache.TimeSeriesCache.Scope;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.ByteArrayInputStream;
 import java.sql.Connection;
@@ -44,8 +48,12 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.verify;
 
 @UsingEmbeddedPostgres
+@ExtendWith(MockitoExtension.class)
 class TimeSeriesCacheImplTest {
     private static final Instant T0 = Instant.parse("2026-04-15T10:00:00Z");
     private static final Instant SLOT_APR_1 = Instant.parse("2026-04-01T00:00:00Z");
@@ -59,6 +67,8 @@ class TimeSeriesCacheImplTest {
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
 
+    @Mock
+    private ApplicationLifecycleControl lifecycleControl;
     private SingleThreadedSchedulingExecutor executor;
     private PersistenceDomainServiceImpl domainService;
     private DataSourceFactory dataSourceFactory;
@@ -74,8 +84,7 @@ class TimeSeriesCacheImplTest {
         clock.setTime(T0);
         executor = new SingleThreadedSchedulingExecutor("time-series-cache-test");
         dataSourceFactory = postgres.dataSourceFactory();
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, () -> executor, new ListenerBackedTaskExceptionHandlerRegistry());
-        domainService.start();
+        startDomainService();
         smileCodec = new SmileCodec();
         jsonCodec = new JsonUtf8Codec();
         adminAlertService = new TestAdminAlertService(clock);
@@ -83,9 +92,33 @@ class TimeSeriesCacheImplTest {
         service.start();
     }
 
+    @Test
+    void aCacheThatANewerBuildMigratedFailsItsRequestsAndPanics() {
+        assertThat(service.deleteOlderThan(SLOT_APR_1)).succeedsWithin(Duration.ofSeconds(5));
+        Closeable.closeIfNotNull(service::stop, domainService::stop);
+        postgres.setSchemaVersion(TimeSeriesCacheSchema.DEFAULT_DOMAIN_NAME, 99);
+        startDomainService();
+        service = newCache(new CodecRegistry(smileCodec, ImmutableList.of(smileCodec, jsonCodec)));
+        service.start();
+
+        assertThat(service.deleteOlderThan(SLOT_APR_1)).failsWithin(Duration.ofSeconds(5))
+                                                       .withThrowableThat()
+                                                       .havingRootCause()
+                                                       .isInstanceOf(UnsupportedOperationException.class);
+        verify(lifecycleControl).panic(anyString(), isA(UnsupportedOperationException.class));
+    }
+
+    private void startDomainService() {
+        domainService = new PersistenceDomainServiceImpl(dataSourceFactory,
+                                                         () -> executor,
+                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                         lifecycleControl,
+                                                         "time-series-cache-test");
+        domainService.start();
+    }
+
     private TimeSeriesCacheImpl newCache(CodecRegistry codecRegistry) {
-        return new TimeSeriesCacheImpl(dataSourceFactory,
-                                       () -> executor,
+        return new TimeSeriesCacheImpl(() -> executor,
                                        domainService,
                                        clock,
                                        codecRegistry,

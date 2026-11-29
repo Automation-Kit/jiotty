@@ -9,14 +9,12 @@ import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
-import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.misc.UniqueId;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
-import net.yudichev.jiotty.persistence.db.CloseableDataSource;
-import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainHandle;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainService;
 import org.apache.logging.log4j.LogManager;
@@ -37,15 +35,12 @@ import java.util.concurrent.CompletableFuture;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
-import static java.util.concurrent.TimeUnit.SECONDS;
-import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.Dependency;
 import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.DomainName;
 import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.Executor;
 import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.MaxBundles;
 import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.MaxEventsPerBundle;
 import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.Migrator;
 import static net.yudichev.jiotty.adminalerts.AdminAlertServiceModule.SchemaVersion;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.security.LogRedaction.redacted;
 
 @SuppressWarnings("JDBCPrepareStatementWithNonConstantString")
@@ -57,7 +52,6 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
     private static final long PID = ProcessHandle.current().pid();
     private static final String PID_LABEL = "pid";
 
-    private final DataSourceFactory dataSourceFactory;
     private final Provider<SchedulingExecutor> executorProvider;
     private final PersistenceDomainService persistenceDomainService;
     private final CurrentDateTimeProvider timeProvider;
@@ -81,11 +75,10 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
     private final String deleteOldestEventsForBundleSql;
 
     private SchedulingExecutor executor;
-    private CloseableDataSource dataSource;
+    private PersistenceDomainHandle domainHandle;
 
     @Inject
-    public AdminAlertServiceImpl(@Dependency DataSourceFactory dataSourceFactory,
-                                 @Executor Provider<SchedulingExecutor> executorProvider,
+    public AdminAlertServiceImpl(@Executor Provider<SchedulingExecutor> executorProvider,
                                  PersistenceDomainService persistenceDomainService,
                                  CurrentDateTimeProvider timeProvider,
                                  @SchemaVersion int schemaVersion,
@@ -95,7 +88,6 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
                                  @MaxEventsPerBundle int maxEventsPerBundle,
                                  MeterRegistry meterRegistry) {
         raiseFailures = checkNotNull(meterRegistry, "meterRegistry").counter("admin_alert_raise_failures_total");
-        this.dataSourceFactory = checkNotNull(dataSourceFactory, "dataSourceFactory");
         this.executorProvider = checkNotNull(executorProvider, "executorProvider");
         this.persistenceDomainService = checkNotNull(persistenceDomainService, "persistenceDomainService");
         this.timeProvider = checkNotNull(timeProvider, "timeProvider");
@@ -149,13 +141,7 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
     @Override
     protected void doStart() {
         executor = executorProvider.get();
-        asUnchecked(() -> persistenceDomainService.ensureDomainReady(domainConfig).get(30, SECONDS));
-        dataSource = dataSourceFactory.create("admin-alerts");
-    }
-
-    @Override
-    protected void doStop() {
-        Closeable.closeSafelyIfNotNull(logger, dataSource);
+        domainHandle = persistenceDomainService.ensureDomainReady(domainConfig);
     }
 
     @Override
@@ -242,9 +228,13 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
     }
 
     @VisibleForTesting
-    Optional<AdminAlert> findByKey(String key) {
+    CompletableFuture<Optional<AdminAlert>> findByKey(String key) {
         validateKey(key);
-        try (Connection connection = dataSource.getConnection();
+        return whenStartedAndNotLifecycling(() -> executor.submitOrFail(() -> doFindByKey(key)));
+    }
+
+    private Optional<AdminAlert> doFindByKey(String key) {
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(selectAlertByKeySql)) {
             stmt.setString(1, key);
             try (ResultSet rs = stmt.executeQuery()) {
@@ -258,7 +248,7 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
     /// @param data carries the framework labels, which are stored with the bundle
     /// @param key  the caller's key, derived before those labels were added
     private String doRaise(AdminAlertData data, String key, Instant raisedAt) {
-        try (Connection connection = dataSource.getConnection()) {
+        try (Connection connection = domainHandle.getConnection()) {
             connection.setAutoCommit(false);
             try {
                 String existingId = findActiveBundleId(connection, key);
@@ -396,7 +386,7 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
 
     private void doResolve(String key, String note) {
         Instant now = timeProvider.currentInstant();
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(resolveByDedupKeySql)) {
             stmt.setTimestamp(1, Timestamp.from(now));
             stmt.setString(2, "system");
@@ -410,7 +400,7 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
 
     private ResolveByIdOutcome doResolveById(String alertId, String resolvedBy, Optional<String> note) {
         Instant now = timeProvider.currentInstant();
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(resolveByIdSql)) {
             stmt.setString(1, alertId);
             stmt.setTimestamp(2, Timestamp.from(now));
@@ -428,7 +418,7 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
 
     private int doDeleteResolvedOlderThan(Duration retention) {
         Instant cutoff = timeProvider.currentInstant().minus(retention);
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(deleteResolvedOlderThanSql)) {
             stmt.setTimestamp(1, Timestamp.from(cutoff));
             return stmt.executeUpdate();
@@ -439,7 +429,7 @@ public final class AdminAlertServiceImpl extends BaseLifecycleComponent implemen
 
     private int doDeleteByLabel(String labelName, String labelValue) {
         String containment = Json.stringify(ImmutableMap.of(labelName, labelValue));
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(deleteByLabelSql)) {
             stmt.setString(1, containment);
             return stmt.executeUpdate();

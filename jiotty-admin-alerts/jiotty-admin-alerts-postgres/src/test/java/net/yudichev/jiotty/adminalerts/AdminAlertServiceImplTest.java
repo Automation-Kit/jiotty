@@ -3,6 +3,7 @@ package net.yudichev.jiotty.adminalerts;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.inject.Provider;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.QueueFullException;
@@ -20,10 +21,13 @@ import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -42,8 +46,12 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.verify;
 
 @UsingEmbeddedPostgres
+@ExtendWith(MockitoExtension.class)
 class AdminAlertServiceImplTest {
     private static final Instant T0 = Instant.parse("2026-04-15T10:00:00Z");
     private static final Duration ONE_MINUTE = Duration.ofMinutes(1);
@@ -53,6 +61,8 @@ class AdminAlertServiceImplTest {
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
 
     private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
+    @Mock
+    private ApplicationLifecycleControl lifecycleControl;
     private ProgrammableClock clock;
     private SingleThreadedSchedulingExecutor executor;
     private RejectingSchedulingExecutor rejectingExecutor;
@@ -67,6 +77,10 @@ class AdminAlertServiceImplTest {
 
     @AfterEach
     void tearDown() {
+        // [PersistenceDomainServiceImpl] closes its pool on the executor, which a test may have left rejecting.
+        if (rejectingExecutor != null) {
+            rejectingExecutor.emptyQueue();
+        }
         Closeable.closeIfNotNull(service == null ? null : service::stop, domainService == null ? null : domainService::stop, executor);
     }
 
@@ -78,10 +92,13 @@ class AdminAlertServiceImplTest {
         rejectingExecutor = new RejectingSchedulingExecutor(executor);
         Provider<SchedulingExecutor> executorProvider = () -> rejectingExecutor;
         dataSourceFactory = postgres.dataSourceFactory();
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, executorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
+        domainService = new PersistenceDomainServiceImpl(dataSourceFactory,
+                                                         executorProvider,
+                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                         lifecycleControl,
+                                                         "admin-alerts-test");
         domainService.start();
-        service = new AdminAlertServiceImpl(dataSourceFactory,
-                                            executorProvider,
+        service = new AdminAlertServiceImpl(executorProvider,
                                             domainService,
                                             clock,
                                             2,
@@ -91,6 +108,21 @@ class AdminAlertServiceImplTest {
                                             maxEventsPerBundle,
                                             meterRegistry);
         service.start();
+        // The schema step runs on the executor; a test reading the store directly reads after the schema step has run.
+        flush();
+    }
+
+    @Test
+    void raise_whenTheDomainFailedToInitialise_countsAFailureAndPanics() {
+        // A store that a newer build migrated past this build's target version.
+        postgres.setSchemaVersion(AdminAlertSchema.DEFAULT_DOMAIN_NAME, 99);
+        setUpService(100, 100);
+
+        service.raise(AdminAlertSeverity.ERROR, "Tesla auth failed", "first failure");
+        flush();
+
+        assertThat(meterRegistry.get("admin_alert_raise_failures_total").counter().count()).isEqualTo(1.0);
+        verify(lifecycleControl).panic(anyString(), isA(UnsupportedOperationException.class));
     }
 
     @Test
@@ -98,7 +130,7 @@ class AdminAlertServiceImplTest {
         String key = service.raise(AdminAlertSeverity.ERROR, "Tesla auth failed", "first failure");
         flush();
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(alert.id()).startsWith("a");
         assertThat(alert.title()).isEqualTo("Tesla auth failed");
         assertThat(alert.severity()).isEqualTo(AdminAlertSeverity.ERROR);
@@ -119,7 +151,7 @@ class AdminAlertServiceImplTest {
         AdminAlertData data1 = data("Tesla auth failed", "first failure", AdminAlertSeverity.ERROR, Map.of("category", "Tesla"));
         String firstKey = service.raise(data1);
         flush();
-        String firstId = service.findByKey(firstKey).orElseThrow().id();
+        String firstId = findByKey(firstKey).orElseThrow().id();
 
         clock.setTime(T0.plus(ONE_MINUTE));
         AdminAlertData data2 = data("Tesla auth failed", "second failure", AdminAlertSeverity.ERROR, Map.of("category", "Tesla"));
@@ -127,7 +159,7 @@ class AdminAlertServiceImplTest {
         flush();
 
         assertThat(secondKey).isEqualTo(firstKey);
-        AdminAlert alert = service.findByKey(secondKey).orElseThrow();
+        AdminAlert alert = findByKey(secondKey).orElseThrow();
         assertThat(alert.id()).isEqualTo(firstId);
         assertThat(alert.firstSeenAt()).isEqualTo(T0);
         assertThat(alert.lastSeenAt()).isEqualTo(T0.plus(ONE_MINUTE));
@@ -150,8 +182,8 @@ class AdminAlertServiceImplTest {
         flush();
 
         assertThat(key2).isNotEqualTo(key1);
-        AdminAlert a1 = service.findByKey(key1).orElseThrow();
-        AdminAlert a2 = service.findByKey(key2).orElseThrow();
+        AdminAlert a1 = findByKey(key1).orElseThrow();
+        AdminAlert a2 = findByKey(key2).orElseThrow();
         assertThat(a1.id()).isNotEqualTo(a2.id());
     }
 
@@ -160,7 +192,7 @@ class AdminAlertServiceImplTest {
         String key = service.raise(data("title", "d", AdminAlertSeverity.ERROR, Map.of("pid", "999999")));
         flush();
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(alert.labels()).containsEntry("pid", CURRENT_PID);
     }
 
@@ -176,7 +208,7 @@ class AdminAlertServiceImplTest {
         service.resolve(derivedKey, "cleared");
         flush();
 
-        assertThat(service.findByKey(derivedKey).orElseThrow().resolvedAt()).isPresent();
+        assertThat(findByKey(derivedKey).orElseThrow().resolvedAt()).isPresent();
     }
 
     /// A request whose task the full executor rejects fails its future.
@@ -216,7 +248,7 @@ class AdminAlertServiceImplTest {
         service.raise(data.withDescription("e2"));
         flush();
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(selectEvents(alert.id()))
                 .extracting(EventRow::occurredAt)
                 .containsExactly(T0, T0.plus(ONE_MINUTE));
@@ -237,7 +269,7 @@ class AdminAlertServiceImplTest {
         service.raise(data.withDescription("e4"));
         flush();
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(alert.eventCount()).isEqualTo(4);
         assertThat(selectEvents(alert.id()))
                 .extracting(EventRow::description)
@@ -250,16 +282,16 @@ class AdminAlertServiceImplTest {
         clock.setTime(T0);
         String oldestKey = service.raise(data("title-1", "d1", AdminAlertSeverity.ERROR, Map.of()));
         flush();
-        String oldestId = service.findByKey(oldestKey).orElseThrow().id();
+        String oldestId = findByKey(oldestKey).orElseThrow().id();
         clock.setTime(T0.plus(ONE_MINUTE));
         String middleKey = service.raise(data("title-2", "d2", AdminAlertSeverity.ERROR, Map.of()));
         clock.setTime(T0.plus(ONE_MINUTE.multipliedBy(2)));
         String newestKey = service.raise(data("title-3", "d3", AdminAlertSeverity.ERROR, Map.of()));
         flush();
 
-        assertThat(service.findByKey(oldestKey)).isEmpty();
-        assertThat(service.findByKey(middleKey)).isPresent();
-        assertThat(service.findByKey(newestKey)).isPresent();
+        assertThat(findByKey(oldestKey)).isEmpty();
+        assertThat(findByKey(middleKey)).isPresent();
+        assertThat(findByKey(newestKey)).isPresent();
         // FK CASCADE: events for the evicted bundle are gone too.
         assertThat(selectEvents(oldestId)).isEmpty();
     }
@@ -268,12 +300,12 @@ class AdminAlertServiceImplTest {
     void resolve_setsResolvedFieldsAndAllowsReRaiseAsFreshBundle() {
         String firstKey = service.raise(data("title", "first", AdminAlertSeverity.ERROR, Map.of()));
         flush();
-        String firstId = service.findByKey(firstKey).orElseThrow().id();
+        String firstId = findByKey(firstKey).orElseThrow().id();
 
         clock.setTime(T0.plus(ONE_MINUTE));
         service.resolve(firstKey, "no longer firing");
         flush();
-        AdminAlert resolvedAlert = service.findByKey(firstKey).orElseThrow();
+        AdminAlert resolvedAlert = findByKey(firstKey).orElseThrow();
         assertThat(resolvedAlert.resolvedAt()).contains(T0.plus(ONE_MINUTE));
         assertThat(resolvedAlert.resolvedBy()).contains("system");
         assertThat(resolvedAlert.resolutionNote()).contains("no longer firing");
@@ -282,7 +314,7 @@ class AdminAlertServiceImplTest {
         String secondKey = service.raise(data("title", "first", AdminAlertSeverity.ERROR, Map.of()));
         flush();
         assertThat(secondKey).isEqualTo(firstKey);
-        String secondId = service.findByKey(secondKey).orElseThrow().id();
+        String secondId = findByKey(secondKey).orElseThrow().id();
         assertThat(secondId).isNotEqualTo(firstId);
     }
 
@@ -292,7 +324,7 @@ class AdminAlertServiceImplTest {
         clock.setTime(T0.plus(ONE_MINUTE));
         service.raise(data("title", "e2", AdminAlertSeverity.ERROR, Map.of()));
         flush();
-        String id = service.findByKey(key).orElseThrow().id();
+        String id = findByKey(key).orElseThrow().id();
 
         clock.setTime(T0.plus(ONE_MINUTE.multipliedBy(2)));
         service.resolve(key, "note");
@@ -312,7 +344,7 @@ class AdminAlertServiceImplTest {
         service.resolve(key, "second");
         flush();
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(alert.resolvedAt()).contains(T0.plus(ONE_MINUTE));
         assertThat(alert.resolutionNote()).contains("first");
     }
@@ -327,7 +359,7 @@ class AdminAlertServiceImplTest {
     void resolveById_alreadyResolved_returnsAlreadyResolvedOutcome() {
         String key = service.raise(data("title", "desc", AdminAlertSeverity.ERROR, Map.of()));
         flush();
-        String id = service.findByKey(key).orElseThrow().id();
+        String id = findByKey(key).orElseThrow().id();
         service.resolve(key, "note");
 
         assertThat(await(service.resolveById(id, "alice@example.com", Optional.empty())))
@@ -338,13 +370,13 @@ class AdminAlertServiceImplTest {
     void resolveById_active_marksResolvedWithProvidedFields() {
         String key = service.raise(data("title", "desc", AdminAlertSeverity.ERROR, Map.of()));
         flush();
-        String id = service.findByKey(key).orElseThrow().id();
+        String id = findByKey(key).orElseThrow().id();
 
         clock.setTime(T0.plus(ONE_MINUTE));
         assertThat(await(service.resolveById(id, "alice@example.com", Optional.of("manual"))))
                 .isEqualTo(AdminAlertService.ResolveByIdOutcome.RESOLVED);
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(alert.resolvedAt()).contains(T0.plus(ONE_MINUTE));
         assertThat(alert.resolvedBy()).contains("alice@example.com");
         assertThat(alert.resolutionNote()).contains("manual");
@@ -356,7 +388,7 @@ class AdminAlertServiceImplTest {
         String recentKey = service.raise(data("recent", "d", AdminAlertSeverity.ERROR, Map.of("category", "recent")));
         String oldKey = service.raise(data("old", "d", AdminAlertSeverity.ERROR, Map.of("category", "old")));
         flush();
-        String resolvedOldId = service.findByKey(oldKey).orElseThrow().id();
+        String resolvedOldId = findByKey(oldKey).orElseThrow().id();
 
         clock.setTime(T0.plus(Duration.ofDays(10)));
         service.resolve(oldKey, "note");
@@ -369,9 +401,9 @@ class AdminAlertServiceImplTest {
         Integer deleted = await(service.deleteResolvedOlderThan(Duration.ofDays(180)));
 
         assertThat(deleted).isEqualTo(1);
-        assertThat(service.findByKey(oldKey)).isEmpty();
-        assertThat(service.findByKey(recentKey)).isPresent();
-        assertThat(service.findByKey(activeKey)).isPresent();
+        assertThat(findByKey(oldKey)).isEmpty();
+        assertThat(findByKey(recentKey)).isPresent();
+        assertThat(findByKey(activeKey)).isPresent();
         assertThat(selectEvents(resolvedOldId)).isEmpty();
     }
 
@@ -388,15 +420,15 @@ class AdminAlertServiceImplTest {
         String theirsKey = service.raise(data("third", "d", AdminAlertSeverity.ERROR, Map.of("userId", "u-2")));
         String unlabelledKey = service.raise(data("fourth", "d", AdminAlertSeverity.ERROR, Map.of()));
         flush();
-        String minesId = service.findByKey(minesKey).orElseThrow().id();
+        String minesId = findByKey(minesKey).orElseThrow().id();
 
         Integer deleted = await(service.deleteByLabel("userId", "u-1"));
 
         assertThat(deleted).isEqualTo(2);
-        assertThat(service.findByKey(minesKey)).isEmpty();
-        assertThat(service.findByKey(minesOtherKey)).isEmpty();
-        assertThat(service.findByKey(theirsKey)).isPresent();
-        assertThat(service.findByKey(unlabelledKey)).isPresent();
+        assertThat(findByKey(minesKey)).isEmpty();
+        assertThat(findByKey(minesOtherKey)).isEmpty();
+        assertThat(findByKey(theirsKey)).isPresent();
+        assertThat(findByKey(unlabelledKey)).isPresent();
         assertThat(selectEvents(minesId)).isEmpty();
     }
 
@@ -410,8 +442,8 @@ class AdminAlertServiceImplTest {
         service.resolve(resolvedKey, "note");
 
         assertThat(await(service.deleteByLabel("userId", "u-1"))).isEqualTo(2);
-        assertThat(service.findByKey(activeKey)).isEmpty();
-        assertThat(service.findByKey(resolvedKey)).isEmpty();
+        assertThat(findByKey(activeKey)).isEmpty();
+        assertThat(findByKey(resolvedKey)).isEmpty();
     }
 
     /// Containment matches key and value whole, so a value that merely starts with the argument, or the right value under a different key, is left alone.
@@ -422,7 +454,7 @@ class AdminAlertServiceImplTest {
         flush();
 
         assertThat(await(service.deleteByLabel(queryName, queryValue))).isZero();
-        assertThat(service.findByKey(key)).isPresent();
+        assertThat(findByKey(key)).isPresent();
     }
 
     @Test
@@ -438,14 +470,13 @@ class AdminAlertServiceImplTest {
         String key = service.raise(data);
         flush();
 
-        AdminAlert alert = service.findByKey(key).orElseThrow();
+        AdminAlert alert = findByKey(key).orElseThrow();
         assertThat(alert.severity()).isEqualTo(severity);
     }
 
     @Test
     void rejectsInvalidSchemaVersion() {
-        assertThatThrownBy(() -> new AdminAlertServiceImpl(postgres.dataSourceFactory(),
-                                                           () -> executor,
+        assertThatThrownBy(() -> new AdminAlertServiceImpl(() -> executor,
                                                            domainService,
                                                            clock,
                                                            0,
@@ -459,8 +490,7 @@ class AdminAlertServiceImplTest {
 
     @Test
     void rejectsInvalidCaps() {
-        assertThatThrownBy(() -> new AdminAlertServiceImpl(postgres.dataSourceFactory(),
-                                                           () -> executor,
+        assertThatThrownBy(() -> new AdminAlertServiceImpl(() -> executor,
                                                            domainService,
                                                            clock,
                                                            2,
@@ -470,8 +500,7 @@ class AdminAlertServiceImplTest {
                                                            100,
                                                            meterRegistry))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new AdminAlertServiceImpl(postgres.dataSourceFactory(),
-                                                           () -> executor,
+        assertThatThrownBy(() -> new AdminAlertServiceImpl(() -> executor,
                                                            domainService,
                                                            clock,
                                                            2,
@@ -485,6 +514,10 @@ class AdminAlertServiceImplTest {
 
     private void flush() {
         getAsUnchecked(() -> executor.submit(() -> {}).get(10, SECONDS));
+    }
+
+    private Optional<AdminAlert> findByKey(String key) {
+        return getAsUnchecked(() -> service.findByKey(key).get(10, SECONDS));
     }
 
     private List<EventRow> selectEvents(String alertId) {

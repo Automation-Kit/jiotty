@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.user.persistence;
 
 import jakarta.inject.Provider;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
@@ -23,9 +24,12 @@ final class UserPersistenceImplFixture implements Closeable {
     public UserPersistenceImplFixture(DataSourceFactory dataSourceFactory, CurrentDateTimeProvider timeProvider, String executorThreadName) {
         executor = new SingleThreadedSchedulingExecutor(executorThreadName);
         Provider<SchedulingExecutor> executorProvider = () -> executor;
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, executorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
-        userPersistence = new UserPersistenceImpl(dataSourceFactory,
-                                                  executorProvider,
+        domainService = new PersistenceDomainServiceImpl(dataSourceFactory,
+                                                         executorProvider,
+                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                         ApplicationLifecycleControl.NOOP,
+                                                         executorThreadName);
+        userPersistence = new UserPersistenceImpl(executorProvider,
                                                   domainService,
                                                   timeProvider,
                                                   1,

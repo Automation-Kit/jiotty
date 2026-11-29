@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -14,10 +15,14 @@ import org.junit.jupiter.api.extension.ExtensionContext;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
 import static com.google.common.base.Preconditions.checkState;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.net.LoopbackPorts.findFreeLoopbackPort;
 
 /// Boots one real Postgres for the registering class and drops its schema between tests. A class registering it is annotated [UsingEmbeddedPostgres], which
@@ -31,6 +36,7 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
 
     private static final String DROP_SCHEMA_SQL = "DROP SCHEMA IF EXISTS public CASCADE";
     private static final String CREATE_SCHEMA_SQL = "CREATE SCHEMA public";
+    private static final String SELECT_TABLE_SQL = "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=?";
 
     /// Generous enough that no test deadlocks waiting for a connection while holding another, small enough to keep the socket count irrelevant.
     private static final int MAX_POOL_SIZE = 16;
@@ -95,6 +101,47 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
             public void close() {
             }
         };
+    }
+
+    /// Records `version` as the stored schema version of `domainName`, as a build that migrated the domain to it would.
+    public void setSchemaVersion(String domainName, int version) {
+        asUnchecked(() -> {
+            try (Connection connection = dataSource().getConnection();
+                 PreparedStatement statement = connection.prepareStatement(PersistenceDomainServiceImpl.UPDATE_VERSION_SQL)) {
+                statement.setInt(1, version);
+                statement.setString(2, domainName);
+                checkState(statement.executeUpdate() == 1, "domain %s has no stored schema version", domainName);
+            }
+        });
+    }
+
+    /// @return whether a schema version is stored for `domainName`, `false` also when no domain has ever been initialised
+    public boolean schemaVersionStored(String domainName) {
+        if (!tableExists(PersistenceDomainServiceImpl.META_TABLE)) {
+            return false;
+        }
+        return getAsUnchecked(() -> {
+            try (Connection connection = dataSource().getConnection();
+                 PreparedStatement statement = connection.prepareStatement(PersistenceDomainServiceImpl.SELECT_VERSION_SQL)) {
+                statement.setString(1, domainName);
+                try (ResultSet versions = statement.executeQuery()) {
+                    return versions.next();
+                }
+            }
+        });
+    }
+
+    /// @return whether the `public` schema holds a table named `tableName`
+    public boolean tableExists(String tableName) {
+        return getAsUnchecked(() -> {
+            try (Connection connection = dataSource().getConnection();
+                 PreparedStatement statement = connection.prepareStatement(SELECT_TABLE_SQL)) {
+                statement.setString(1, tableName);
+                try (ResultSet tables = statement.executeQuery()) {
+                    return tables.next();
+                }
+            }
+        });
     }
 
     private HikariDataSource pool() {

@@ -12,6 +12,7 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Locale;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -81,6 +82,8 @@ public interface PostgresqlDestination extends Destination {
                          List<String> postInitStatements,
                          List<Column<R, ?>> columns)
             implements Destination.Config<R> {
+        private static final String TABLE_NAME_PREFIX = "recorder_data_";
+
         public PsqlConfig {
             checkNotNull(recordType, "recordType");
             checkNotNull(typeId, "typeId");
@@ -114,6 +117,17 @@ public interface PostgresqlDestination extends Destination {
                                              checkNotNull(migrator, "migrator")),
                  postInitStatements,
                  columns);
+        }
+
+        /// @return the name of the table that holds the records of a type whose domain is `domain`, in lower case, as Postgres stores an unquoted name
+        public static String tableName(PersistenceDomain domain) {
+            // Recorder tables use this fixed prefix in place of PersistenceDomain.prefix(), for historical reasons.
+            return (TABLE_NAME_PREFIX + domain.name()).toLowerCase(Locale.ROOT);
+        }
+
+        /// @return [#tableName(PersistenceDomain)] of this type's domain
+        public String tableName() {
+            return tableName(domainConfig.domain());
         }
 
         @Override

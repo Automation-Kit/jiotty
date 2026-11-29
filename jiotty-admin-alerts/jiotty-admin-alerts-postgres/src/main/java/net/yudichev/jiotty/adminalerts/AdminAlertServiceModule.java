@@ -67,9 +67,6 @@ public final class AdminAlertServiceModule extends BaseExposedKeyModule<AdminAle
 
     @Override
     protected void configure() {
-        dataSourceFactorySpec.bind(DataSourceFactory.class)
-                             .annotatedWith(Dependency.class)
-                             .installedBy(this::installLifecycleComponentModule);
         schemaVersionSpec.bind(Integer.class)
                          .annotatedWith(SchemaVersion.class)
                          .installedBy(this::installLifecycleComponentModule);
@@ -102,18 +99,13 @@ public final class AdminAlertServiceModule extends BaseExposedKeyModule<AdminAle
         installLifecycleComponentModule(PersistenceDomainModule.builder()
                                                                .setDataSourceFactory(dataSourceFactorySpec)
                                                                .setExecutor(annotatedWith(Executor.class))
+                                                               .setPoolName(literally("admin-alerts"))
                                                                .build());
         bind(exposedKey).to(registerLifecycleComponent(AdminAlertServiceImpl.class));
         expose(exposedKey);
 
         bind(AdminAlertService.class).annotatedWith(AlertHistoryCleanupJob.Dependency.class).to(exposedKey);
         registerLifecycleComponent(AlertHistoryCleanupJob.class);
-    }
-
-    @BindingAnnotation
-    @Target({FIELD, PARAMETER, METHOD})
-    @Retention(RUNTIME)
-    @interface Dependency {
     }
 
     @BindingAnnotation

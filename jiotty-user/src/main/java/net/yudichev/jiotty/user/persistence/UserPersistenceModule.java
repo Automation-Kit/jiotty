@@ -59,9 +59,6 @@ public final class UserPersistenceModule extends BaseExposedKeyModule<UserPersis
 
     @Override
     protected void configure() {
-        dataSourceFactorySpec.bind(DataSourceFactory.class)
-                             .annotatedWith(Dependency.class)
-                             .installedBy(this::installLifecycleComponentModule);
         schemaVersionSpec.bind(Integer.class)
                          .annotatedWith(SchemaVersion.class)
                          .installedBy(this::installLifecycleComponentModule);
@@ -82,16 +79,11 @@ public final class UserPersistenceModule extends BaseExposedKeyModule<UserPersis
         installLifecycleComponentModule(PersistenceDomainModule.builder()
                                                                .setDataSourceFactory(dataSourceFactorySpec)
                                                                .setExecutor(annotatedWith(Executor.class))
+                                                               .setPoolName(literally("user-persistence"))
                                                                .build());
 
         bind(exposedKey).to(registerLifecycleComponent(UserPersistenceImpl.class));
         expose(exposedKey);
-    }
-
-    @BindingAnnotation
-    @Target({FIELD, PARAMETER, METHOD})
-    @Retention(RUNTIME)
-    @interface Dependency {
     }
 
     @BindingAnnotation

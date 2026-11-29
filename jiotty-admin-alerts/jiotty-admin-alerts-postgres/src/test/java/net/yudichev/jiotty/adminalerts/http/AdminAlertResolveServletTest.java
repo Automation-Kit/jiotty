@@ -6,6 +6,7 @@ import jakarta.inject.Provider;
 import net.yudichev.jiotty.adminalerts.AdminAlertData;
 import net.yudichev.jiotty.adminalerts.AdminAlertServiceImpl;
 import net.yudichev.jiotty.adminalerts.AdminAlertSeverity;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
@@ -87,10 +88,13 @@ class AdminAlertResolveServletTest {
         executor = new SingleThreadedSchedulingExecutor("admin-alerts-it");
         Provider<SchedulingExecutor> executorProvider = () -> executor;
         dataSourceFactory = postgres.dataSourceFactory();
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, executorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
+        domainService = new PersistenceDomainServiceImpl(dataSourceFactory,
+                                                         executorProvider,
+                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                         ApplicationLifecycleControl.NOOP,
+                                                         "admin-alerts-it");
         domainService.start();
-        alertService = new AdminAlertServiceImpl(dataSourceFactory,
-                                                 executorProvider,
+        alertService = new AdminAlertServiceImpl(executorProvider,
                                                  domainService,
                                                  new TimeProvider(),
                                                  2,

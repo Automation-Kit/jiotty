@@ -3,6 +3,7 @@ package net.yudichev.jiotty.user.persistence;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSetMultimap;
 import jakarta.inject.Provider;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.RejectingSchedulingExecutor;
@@ -25,7 +26,10 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -66,8 +70,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.InstanceOfAssertFactories.list;
 import static org.assertj.core.api.InstanceOfAssertFactories.optional;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.verify;
 
 @UsingEmbeddedPostgres
+@ExtendWith(MockitoExtension.class)
 class UserPersistenceImplTest {
     private static final String DOMAIN_NAME = "users";
     private static final String EXTRA_INIT_STATEMENT = "CREATE TABLE IF NOT EXISTS " + DOMAIN_PREFIX_PLACEHOLDER + "extra (id integer);";
@@ -88,6 +96,8 @@ class UserPersistenceImplTest {
     private SingleThreadedSchedulingExecutor racingExecutor;
     private RejectingSchedulingExecutor rejectingExecutor;
     private Provider<SchedulingExecutor> executorProvider;
+    @Mock
+    private ApplicationLifecycleControl lifecycleControl;
     private PersistenceDomainServiceImpl domainService;
     private PersistenceDomain domain;
     private UserPersistenceImpl userPersistence;
@@ -100,9 +110,7 @@ class UserPersistenceImplTest {
         racingExecutor = new SingleThreadedSchedulingExecutor("user-persistence-test-racer");
         rejectingExecutor = new RejectingSchedulingExecutor(executor);
         executorProvider = () -> rejectingExecutor;
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, executorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
         domain = new PersistenceDomain(DOMAIN_NAME);
-        domainService.start();
     }
 
     @AfterEach
@@ -139,10 +147,24 @@ class UserPersistenceImplTest {
     }
 
     @Test
+    void aStoreThatANewerBuildMigratedFailsItsRequestsAndPanics() {
+        startUserPersistence(dataSourceFactory, List.of());
+        userPersistence.stop();
+        postgres.setSchemaVersion(DOMAIN_NAME, 99);
+
+        startUserPersistence(dataSourceFactory, List.of());
+
+        assertThat(userPersistence.listAllProfiles()).failsWithin(DELIVERY_TIMEOUT)
+                                                     .withThrowableThat()
+                                                     .havingRootCause()
+                                                     .isInstanceOf(UnsupportedOperationException.class);
+        verify(lifecycleControl).panic(anyString(), isA(UnsupportedOperationException.class));
+    }
+
+    @Test
     void rejectsInvalidSchemaVersion() {
-        assertThatThrownBy(() -> new UserPersistenceImpl(dataSourceFactory,
-                                                         executorProvider,
-                                                         domainService,
+        assertThatThrownBy(() -> new UserPersistenceImpl(executorProvider,
+                                                         newDomainService(dataSourceFactory, executorProvider),
                                                          new TimeProvider(),
                                                          0,
                                                          domain.name(),
@@ -259,8 +281,18 @@ class UserPersistenceImplTest {
         var identity = new UserIdentity("firebase", "uid-1");
         var atRaceWindow = new CountDownLatch(1);
         var competitorCommitted = new CountDownLatch(1);
-        var racer = new UserPersistenceImpl(dataSourceFactory, () -> racingExecutor, domainService, new TimeProvider(), 1,
-                                            domain.name(), List.of(), PersistenceDomainMigrator.FAIL_ON_MIGRATION, failureRegistry) {
+        // The racer gets a [PersistenceDomainServiceImpl] on `racingExecutor`, because a handle from [PersistenceDomainServiceImpl#ensureDomainReady] must
+        // be used on the executor that runs the schema step.
+        var racerDomainService = newDomainService(dataSourceFactory, () -> racingExecutor);
+        racerDomainService.start();
+        var racer = new UserPersistenceImpl(() -> racingExecutor,
+                                            racerDomainService,
+                                            new TimeProvider(),
+                                            1,
+                                            domain.name(),
+                                            List.of(),
+                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                            failureRegistry) {
             @Override
             boolean onBeforeInsertingNewUser() {
                 atRaceWindow.countDown();
@@ -283,7 +315,7 @@ class UserPersistenceImplTest {
         assertThat(racerCreation).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new UserCreationResult.Resolved(winner, false));
         // Its own half-written user row was rolled back, so the race leaves no orphan behind.
         assertThat(userPersistence.listAllProfiles()).succeedsWithin(Duration.ofSeconds(5)).asInstanceOf(list(UserProfile.class)).containsExactly(winner);
-        Closeable.closeIfNotNull(racer::stop);
+        Closeable.closeIfNotNull(racer::stop, racerDomainService::stop);
     }
 
     @Test
@@ -1114,8 +1146,12 @@ class UserPersistenceImplTest {
                                       CurrentDateTimeProvider timeProvider,
                                       int schemaVersion,
                                       PersistenceDomainMigrator migrator) {
-        userPersistence = new UserPersistenceImpl(factory,
-                                                  executorProvider,
+        // The store's connections come from the pool of its [PersistenceDomainServiceImpl], so this stops the previous service and starts a new
+        // [PersistenceDomainServiceImpl] on `factory`.
+        Closeable.closeIfNotNull(domainService == null ? null : domainService::stop);
+        domainService = newDomainService(factory, executorProvider);
+        domainService.start();
+        userPersistence = new UserPersistenceImpl(executorProvider,
                                                   domainService,
                                                   timeProvider,
                                                   schemaVersion,
@@ -1124,6 +1160,12 @@ class UserPersistenceImplTest {
                                                   migrator,
                                                   failureRegistry);
         userPersistence.start();
+        // The schema step runs on the executor; a test that then changes the database does so after the schema step has run.
+        assertThat(executorProvider.get().submit(() -> {})).succeedsWithin(DELIVERY_TIMEOUT);
+    }
+
+    private PersistenceDomainServiceImpl newDomainService(DataSourceFactory factory, Provider<SchedulingExecutor> domainExecutorProvider) {
+        return new PersistenceDomainServiceImpl(factory, domainExecutorProvider, failureRegistry, lifecycleControl, "user-persistence-test");
     }
 
     private static UserProfileInput createProfileInput(String email, String displayName, ZoneId timezone) {

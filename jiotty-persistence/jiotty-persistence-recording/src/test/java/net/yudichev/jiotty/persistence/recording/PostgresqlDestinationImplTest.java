@@ -1,8 +1,8 @@
 package net.yudichev.jiotty.persistence.recording;
 
 import jakarta.inject.Provider;
-import net.yudichev.jiotty.adminalerts.AdminAlertSeverity;
 import net.yudichev.jiotty.adminalerts.TestAdminAlertService;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
@@ -10,54 +10,65 @@ import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.MoreThrowables;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainUnavailableException;
 import net.yudichev.jiotty.persistence.recording.PostgresqlDestination.Column;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
 import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.isA;
+import static org.mockito.Mockito.verify;
 
 @UsingEmbeddedPostgres
+@ExtendWith(MockitoExtension.class)
 class PostgresqlDestinationImplTest {
     private static final String CREATE_AUX_TABLE_SQL = "CREATE TABLE IF NOT EXISTS %TABLE_NAME%_init (id integer);";
     private static final String ADD_AUX_NOTE_COLUMN_SQL = "ALTER TABLE %TABLE_NAME%_init ADD COLUMN note text;";
     private static final String QUERY_TEMPLATE =
             "SELECT %TIMESTAMP%, label, amount FROM %TABLE_NAME% WHERE %USER_CONDITION% ORDER BY %TIMESTAMP%";
-    private static final String SELECT_TABLE_EXISTS_SQL =
-            "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name=?";
     private static final String SELECT_COLUMN_EXISTS_SQL =
             "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?";
     private static final String SELECT_INDEX_EXISTS_SQL =
             "SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname=?";
-    private static final String SAMPLE_TABLE_NAME = "recorder_data_sample";
-    private static final String SAMPLE_AUX_TABLE_NAME = "recorder_data_sample_init";
+    private static final String SAMPLE_TABLE_NAME = PostgresqlDestination.PsqlConfig.tableName(new PersistenceDomain("sample"));
+    private static final String SAMPLE_AUX_TABLE_NAME = SAMPLE_TABLE_NAME + "_init";
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
     private final TestAdminAlertService alertService = new TestAdminAlertService();
+    @Mock
+    private ApplicationLifecycleControl lifecycleControl;
     private DataSource dataSource;
-    private SingleThreadedSchedulingExecutor domainExecutor;
-    private SingleThreadedSchedulingExecutor recordingExecutor;
+    /// Shared by the [PostgresqlDestinationImpl] and the [PersistenceDomainServiceImpl] under test, as [RecordingModule] wires them.
+    private SingleThreadedSchedulingExecutor executor;
     private PersistenceDomainServiceImpl domainService;
     private PostgresqlDestinationImpl destination;
     private DataSourceFactory dataSourceFactory;
@@ -66,29 +77,13 @@ class PostgresqlDestinationImplTest {
     void setUp() {
         dataSource = postgres.dataSource();
         dataSourceFactory = postgres.dataSourceFactory();
-        domainExecutor = new SingleThreadedSchedulingExecutor("domain-test");
-        recordingExecutor = new SingleThreadedSchedulingExecutor("recording-test");
-        Provider<SchedulingExecutor> domainExecutorProvider = () -> domainExecutor;
-        domainService = new PersistenceDomainServiceImpl(dataSourceFactory, domainExecutorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
-        domainService.start();
-        initDestination();
+        executor = new SingleThreadedSchedulingExecutor("recording-test");
+        startDestination(dataSourceFactory);
     }
 
     @AfterEach
     void tearDown() {
-        Closeable.closeIfNotNull(
-                destination,
-                () -> {
-                    if (recordingExecutor != null) {
-                        flushExecutor(recordingExecutor);
-                    }
-                }, () -> {
-                    if (domainService != null) {
-                        domainService.stop();
-                    }
-                },
-                recordingExecutor,
-                domainExecutor);
+        Closeable.closeIfNotNull(destination, domainService == null ? null : domainService::stop, executor);
     }
 
     static Stream<Optional<String>> recordsAndReadsRows() {
@@ -107,18 +102,16 @@ class PostgresqlDestinationImplTest {
         var recorder = destination.createRecorder(config, userId);
         var reader = destination.createReader(config, userId);
 
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
-        assertThat(tableExists(dataSource, SAMPLE_TABLE_NAME)).isTrue();
-        assertThat(tableExists(dataSource, SAMPLE_AUX_TABLE_NAME)).isTrue();
+        assertThat(postgres.tableExists(SAMPLE_TABLE_NAME)).isTrue();
+        assertThat(postgres.tableExists(SAMPLE_AUX_TABLE_NAME)).isTrue();
 
         var start = Instant.parse("2024-01-01T00:00:00Z");
         recorder.record(start, new SampleRecord("first", 1));
         recorder.record(start, new SampleRecord("first", 1));
         recorder.record(start.plusSeconds(5), new SampleRecord("second", 2));
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         var rows = new ArrayList<SampleRow>();
         reader.query(QUERY_TEMPLATE,
@@ -149,11 +142,9 @@ class PostgresqlDestinationImplTest {
                                                             sampleColumns());
         var recorder = destination.createRecorder(config, Optional.of("userId"));
         var reader = destination.createReader(config, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
         recorder.record(Instant.parse("2024-01-01T00:00:00Z"), new SampleRecord("only", 1));
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         // A synchronous marking executor: proves the query overload runs the row handling on the supplied executor, not the reader's own recording executor.
         var ranOnSuppliedExecutor = new boolean[1];
@@ -185,14 +176,12 @@ class PostgresqlDestinationImplTest {
                                                             PersistenceDomainMigrator.FAIL_ON_MIGRATION,
                                                             sampleColumns());
         var recorder = destination.createRecorder(config, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         var start = Instant.parse("2024-01-01T00:00:00Z");
         recorder.record(start, new SampleRecord("a", 1));
         recorder.record(start.plusSeconds(5), new SampleRecord("b", 2));
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         // another user's row in the same table must be preserved
         insertRow(dataSource, "other", "keep", 9);
@@ -232,17 +221,13 @@ class PostgresqlDestinationImplTest {
                                                               PersistenceDomainMigrator.FAIL_ON_MIGRATION,
                                                               sampleColumns());
         destination.createRecorder(configV1, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         assertThat(indexExists(dataSource, SAMPLE_TABLE_NAME + "_label_idx")).isTrue();
 
         // Recreating the recorder against an already-initialised domain must NOT re-run post-init (which would fail on duplicate index).
         destination.createRecorder(configV1, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         assertThat(indexExists(dataSource, SAMPLE_TABLE_NAME + "_label_idx")).isTrue();
     }
@@ -256,9 +241,7 @@ class PostgresqlDestinationImplTest {
                                                               PersistenceDomainMigrator.FAIL_ON_MIGRATION,
                                                               sampleColumns());
         destination.createRecorder(configV1, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         assertThat(columnExists(dataSource, SAMPLE_AUX_TABLE_NAME, "note")).isFalse();
 
@@ -270,15 +253,13 @@ class PostgresqlDestinationImplTest {
                                                               migrator,
                                                               sampleColumns());
         destination.createRecorder(configV2, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         assertThat(columnExists(dataSource, SAMPLE_AUX_TABLE_NAME, "note")).isTrue();
     }
 
     @Test
-    void recorderInitialisationDuringDomainServiceShutdownIsSkippedQuietly() throws Exception {
+    void recorderInitialisationDuringDomainServiceShutdownIsSkippedQuietly() {
         domainService.stop();
 
         var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
@@ -288,16 +269,17 @@ class PostgresqlDestinationImplTest {
                                                             PersistenceDomainMigrator.FAIL_ON_MIGRATION,
                                                             sampleColumns());
         destination.createRecorder(config, Optional.of("userId"));
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         // The domain service declined initialisation because it is stopped, so the recorder table was never created and no error escaped.
-        assertThat(tableExists(dataSource, SAMPLE_TABLE_NAME)).isFalse();
+        assertThat(postgres.tableExists(SAMPLE_TABLE_NAME)).isFalse();
     }
 
-    /// A recorder whose domain cannot be initialised is disabled for the process's lifetime, so it raises an alert naming the type.
+    /// When a recorder's domain fails to initialise, the application panics and the recorder raises no alert of its own. It stores neither a record queued
+    /// before the failure nor one queued after it.
     @Test
-    void recorderInitialisationFailureDisablesRecordingAndAlerts() throws Exception {
-        // Its own domain, so the failing init statement actually runs: a domain another test already initialised is skipped on the version check.
+    void recorderWhoseDomainFailsPanicsAndRecordsNothing() {
+        // A domain that no other test has initialised, so the service runs its init statements, including the failing "THIS IS NOT SQL;".
         var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
                                                             "initfailure",
                                                             1,
@@ -306,19 +288,79 @@ class PostgresqlDestinationImplTest {
                                                             sampleColumns());
 
         Recorder<SampleRecord> recorder = destination.createRecorder(config, Optional.empty());
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
-        recorder.record(Instant.EPOCH, new SampleRecord("label", 1));
-        flushExecutor(recordingExecutor);
+        recorder.record(Instant.EPOCH, new SampleRecord("before", 1));
+        flushExecutor();
+        recorder.record(Instant.EPOCH.plusSeconds(1), new SampleRecord("after", 2));
+        flushExecutor();
 
-        assertThat(alertService.activeAlertsById().values())
-                .singleElement()
-                .satisfies(alert -> {
-                    assertThat(alert.title()).isEqualTo("Recording disabled for initfailure");
-                    assertThat(alert.severity()).isEqualTo(AdminAlertSeverity.ERROR);
-                });
-        assertThat(tableExists(dataSource, "recorder_data_initfailure")).isFalse();
+        verify(lifecycleControl).panic(anyString(), isA(RuntimeException.class));
+        assertThat(alertService.activeAlertsById()).isEmpty();
+        assertThat(postgres.tableExists(config.tableName())).isFalse();
+    }
+
+    /// The recorder table is created in the domain's schema step, so a column type that the server rejects fails the domain: the application panics and
+    /// no `domain_meta` row is left behind.
+    @Test
+    void recorderWhoseTableCannotBeCreatedPanicsAndLeavesNoDomain() {
+        String domainName = "tablefailure";
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            domainName,
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            List.of(new Column<SampleRecord, String>("label",
+                                                                                                     "no_such_type",
+                                                                                                     false,
+                                                                                                     "?",
+                                                                                                     input -> input.stmt()
+                                                                                                                   .setString(input.colIdx(),
+                                                                                                                              input.record().label()))));
+
+        destination.createRecorder(config, Optional.empty());
+        flushExecutor();
+
+        verify(lifecycleControl).panic(anyString(), isA(RuntimeException.class));
+        assertThat(postgres.tableExists(config.tableName())).isFalse();
+        assertThat(postgres.schemaVersionStored(domainName)).isFalse();
+    }
+
+    /// A recorder is usable at once: a record made straight after the recorder is created is stored, behind the domain's schema step.
+    @Test
+    void recordStraightAfterCreatingTheRecorderIsStored() throws Exception {
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            "sample",
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            sampleColumns());
+
+        destination.createRecorder(config, Optional.of("userId")).record(Instant.EPOCH, new SampleRecord("first", 1));
+        flushExecutor();
+
+        assertThat(rowCount(dataSource, "userId")).isOne();
+        assertThat(alertService.activeAlertsById()).isEmpty();
+    }
+
+    /// A reader query whose pool could not be created fails its future and raises no alert of its own: the service has already panicked the application
+    /// over the failure to create the pool.
+    @Test
+    void readerQueryFailsWithoutAnAlertWhenThePoolCouldNotBeCreated() {
+        Closeable.closeIfNotNull(destination, domainService::stop);
+        startDestination(() -> {
+            throw new IllegalStateException("database unreachable");
+        });
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            "sample",
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            sampleColumns());
+
+        CompletableFuture<Void> query = destination.createReader(config, Optional.of("userId")).query(QUERY_TEMPLATE, _ -> {}, _ -> {});
+
+        assertThat(query).failsWithin(Duration.ofSeconds(5)).withThrowableThat().havingRootCause().isInstanceOf(PersistenceDomainUnavailableException.class);
+        verify(lifecycleControl).panic(anyString(), isA(IllegalStateException.class));
+        assertThat(alertService.activeAlertsById()).isEmpty();
     }
 
     /// A run of failing inserts is one alert bundle carrying an event per failure — a SQLState that changes mid-outage still reaches an operator — and the
@@ -326,9 +368,8 @@ class PostgresqlDestinationImplTest {
     @Test
     void insertFailuresRaiseOneAlertPerFailureAndTheNextSuccessResolvesIt() {
         var connections = new FailableDataSourceFactory(dataSourceFactory);
-        destination = new PostgresqlDestinationImpl(() -> recordingExecutor, connections, domainService, alertService);
-        destination.initialise();
-        flushExecutor(recordingExecutor);
+        Closeable.closeIfNotNull(destination, domainService::stop);
+        startDestination(connections);
 
         var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
                                                             "insertfailure",
@@ -337,14 +378,12 @@ class PostgresqlDestinationImplTest {
                                                             PersistenceDomainMigrator.FAIL_ON_MIGRATION,
                                                             sampleColumns());
         Recorder<SampleRecord> recorder = destination.createRecorder(config, Optional.empty());
-        flushExecutor(recordingExecutor);
-        flushExecutor(domainExecutor);
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         connections.failing = true;
         recorder.record(Instant.EPOCH, new SampleRecord("first", 1));
         recorder.record(Instant.EPOCH.plusSeconds(1), new SampleRecord("second", 2));
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         assertThat(alertService.activeAlertsById()).hasSize(1);
         String alertId = alertService.activeAlertsById().keySet().iterator().next();
@@ -357,26 +396,22 @@ class PostgresqlDestinationImplTest {
 
         connections.failing = false;
         recorder.record(Instant.EPOCH.plusSeconds(2), new SampleRecord("third", 3));
-        flushExecutor(recordingExecutor);
+        flushExecutor();
 
         assertThat(alertService.activeAlertsById()).as("the successful insert proves the condition cleared").isEmpty();
     }
 
-    private void initDestination() {
-        Provider<SchedulingExecutor> recordingExecutorProvider = () -> recordingExecutor;
-        destination = new PostgresqlDestinationImpl(recordingExecutorProvider, dataSourceFactory, domainService, alertService);
+    private void startDestination(DataSourceFactory poolFactory) {
+        Provider<SchedulingExecutor> executorProvider = () -> executor;
+        domainService = new PersistenceDomainServiceImpl(poolFactory,
+                                                         executorProvider,
+                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                         lifecycleControl,
+                                                         "recording-test");
+        domainService.start();
+        destination = new PostgresqlDestinationImpl(executorProvider, domainService, alertService);
         destination.initialise();
-        flushExecutor(recordingExecutor);
-    }
-
-    private static boolean tableExists(DataSource dataSource, String tableName) throws SQLException {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(SELECT_TABLE_EXISTS_SQL)) {
-            statement.setString(1, tableName);
-            try (ResultSet rs = statement.executeQuery()) {
-                return rs.next();
-            }
-        }
+        flushExecutor();
     }
 
     private static boolean indexExists(DataSource dataSource, String indexName) throws SQLException {
@@ -436,7 +471,7 @@ class PostgresqlDestinationImplTest {
                                     input -> input.stmt().setInt(input.colIdx(), input.record().amount())));
     }
 
-    private static void flushExecutor(SingleThreadedSchedulingExecutor executor) {
+    private void flushExecutor() {
         MoreThrowables.asUnchecked(() -> executor.submit(() -> null).get(5, SECONDS));
     }
 

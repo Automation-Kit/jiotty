@@ -1,11 +1,14 @@
 package net.yudichev.jiotty.persistence.domain;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
-import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import org.apache.logging.log4j.LogManager;
@@ -17,66 +20,145 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
+import java.util.Map;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOMAIN_PREFIX_PLACEHOLDER;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainModule.Dependency;
+import static net.yudichev.jiotty.persistence.domain.PersistenceDomainModule.PoolName;
 
+/// A [PersistenceDomainService] that owns one connection pool and panics the application through [ApplicationLifecycleControl#panic(String, Throwable)]
+/// when creating the pool or a domain's schema step fails. Its executor, on which it runs every schema step, is the one that
+/// [PersistenceDomainModule.Builder#setExecutor(BindingSpec)] sets.
 // LoggingSimilarMessage — every SQL-execution helper logs the resolved statement with the same "Executing" debug line by convention
 @SuppressWarnings({"JDBCPrepareStatementWithNonConstantString", "LoggingSimilarMessage"})
 public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent implements PersistenceDomainService {
+    @VisibleForTesting
+    public static final String META_TABLE = "domain_meta";
+    @VisibleForTesting
+    public static final String UPDATE_VERSION_SQL = "UPDATE " + META_TABLE + " SET schema_version=? WHERE domain_name=?";
+    @VisibleForTesting
+    public static final String SELECT_VERSION_SQL = "SELECT schema_version FROM " + META_TABLE + " WHERE domain_name=?";
     private static final Logger logger = LogManager.getLogger(PersistenceDomainServiceImpl.class);
-    private static final String META_TABLE = "domain_meta";
     private static final String CREATE_META_TABLE_SQL =
             "CREATE TABLE IF NOT EXISTS " + META_TABLE + " (domain_name text primary key, schema_version integer);";
     private static final String LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext(?));";
-    private static final String SELECT_VERSION_SQL = "SELECT schema_version FROM " + META_TABLE + " WHERE domain_name=?";
     private static final String INSERT_VERSION_SQL = "INSERT INTO " + META_TABLE + " (domain_name, schema_version) VALUES (?,?)";
-    private static final String UPDATE_VERSION_SQL = "UPDATE " + META_TABLE + " SET schema_version=? WHERE domain_name=?";
 
     private final DataSourceFactory dataSourceFactory;
     private final Provider<SchedulingExecutor> executorProvider;
     private final TaskFailureReporter taskFailureReporter;
+    private final ApplicationLifecycleControl applicationLifecycleControl;
+    private final String poolName;
+    /// The outcome of each domain whose schema step this start has run, by domain name.
+    private final Map<String, DomainOutcome> outcomesByDomainName = new HashMap<>();
 
-    private CloseableDataSource dataSource;
+    /// Set once, by [#createPool()] on this service's executor; `null` until then, and stays `null` if creating the pool failed. Volatile because a handle
+    /// from [#createHandleWithoutSchemaStep(PersistenceDomain)] may be asked for a connection on any thread; a [GatedHandle] reads its own non-volatile copy.
+    private volatile @Nullable CloseableDataSource pool;
+    /// Why creating the pool failed, `null` before [#createPool()] has run and after it succeeded.
+    private @Nullable Throwable poolFailure;
     private SchedulingExecutor executor;
 
     @Inject
     public PersistenceDomainServiceImpl(@Dependency DataSourceFactory dataSourceFactory,
                                         @Dependency Provider<SchedulingExecutor> executorProvider,
-                                        TaskFailureReporter taskFailureReporter) {
+                                        TaskFailureReporter taskFailureReporter,
+                                        ApplicationLifecycleControl applicationLifecycleControl,
+                                        @PoolName String poolName) {
         this.dataSourceFactory = checkNotNull(dataSourceFactory);
         this.executorProvider = checkNotNull(executorProvider);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
+        this.applicationLifecycleControl = checkNotNull(applicationLifecycleControl);
+        this.poolName = checkNotNull(poolName);
     }
 
+    /// Queues the pool's creation as this service's first task on the executor, so that every schema step runs after the pool's creation.
     @Override
     protected void doStart() {
         executor = executorProvider.get();
+        executor.execute("createPool", () -> ifNotStopped(this::createPool));
     }
 
-    @Override
-    public CompletableFuture<Boolean> ensureDomainReady(PersistenceDomainConfig config) {
-        // A stopped/stopping service ignores the call by returning a future that never completes, so a task draining off the shared
-        // executor during shutdown is dropped rather than throwing synchronously or running against a closed datasource.
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? executor.submit(() -> whenStartedAndNotLifecycling(() -> ensureDomainReadySync(config)))
-                                        : new CompletableFuture<>());
-    }
-
+    /// Closes the pool on the executor, after every task already queued on it, so that a write which a handle's user queued before the stop gets its
+    /// connection.
     @Override
     protected void doStop() {
-        Closeable.closeSafelyIfNotNull(logger, dataSource);
+        executor.executeClose(name(), logger, () -> pool);
     }
 
-    private boolean ensureDomainReadySync(PersistenceDomainConfig config) {
+    @Override
+    public PersistenceDomainHandle ensureDomainReady(PersistenceDomainConfig config, ReadyStep readyStep) {
+        checkNotNull(config);
+        checkNotNull(readyStep);
+        var handle = new GatedHandle(config.domain());
+        // The schema step is queued while this service is started; at any other time, the handle throws PersistenceDomainUnavailableException on every call.
+        whenNotLifecycling(() -> {
+            if (isStartedPlain()) {
+                executor.execute("ensureDomainReady", () -> ifNotStopped(() -> makeReady(handle, config, readyStep)));
+            }
+        });
+        return handle;
+    }
+
+    @Override
+    public PersistenceDomainHandle createHandleWithoutSchemaStep(PersistenceDomain domain) {
+        checkNotNull(domain);
+        return () -> {
+            CloseableDataSource currentPool = pool;
+            if (currentPool == null) {
+                throw new PersistenceDomainUnavailableException("The connection pool of domain " + domain.name() + " is not available");
+            }
+            return currentPool.getConnection();
+        };
+    }
+
+    private void createPool() {
+        try {
+            pool = dataSourceFactory.create(poolName);
+        } catch (RuntimeException e) {
+            poolFailure = e;
+            applicationLifecycleControl.panic("Connection pool " + poolName + " could not be created", e);
+        }
+    }
+
+    private void makeReady(GatedHandle handle, PersistenceDomainConfig config, ReadyStep readyStep) {
+        if (poolFailure != null) {
+            handle.fail(poolFailure);
+            return;
+        }
+        CloseableDataSource readyPool = pool;
+        assert readyPool != null : "the pool is created before every schema step, and its failure is handled above";
         String domainName = config.domain().name();
-        ensureConnected();
-        boolean freshlyInitialised = false;
-        try (Connection connection = dataSource.getConnection()) {
+        DomainOutcome outcome = outcomesByDomainName.get(domainName);
+        if (outcome == null || outcome.schemaVersion() != config.schemaVersion()) {
+            outcome = runSchemaStep(readyPool, config, readyStep);
+            outcomesByDomainName.put(domainName, outcome);
+        }
+        if (outcome.failure() == null) {
+            handle.ready(readyPool);
+        } else {
+            handle.fail(outcome.failure());
+        }
+    }
+
+    /// Panics the application on a failure, which discards every task already queued on the executor before any of them can reach the handle.
+    private DomainOutcome runSchemaStep(CloseableDataSource readyPool, PersistenceDomainConfig config, ReadyStep readyStep) {
+        try {
+            ensureDomainReadySync(readyPool, config, readyStep);
+            return new DomainOutcome(config.schemaVersion(), null);
+        } catch (RuntimeException e) {
+            applicationLifecycleControl.panic("Persistence domain " + config.domain().name() + " failed to initialise", e);
+            return new DomainOutcome(config.schemaVersion(), e);
+        }
+    }
+
+    private void ensureDomainReadySync(CloseableDataSource readyPool, PersistenceDomainConfig config, ReadyStep readyStep) {
+        String domainName = config.domain().name();
+        try (Connection connection = readyPool.getConnection()) {
             connection.setAutoCommit(false);
             try {
                 execute(connection, CREATE_META_TABLE_SQL);
@@ -84,6 +166,7 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
                 Integer storageVersion = selectCurrentVersion(connection, domainName);
                 int targetVersion = config.schemaVersion();
                 logger.info("[{}] Schema version in storage {}, target {}", domainName, storageVersion, targetVersion);
+                boolean freshlyInitialised = false;
                 if (storageVersion == null) {
                     logger.info("[{}] Initialising persistence domain", domainName);
                     executeAll(connection, config, config.initStatements());
@@ -95,6 +178,7 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
                     throw new UnsupportedOperationException("Domain " + domainName + " has newer schema version " + storageVersion
                                                             + " than target " + targetVersion);
                 }
+                readyStep.run(connection, freshlyInitialised);
                 connection.commit();
             } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
                 try {
@@ -114,7 +198,6 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialise domain " + domainName, e);
         }
-        return freshlyInitialised;
     }
 
     private static void migrate(Connection connection, PersistenceDomainConfig config, int storageVersion, int targetVersion) throws SQLException {
@@ -124,12 +207,6 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
             logger.info("[{}] Migrating schema from v{} to v{} ({} statements)", domainName, v - 1, v, statements.size());
             executeAll(connection, config, statements);
             updateVersion(connection, domainName, v);
-        }
-    }
-
-    private void ensureConnected() {
-        if (dataSource == null) {
-            dataSource = dataSourceFactory.create();
         }
     }
 
@@ -195,5 +272,47 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
     @FunctionalInterface
     private interface SqlConsumer<T> {
         void accept(T target) throws SQLException;
+    }
+
+    /// @param schemaVersion the target version of the step; a call for another version runs the step again
+    /// @param failure       why the step failed, `null` if it succeeded
+    private record DomainOutcome(int schemaVersion, @Nullable Throwable failure) {
+    }
+
+    /// A [PersistenceDomainHandle] that refuses connections until its domain's schema step has succeeded, and refuses every connection once the step has
+    /// failed.
+    // FieldAccessNotGuarded — @GuardedBy marks executor confinement, which IntelliJ's lock analysis cannot see
+    // InnerClassMayBeStatic — the guard names the enclosing service's executor
+    @SuppressWarnings({"FieldAccessNotGuarded", "InnerClassMayBeStatic"})
+    private final class GatedHandle implements PersistenceDomainHandle {
+        private final PersistenceDomain domain;
+        /// The pool once the domain is ready, `null` until then and after a failure.
+        @GuardedBy("PersistenceDomainServiceImpl.this.executor")
+        private @Nullable CloseableDataSource readyPool;
+        /// Why the domain could not be made ready, `null` while it is pending and once it is ready.
+        @GuardedBy("PersistenceDomainServiceImpl.this.executor")
+        private @Nullable Throwable failure;
+
+        public GatedHandle(PersistenceDomain domain) {
+            this.domain = checkNotNull(domain);
+        }
+
+        @Override
+        public Connection getConnection() throws SQLException {
+            if (readyPool == null) {
+                throw failure == null
+                      ? new PersistenceDomainUnavailableException("Persistence domain " + domain.name() + " is not ready")
+                      : new PersistenceDomainUnavailableException("Persistence domain " + domain.name() + " failed to initialise", failure);
+            }
+            return readyPool.getConnection();
+        }
+
+        public void ready(CloseableDataSource pool) {
+            readyPool = pool;
+        }
+
+        public void fail(Throwable cause) {
+            failure = cause;
+        }
     }
 }

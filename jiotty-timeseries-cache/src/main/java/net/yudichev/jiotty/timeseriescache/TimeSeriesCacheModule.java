@@ -73,9 +73,6 @@ public final class TimeSeriesCacheModule extends BaseExposedKeyModule<TimeSeries
 
     @Override
     protected void configure() {
-        dataSourceFactorySpec.bind(DataSourceFactory.class)
-                             .annotatedWith(Dependency.class)
-                             .installedBy(this::installLifecycleComponentModule);
         alertServiceSpec.bind(AdminAlertService.class)
                         .annotatedWith(Dependency.class)
                         .installedBy(this::installLifecycleComponentModule);
@@ -101,6 +98,7 @@ public final class TimeSeriesCacheModule extends BaseExposedKeyModule<TimeSeries
         installLifecycleComponentModule(PersistenceDomainModule.builder()
                                                                .setDataSourceFactory(dataSourceFactorySpec)
                                                                .setExecutor(annotatedWith(Executor.class))
+                                                               .setPoolName(literally("time-series"))
                                                                .build());
 
         bind(exposedKey).to(registerLifecycleComponent(TimeSeriesCacheImpl.class));

@@ -9,12 +9,10 @@ import net.yudichev.jiotty.adminalerts.AdminAlertService;
 import net.yudichev.jiotty.adminalerts.AdminAlertSeverity;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
-import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
-import net.yudichev.jiotty.persistence.db.CloseableDataSource;
-import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainHandle;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainService;
 import org.apache.logging.log4j.LogManager;
@@ -41,8 +39,6 @@ import java.util.function.Function;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
-import static java.util.concurrent.TimeUnit.SECONDS;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.timeseriescache.TimeSeriesCacheModule.Dependency;
 import static net.yudichev.jiotty.timeseriescache.TimeSeriesCacheModule.DomainName;
 import static net.yudichev.jiotty.timeseriescache.TimeSeriesCacheModule.Executor;
@@ -58,7 +54,6 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     private static final short SCOPE_KIND_USER = 1;
     private static final short SCOPE_KIND_REGION = 2;
 
-    private final DataSourceFactory dataSourceFactory;
     private final Provider<SchedulingExecutor> executorProvider;
     private final PersistenceDomainService persistenceDomainService;
     private final CurrentDateTimeProvider timeProvider;
@@ -74,11 +69,10 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     private final StreamDefinitions definitions = new StreamDefinitions();
 
     private SchedulingExecutor executor;
-    private CloseableDataSource dataSource;
+    private PersistenceDomainHandle domainHandle;
 
     @Inject
-    public TimeSeriesCacheImpl(@Dependency DataSourceFactory dataSourceFactory,
-                               @Executor Provider<SchedulingExecutor> executorProvider,
+    public TimeSeriesCacheImpl(@Executor Provider<SchedulingExecutor> executorProvider,
                                PersistenceDomainService persistenceDomainService,
                                CurrentDateTimeProvider timeProvider,
                                CodecRegistry codecRegistry,
@@ -86,7 +80,6 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
                                @SchemaVersion int schemaVersion,
                                @DomainName String domainName,
                                @Migrator PersistenceDomainMigrator migrator) {
-        this.dataSourceFactory = checkNotNull(dataSourceFactory, "dataSourceFactory");
         this.executorProvider = checkNotNull(executorProvider, "executorProvider");
         this.persistenceDomainService = checkNotNull(persistenceDomainService, "persistenceDomainService");
         this.timeProvider = checkNotNull(timeProvider, "timeProvider");
@@ -117,13 +110,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     @Override
     protected void doStart() {
         executor = executorProvider.get();
-        asUnchecked(() -> persistenceDomainService.ensureDomainReady(domainConfig).get(30, SECONDS));
-        dataSource = dataSourceFactory.create("time-series");
-    }
-
-    @Override
-    protected void doStop() {
-        Closeable.closeSafelyIfNotNull(logger, dataSource);
+        domainHandle = persistenceDomainService.ensureDomainReady(domainConfig);
     }
 
     @Override
@@ -161,11 +148,11 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
         return whenStartedAndNotLifecycling(() -> executor.submit(() -> doDeleteOlderThan(cutoffExclusive)));
     }
 
-    <T> CompletableFuture<Map<Instant, Optional<T>>> readRange(TimeSeriesStreamImpl<T> stream, Instant fromInclusive, Instant toInclusive) {
+    public <T> CompletableFuture<Map<Instant, Optional<T>>> readRange(TimeSeriesStreamImpl<T> stream, Instant fromInclusive, Instant toInclusive) {
         return whenStartedAndNotLifecycling(() -> executor.submit(() -> doReadRange(stream, fromInclusive, toInclusive)));
     }
 
-    <T> CompletableFuture<Void> writeBatch(TimeSeriesStreamImpl<T> stream, Map<Instant, Optional<T>> values) {
+    public <T> CompletableFuture<Void> writeBatch(TimeSeriesStreamImpl<T> stream, Map<Instant, Optional<T>> values) {
         checkNotNull(values, "values");
         if (values.isEmpty()) {
             return CompletableFuture.completedFuture(null);
@@ -181,7 +168,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
         var slotsToWipe = new ArrayList<Instant>();
         boolean alarming = false;
         String firstDiscardReason = null;
-        try (Connection connection = dataSource.getConnection()) {
+        try (Connection connection = domainHandle.getConnection()) {
             try (PreparedStatement stmt = connection.prepareStatement(selectRangeSql)) {
                 bindScopeColumns(stmt, stream.scope());
                 stmt.setString(3, stream.streamId());
@@ -273,7 +260,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     private <T> void doWriteBatch(TimeSeriesStreamImpl<T> stream, Map<Instant, Optional<T>> values) {
         Instant now = timeProvider.currentInstant();
         Timestamp nowTs = Timestamp.from(now);
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(upsertSql)) {
             for (Map.Entry<Instant, Optional<T>> entry : values.entrySet()) {
                 bindScopeColumns(stmt, stream.scope());
@@ -318,7 +305,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     }
 
     private int doDeleteAllForScope(Scope scope) {
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(deleteAllForScopeSql)) {
             bindScopeColumns(stmt, scope);
             int deleted = stmt.executeUpdate();
@@ -331,7 +318,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     }
 
     private int doDeleteAllForStream(String streamId) {
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(deleteAllForStreamSql)) {
             stmt.setString(1, streamId);
             int deleted = stmt.executeUpdate();
@@ -344,7 +331,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     }
 
     private int doDeleteOlderThan(Instant cutoffExclusive) {
-        try (Connection connection = dataSource.getConnection();
+        try (Connection connection = domainHandle.getConnection();
              PreparedStatement stmt = connection.prepareStatement(deleteOlderThanSql)) {
             stmt.setObject(1, cutoffExclusive.atOffset(ZoneOffset.UTC));
             int deleted = stmt.executeUpdate();

@@ -4,14 +4,12 @@ import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.adminalerts.AdminAlertService;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
-import net.yudichev.jiotty.common.lang.BaseIdempotentCloseable;
-import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.ThrowingConsumer;
-import net.yudichev.jiotty.persistence.db.CloseableDataSource;
-import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainHandle;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainService;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomainUnavailableException;
 import net.yudichev.jiotty.persistence.recording.RecordingModule.PsqlExecutor;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -36,31 +34,26 @@ import java.util.regex.Pattern;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static java.util.stream.Collectors.joining;
-import static net.yudichev.jiotty.adminalerts.AdminAlertSeverity.ERROR;
 import static net.yudichev.jiotty.adminalerts.AdminAlertSeverity.WARNING;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
 import static net.yudichev.jiotty.persistence.recording.RecordingModule.Dependency;
 
 // LoggingSimilarMessage — every SQL-execution helper logs the resolved statement with the same "Executing {}" debug line by convention
 @SuppressWarnings({"JDBCPrepareStatementWithNonConstantString", "JDBCExecuteWithNonConstantString", "LoggingSimilarMessage"})
-class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements PostgresqlDestination {
+class PostgresqlDestinationImpl implements PostgresqlDestination {
     private static final Logger logger = LogManager.getLogger(PostgresqlDestinationImpl.class);
 
     private final Provider<SchedulingExecutor> executorProvider;
     private final Calendar calendar;
-    private final DataSourceFactory dataSourceFactory;
     private final PersistenceDomainService persistenceDomainService;
     private final AdminAlertService alertService;
     private SchedulingExecutor executor;
-    private CloseableDataSource dataSource;
 
     @Inject
     public PostgresqlDestinationImpl(@PsqlExecutor Provider<SchedulingExecutor> executorProvider,
-                                     @Dependency DataSourceFactory dataSourceFactory,
                                      PersistenceDomainService persistenceDomainService,
                                      @Dependency AdminAlertService alertService) {
         this.executorProvider = checkNotNull(executorProvider);
-        this.dataSourceFactory = checkNotNull(dataSourceFactory);
         this.persistenceDomainService = checkNotNull(persistenceDomainService);
         this.alertService = checkNotNull(alertService);
         calendar = utcCalendar();
@@ -75,14 +68,18 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
     @Override
     public void initialise() {
         executor = executorProvider.get();
-        executor.execute(this::connect);
+    }
+
+    @Override
+    public void close() {
     }
 
     @Override
     public <R> Recorder<R> createRecorder(Config<R> destinationConfig, Optional<String> userId) {
         var psqlConfig = (PsqlConfig<R>) destinationConfig;
         var recorder = new RecorderImpl<>(psqlConfig, userId.orElse(null));
-        executor.execute(recorder::initialise);
+        // On this thread, before the recorder is handed out, so that the domain's schema step is queued ahead of every record.
+        recorder.ensureDomainReady();
         return recorder;
     }
 
@@ -94,15 +91,6 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
     @Override
     public <R> Deleter createDeleter(Config<R> destinationConfig, Optional<String> userId) {
         return new DeleterImpl<>((PsqlConfig<R>) destinationConfig, userId.orElse(null));
-    }
-
-    @Override
-    protected void doClose() {
-        executor.execute(() -> Closeable.closeSafelyIfNotNull(logger, dataSource));
-    }
-
-    private void connect() {
-        dataSource = dataSourceFactory.create("recording");
     }
 
     private static class SqlBase<R> {
@@ -123,7 +111,7 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
             this.config = checkNotNull(config);
             this.userId = userId;
             typeName = config.typeId();
-            tableName = "recorder_data_" + config.domainConfig().domain().name(); // not using domain prefix for historical reasons
+            tableName = config.tableName();
         }
 
         /// Resolves a SQL template for `userId`, substituting `%TABLE_NAME%` with the recorder table, `%TIMESTAMP%` with the timestamp column, and
@@ -175,7 +163,8 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
         private final String creatTableSql;
         private final String insertSql;
 
-        private boolean disabled;
+        /// Set by [#ensureDomainReady()] before the recorder is handed out.
+        private PersistenceDomainHandle domainHandle;
         private R lastRecorded;
         /// Key of the alert covering the current run of insert failures, `null` while inserts are working — so a run of them is one alert, and a later
         /// success resolves it. Confined to the recording executor alongside [#lastRecorded].
@@ -194,34 +183,14 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
             insertSql = "INSERT INTO " + tableName + " (" + columnNames + ") VALUES (?, ?, " + insertPlaceholders + ");";
         }
 
-        public void initialise() {
-            // Must only schedule a single task as the recorder can be used by users immediately after creation
-            var domainConfig = withTableNamePlaceholders(config.domainConfig());
-            var postInitStatements = replaceTableNamePlaceholders(config.postInitStatements());
-            // persistenceDomainService is configured to use the same executor as this component
-            persistenceDomainService.ensureDomainReady(domainConfig)
-                                    .thenAccept(freshlyInitialised -> {
-                                        ensureRecorderTableExists();
-                                        if (freshlyInitialised) {
-                                            executePostInitStatements(postInitStatements);
-                                        }
-                                    })
-                                    .exceptionally(e -> {
-                                        logger.debug("Config of the recorder that failed to initialise: {}", config);
-                                        alertService.raise(ERROR, "Recording disabled for " + typeName, logger,
-                                                           "initialisation failed; nothing will be recorded for this type until restart", e);
-                                        disabled = true;
-                                        return null;
-                                    });
-        }
-
-        private void executePostInitStatements(List<String> postInitStatements) {
-            if (postInitStatements.isEmpty()) {
-                return;
-            }
-            asUnchecked(() -> {
-                try (var connection = dataSource.getConnection()) {
-                    for (String sql : postInitStatements) {
+        /// Queues the domain's schema step, extended to add the table of this recorder and, on a freshly initialised domain, to run the post-init
+        /// statements in the same transaction; a failure of any of them panics the application. The step runs before any record made after this returns, as
+        /// [RecordingModule] gives [PersistenceDomainService] the executor of [#record(Instant, Object)].
+        public void ensureDomainReady() {
+            domainHandle = persistenceDomainService.ensureDomainReady(withTableNamePlaceholders(config.domainConfig()), (connection, freshlyInitialised) -> {
+                execute(connection, creatTableSql);
+                if (freshlyInitialised) {
+                    for (String sql : replaceTableNamePlaceholders(config.postInitStatements())) {
                         execute(connection, sql);
                     }
                 }
@@ -240,14 +209,6 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
                              .toList();
         }
 
-        private void ensureRecorderTableExists() {
-            asUnchecked(() -> {
-                try (var connection = dataSource.getConnection()) {
-                    execute(connection, creatTableSql);
-                }
-            });
-        }
-
         @Override
         public void record(DestinationType destinationType, Instant timestamp, R recordable) {
             if (destinationType == config.destinationType()) {
@@ -257,13 +218,9 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
 
         @Override
         public void record(Instant timestamp, R recordable) {
-            executor.execute(() -> {
-                if (disabled) {
-                    logger.debug("Recording disabled, not recording: {}", recordable);
-                    return;
-                }
+            executor.execute("record", () -> {
                 if (!Objects.equals(lastRecorded, recordable)) {
-                    try (var connection = dataSource.getConnection()) {
+                    try (var connection = domainHandle.getConnection()) {
                         doUpdate(connection, insertSql, 1,
                                  stmt -> {
                                      int colIdx = 1;
@@ -279,6 +236,12 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
                             // This insert is proof the condition the alert describes is over, which is what permits an application-driven resolve.
                             alertService.resolve(insertFailureAlertKey, "recording succeeded");
                             insertFailureAlertKey = null;
+                        }
+                    } catch (PersistenceDomainUnavailableException e) {
+                        // Logged at DEBUG, with no admin alert. Either [PersistenceDomainService] has panicked the application over the failed schema step
+                        // or the failure to create its pool, and the application's panic handler reports that, or the service stopped before the step ran.
+                        if (logger.isDebugEnabled()) {
+                            logger.debug("Domain unavailable, not recording {}: {}", typeName, humanReadableMessageFormattable(e));
                         }
                     } catch (SQLException e) {
                         // Raised on every failure so a SQLState that changes mid-outage reaches an operator as its own event, with the key captured once so
@@ -309,8 +272,12 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
     }
 
     private class ReaderImpl<R> extends SqlBase<R> implements Reader {
+        private final PersistenceDomainHandle domainHandle;
+
         public ReaderImpl(PsqlConfig<R> config, @Nullable String userId) {
             super(config, userId);
+            // A reader can be asked for a type that has never been recorded.
+            domainHandle = persistenceDomainService.createHandleWithoutSchemaStep(config.domainConfig().domain());
         }
 
         @Override
@@ -330,7 +297,7 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
                 // recorder. On any other executor the recorder keeps mutating it concurrently and java.util.Calendar is not thread-safe, so use a fresh one.
                 Calendar queryCalendar = queryExecutor == executor ? calendar : utcCalendar();
                 var sql = resolveSql(queryTemplate);
-                try (var connection = dataSource.getConnection()) {
+                try (var connection = domainHandle.getConnection()) {
                     doQuery(connection,
                             sql,
                             ps -> paramValueSetter.set(new Reader.QueryStmtParamValueSetter.Input(queryCalendar, connection, ps)),
@@ -340,6 +307,10 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
                                                                                 () -> rs.getTimestamp(1, queryCalendar).toInstant()));
                                 }
                             });
+                } catch (PersistenceDomainUnavailableException e) {
+                    // Fails the future, so that a caller can tell an unavailable pool from an empty result. Raises no admin alert: the pool has not been
+                    // created yet, or it could not be created and [PersistenceDomainService] has panicked the application, whose panic handler reports that.
+                    throw new RuntimeException("Failed reading recorded data for " + typeName, e);
                 } catch (SQLException e) {
                     // As in the insert path, the alert names the type and the SQLState; the resolved SQL goes to the log.
                     logger.debug("Query that failed: {}", sql);
@@ -350,15 +321,19 @@ class PostgresqlDestinationImpl extends BaseIdempotentCloseable implements Postg
     }
 
     private class DeleterImpl<R> extends SqlBase<R> implements Deleter {
+        private final PersistenceDomainHandle domainHandle;
+
         DeleterImpl(PsqlConfig<R> config, @Nullable String userId) {
             super(config, userId);
+            // A deleter can be asked for a type that has never been recorded.
+            domainHandle = persistenceDomainService.createHandleWithoutSchemaStep(config.domainConfig().domain());
         }
 
         @Override
         public CompletableFuture<Integer> delete(String deleteTemplate) {
             return executor.submit(() -> {
                 var sql = resolveSql(deleteTemplate);
-                try (var connection = dataSource.getConnection();
+                try (var connection = domainHandle.getConnection();
                      var statement = connection.createStatement()) {
                     logger.debug("Executing {}", sql);
                     return statement.executeUpdate(sql);

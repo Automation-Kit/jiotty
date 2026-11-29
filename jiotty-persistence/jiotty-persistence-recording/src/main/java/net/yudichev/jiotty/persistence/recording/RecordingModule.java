@@ -58,10 +58,8 @@ public final class RecordingModule extends BaseExposedKeyModule<RecordingService
         installLifecycleComponentModule(PersistenceDomainModule.builder()
                                                                .setDataSourceFactory(dataSourceFactorySpec)
                                                                .setExecutor(annotatedWith(PsqlExecutor.class))
+                                                               .setPoolName(literally("recording"))
                                                                .build());
-        dataSourceFactorySpec.bind(DataSourceFactory.class)
-                             .annotatedWith(Dependency.class)
-                             .installedBy(this::installLifecycleComponentModule);
         adminAlertServiceSpec.bind(AdminAlertService.class)
                              .annotatedWith(Dependency.class)
                              .installedBy(this::installLifecycleComponentModule);

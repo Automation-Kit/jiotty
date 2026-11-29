@@ -1,9 +1,11 @@
 package net.yudichev.jiotty.persistence.domain;
 
-import jakarta.inject.Provider;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
+import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
-import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
+import net.yudichev.jiotty.persistence.db.CloseableDataSource;
+import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
 import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.junit.jupiter.api.AfterEach;
@@ -16,158 +18,371 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.CompletableFuture;
 
+import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOMAIN_PREFIX_PLACEHOLDER;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @UsingEmbeddedPostgres
 class PersistenceDomainServiceImplTest {
+    private static final String POOL_NAME = "test-pool";
     private static final String CREATE_SAMPLE_TABLE_SQL = "CREATE TABLE IF NOT EXISTS " + DOMAIN_PREFIX_PLACEHOLDER + "sample (id integer);";
     private static final String ADD_SAMPLE_NAME_COLUMN_SQL = "ALTER TABLE " + DOMAIN_PREFIX_PLACEHOLDER + "sample ADD COLUMN name text;";
-    private static final String DELETE_META_ROW_SQL = "DELETE FROM domain_meta WHERE domain_name='%DOMAIN%';";
-    private static final String SELECT_SCHEMA_VERSION_SQL = "SELECT schema_version FROM domain_meta WHERE domain_name=?";
-    private static final String SELECT_TABLE_EXISTS_SQL =
-            "SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name=?";
+    private static final String DELETE_META_ROW_SQL = "DELETE FROM " + PersistenceDomainServiceImpl.META_TABLE + " WHERE domain_name='%DOMAIN%';";
     private static final String SELECT_COLUMN_EXISTS_SQL =
             "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?";
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
+
+    private final List<String> createdPoolNames = new ArrayList<>();
+    private final List<Throwable> panicCauses = new ArrayList<>();
+    private final List<Boolean> readyStepRuns = new ArrayList<>();
     private DataSource dataSource;
-    private SingleThreadedSchedulingExecutor executor;
+    private ProgrammableClock clock;
+    private SchedulingExecutor executor;
+    private int closedPoolCount;
     private PersistenceDomainServiceImpl service;
 
     @BeforeEach
     void setUp() {
         dataSource = postgres.dataSource();
-        var dataSourceFactory = postgres.dataSourceFactory();
-        executor = new SingleThreadedSchedulingExecutor("persistence-domain-test");
-        Provider<SchedulingExecutor> executorProvider = () -> executor;
-        service = new PersistenceDomainServiceImpl(dataSourceFactory, executorProvider, new ListenerBackedTaskExceptionHandlerRegistry());
+        clock = new ProgrammableClock();
+        executor = clock.createSingleThreadedSchedulingExecutor("persistence-domain-test");
+        service = newService(postgres.dataSourceFactory());
         service.start();
     }
 
     @AfterEach
     void tearDown() {
-        service.stop();
-        executor.close();
+        if (service != null) {
+            service.stop();
+            clock.tick();
+        }
     }
 
     @Test
-    void initialisesAndRestartsAgainstSameDatabase() throws Exception {
+    void initialisesAndRestartsAgainstSameDatabase() {
         var domain = new PersistenceDomain("test_domain");
-        var config = new PersistenceDomainConfig(domain,
-                                                 1,
-                                                 List.of(CREATE_SAMPLE_TABLE_SQL),
-                                                 PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+        var config = new PersistenceDomainConfig(domain, 1, List.of(CREATE_SAMPLE_TABLE_SQL), PersistenceDomainMigrator.FAIL_ON_MIGRATION);
 
-        assertThat(service.ensureDomainReady(config).get(5, TimeUnit.SECONDS)).isTrue();
-        assertDomainState(dataSource, domain);
+        PersistenceDomainHandle handle = service.ensureDomainReady(config, this::recordReadyStep);
+        clock.tick();
+        assertConnects(handle);
+        assertDomainState(domain);
 
         service.stop();
+        service = newService(postgres.dataSourceFactory());
         service.start();
-        assertThat(service.ensureDomainReady(config).get(5, TimeUnit.SECONDS)).isFalse();
-        assertDomainState(dataSource, domain);
+        PersistenceDomainHandle restartedHandle = service.ensureDomainReady(config, this::recordReadyStep);
+        clock.tick();
+        assertConnects(restartedHandle);
+        assertDomainState(domain);
+        assertThat(readyStepRuns).containsExactly(true, false);
+        assertThat(panicCauses).isEmpty();
     }
 
     @Test
-    void migratesForwardAndRejectsDowngrade() throws Exception {
+    void startCreatesTheNamedPoolOnTheExecutorAndStopClosesItBehindQueuedTasks() {
+        assertThat(createdPoolNames).as("a start does no pool I/O on the starting thread").isEmpty();
+        PersistenceDomainHandle handle = service.ensureDomainReady(sampleConfig("close_domain", 1));
+        clock.tick();
+        assertThat(createdPoolNames).containsExactly(POOL_NAME);
+
+        CompletableFuture<Boolean> connectionCheckBeforeStop = executor.submit(() -> connects(handle));
+        service.stop();
+        clock.tick();
+
+        assertThat(connectionCheckBeforeStop).succeedsWithin(Duration.ZERO).isEqualTo(true);
+        assertThat(closedPoolCount).isOne();
+        service = null;
+    }
+
+    @Test
+    void migratesForwardAndRejectsDowngrade() {
         var domain = new PersistenceDomain("migration_domain");
-        var v1Config = new PersistenceDomainConfig(domain,
-                                                   1,
-                                                   List.of(CREATE_SAMPLE_TABLE_SQL),
-                                                   PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+        var v1Config = new PersistenceDomainConfig(domain, 1, List.of(CREATE_SAMPLE_TABLE_SQL), PersistenceDomainMigrator.FAIL_ON_MIGRATION);
         var v2Config = new PersistenceDomainConfig(domain,
                                                    2,
                                                    List.of(CREATE_SAMPLE_TABLE_SQL),
                                                    toVersion -> toVersion == 2 ? List.of(ADD_SAMPLE_NAME_COLUMN_SQL) : List.of());
 
-        assertThat(service.ensureDomainReady(v1Config).get(5, TimeUnit.SECONDS)).isTrue();
-        assertDomainState(dataSource, domain);
+        PersistenceDomainHandle v1Handle = service.ensureDomainReady(v1Config, this::recordReadyStep);
+        clock.tick();
+        assertConnects(v1Handle);
+        assertDomainState(domain);
 
-        assertThat(service.ensureDomainReady(v2Config).get(5, TimeUnit.SECONDS)).isFalse();
-        assertThat(readSchemaVersion(dataSource, domain.name())).isEqualTo(2);
-        assertThat(columnExists(dataSource, domain.prefix() + "sample", "name")).isTrue();
+        PersistenceDomainHandle v2Handle = service.ensureDomainReady(v2Config, this::recordReadyStep);
+        clock.tick();
+        assertConnects(v2Handle);
+        assertThat(readSchemaVersion(domain.name())).isEqualTo(2);
+        assertThat(columnExists(domain.prefix() + "sample", "name")).isTrue();
+        assertThat(readyStepRuns).containsExactly(true, false);
 
-        var downgradeConfig = new PersistenceDomainConfig(domain,
-                                                          1,
-                                                          List.of(CREATE_SAMPLE_TABLE_SQL),
-                                                          PersistenceDomainMigrator.FAIL_ON_MIGRATION);
-        assertThatThrownBy(() -> service.ensureDomainReady(downgradeConfig).get(5, TimeUnit.SECONDS))
-                .hasRootCauseInstanceOf(UnsupportedOperationException.class);
+        PersistenceDomainHandle downgradeHandle = service.ensureDomainReady(v1Config);
+        clock.tick();
+        assertRefuses(downgradeHandle, UnsupportedOperationException.class);
+        assertThat(panicCauses).singleElement().isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test
-    void whenStoppedIgnoresCallAndReturnsNeverCompletingFuture() {
-        service.stop();
-        var config = new PersistenceDomainConfig(new PersistenceDomain("stopped_domain"),
-                                                 1,
-                                                 List.of(CREATE_SAMPLE_TABLE_SQL),
-                                                 PersistenceDomainMigrator.FAIL_ON_MIGRATION);
-
-        // A stopped service ignores the call: the future is returned without throwing on the calling thread and never completes.
-        var future = service.ensureDomainReady(config);
-
-        assertThat(future).isNotDone();
-        assertThatThrownBy(() -> future.get(100, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
-    }
-
-    @Test
-    void failsWhenDomainMetaRowMissingDuringMigration() throws Exception {
+    void failsAndPanicsWhenDomainMetaRowMissingDuringMigration() {
         var domain = new PersistenceDomain("missing_meta_domain");
-        var v1Config = new PersistenceDomainConfig(domain,
-                                                   1,
-                                                   List.of(CREATE_SAMPLE_TABLE_SQL),
-                                                   PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+        var v1Config = new PersistenceDomainConfig(domain, 1, List.of(CREATE_SAMPLE_TABLE_SQL), PersistenceDomainMigrator.FAIL_ON_MIGRATION);
         var v2Config = new PersistenceDomainConfig(domain,
                                                    2,
                                                    List.of(CREATE_SAMPLE_TABLE_SQL),
                                                    toVersion -> toVersion == 2 ? List.of(DELETE_META_ROW_SQL) : List.of());
+        service.ensureDomainReady(v1Config);
+        clock.tick();
 
-        service.ensureDomainReady(v1Config).get(5, TimeUnit.SECONDS);
+        PersistenceDomainHandle handle = service.ensureDomainReady(v2Config);
+        clock.tick();
 
-        assertThatThrownBy(() -> service.ensureDomainReady(v2Config).get(5, TimeUnit.SECONDS))
-                .hasRootCauseInstanceOf(IllegalStateException.class);
+        assertRefuses(handle, IllegalStateException.class);
+        assertThat(panicCauses).singleElement().isInstanceOf(IllegalStateException.class);
     }
 
-    private static void assertDomainState(DataSource dataSource, PersistenceDomain domain) throws SQLException {
-        assertThat(readSchemaVersion(dataSource, domain.name())).isEqualTo(1);
-        assertThat(tableExists(dataSource, domain.prefix() + "sample")).isTrue();
+    @Test
+    void failingReadyStepRollsTheDomainBackAndPanics() {
+        var domain = new PersistenceDomain("failing_step_domain");
+        var config = new PersistenceDomainConfig(domain, 1, List.of(CREATE_SAMPLE_TABLE_SQL), PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+
+        PersistenceDomainHandle handle = service.ensureDomainReady(config, (_, _) -> {
+            throw new SQLException("step failed");
+        });
+        clock.tick();
+
+        assertRefuses(handle, SQLException.class);
+        assertThat(panicCauses).singleElement().satisfies(cause -> assertThat(cause).hasRootCauseMessage("step failed"));
+        assertThat(postgres.schemaVersionStored(domain.name())).isFalse();
+        assertThat(postgres.tableExists(domain.prefix() + "sample")).isFalse();
     }
 
-    private static int readSchemaVersion(DataSource dataSource, String domainName) throws SQLException {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(SELECT_SCHEMA_VERSION_SQL)) {
-            statement.setString(1, domainName);
-            try (ResultSet rs = statement.executeQuery()) {
-                assertThat(rs.next()).isTrue();
-                return rs.getInt(1);
+    @Test
+    void startOnAnotherThreadIsAnsweredWhileASchemaStepRuns() {
+        List<Boolean> stepRuns = new ArrayList<>();
+        service.ensureDomainReady(sampleConfig("unlocked_domain", 1), (_, _) -> {
+            // A second start() on another thread, made while the schema step runs, fails at once with IllegalStateException.
+            var contenderOutcome = new CompletableFuture<Throwable>();
+            new Thread(() -> {
+                try {
+                    service.start();
+                    contenderOutcome.complete(null);
+                } catch (RuntimeException e) {
+                    contenderOutcome.complete(e);
+                }
+            }).start();
+            assertThat(contenderOutcome).succeedsWithin(Duration.ofSeconds(10)).isInstanceOf(IllegalStateException.class);
+            stepRuns.add(true);
+        });
+
+        clock.tick();
+
+        assertThat(stepRuns).containsExactly(true);
+    }
+
+    @Test
+    void laterCallForAReadyDomainRunsNoStep() {
+        var config = sampleConfig("repeat_domain", 1);
+        service.ensureDomainReady(config, this::recordReadyStep);
+        clock.tick();
+
+        PersistenceDomainHandle secondHandle = service.ensureDomainReady(config, this::recordReadyStep);
+        clock.tick();
+
+        assertConnects(secondHandle);
+        assertThat(readyStepRuns).containsExactly(true);
+    }
+
+    @Test
+    void laterCallForAFailedDomainFailsWithoutPanickingAgain() {
+        var config = sampleConfig("failed_repeat_domain", 1);
+        service.ensureDomainReady(config, (_, _) -> {
+            throw new SQLException("step failed");
+        });
+        clock.tick();
+
+        PersistenceDomainHandle secondHandle = service.ensureDomainReady(config, this::recordReadyStep);
+        clock.tick();
+
+        assertRefuses(secondHandle, SQLException.class);
+        assertThat(readyStepRuns).isEmpty();
+        assertThat(panicCauses).hasSize(1);
+    }
+
+    @Test
+    void poolCreationFailureFailsEveryHandleAndPanicsOnce() {
+        service.stop();
+        clock.tick();
+        service = newService(new DataSourceFactory() {
+            @Override
+            public CloseableDataSource create() {
+                throw new IllegalStateException("database unreachable");
             }
+
+            @Override
+            public CloseableDataSource create(String poolName) {
+                return create();
+            }
+        });
+        service.start();
+
+        PersistenceDomainHandle firstHandle = service.ensureDomainReady(sampleConfig("first_domain", 1));
+        PersistenceDomainHandle secondHandle = service.ensureDomainReady(sampleConfig("second_domain", 1));
+        PersistenceDomainHandle handleWithoutSchema = service.createHandleWithoutSchemaStep(new PersistenceDomain("reader_domain"));
+        clock.tick();
+
+        assertRefuses(firstHandle, IllegalStateException.class);
+        assertRefuses(secondHandle, IllegalStateException.class);
+        assertThatThrownBy(handleWithoutSchema::getConnection).isInstanceOf(PersistenceDomainUnavailableException.class);
+        assertThat(panicCauses).singleElement().satisfies(cause -> assertThat(cause).hasMessage("database unreachable"));
+    }
+
+    @Test
+    void handleFromStoppedServiceStaysPendingAndRefuses() {
+        service.stop();
+
+        PersistenceDomainHandle handle = service.ensureDomainReady(sampleConfig("stopped_domain", 1));
+        clock.tick();
+
+        assertThatThrownBy(handle::getConnection).isInstanceOf(PersistenceDomainUnavailableException.class).hasNoCause();
+        assertThat(panicCauses).isEmpty();
+        service = null;
+    }
+
+    @Test
+    void handleWithoutSchemaStepRefusesBeforeThePoolExistsAndCreatesNoTable() {
+        var domain = new PersistenceDomain("reader_domain");
+        PersistenceDomainHandle handle = service.createHandleWithoutSchemaStep(domain);
+        assertThatThrownBy(handle::getConnection).isInstanceOf(PersistenceDomainUnavailableException.class);
+
+        clock.tick();
+
+        assertConnects(handle);
+        assertThat(postgres.schemaVersionStored(domain.name())).isFalse();
+    }
+
+    private PersistenceDomainServiceImpl newService(DataSourceFactory delegate) {
+        DataSourceFactory recordingFactory = new DataSourceFactory() {
+            @Override
+            public CloseableDataSource create() {
+                return create("unnamed");
+            }
+
+            @Override
+            public CloseableDataSource create(String poolName) {
+                createdPoolNames.add(poolName);
+                CloseableDataSource pool = delegate.create(poolName);
+                return new CloseableDataSource() {
+                    @Override
+                    public Connection getConnection() throws SQLException {
+                        return pool.getConnection();
+                    }
+
+                    @Override
+                    public void close() {
+                        closedPoolCount++;
+                        pool.close();
+                    }
+                };
+            }
+        };
+        return new PersistenceDomainServiceImpl(recordingFactory,
+                                                () -> executor,
+                                                new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                new RecordingLifecycleControl(),
+                                                POOL_NAME);
+    }
+
+    private void recordReadyStep(Connection connection, boolean freshlyInitialised) throws SQLException {
+        assertThat(connection.getAutoCommit()).as("the step runs inside the domain's transaction").isFalse();
+        readyStepRuns.add(freshlyInitialised);
+    }
+
+    private static PersistenceDomainConfig sampleConfig(String domainName, int schemaVersion) {
+        return new PersistenceDomainConfig(new PersistenceDomain(domainName),
+                                           schemaVersion,
+                                           List.of(CREATE_SAMPLE_TABLE_SQL),
+                                           PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+    }
+
+    private void assertConnects(PersistenceDomainHandle handle) {
+        CompletableFuture<Boolean> connectionCheck = executor.submit(() -> connects(handle));
+        clock.tick();
+        assertThat(connectionCheck).succeedsWithin(Duration.ZERO).isEqualTo(true);
+    }
+
+    private static boolean connects(PersistenceDomainHandle handle) {
+        return getAsUnchecked(() -> {
+            try (Connection connection = handle.getConnection()) {
+                return connection.isValid(1);
+            }
+        });
+    }
+
+    private void assertRefuses(PersistenceDomainHandle handle, Class<? extends Throwable> rootCauseType) {
+        CompletableFuture<Connection> attempt = executor.submit(handle::getConnection);
+        clock.tick();
+        assertThat(attempt).failsWithin(Duration.ZERO)
+                           .withThrowableOfType(Exception.class)
+                           .havingCause()
+                           .isInstanceOf(PersistenceDomainUnavailableException.class)
+                           .withRootCauseInstanceOf(rootCauseType);
+    }
+
+    private void assertDomainState(PersistenceDomain domain) {
+        assertThat(readSchemaVersion(domain.name())).isEqualTo(1);
+        assertThat(postgres.tableExists(domain.prefix() + "sample")).isTrue();
+    }
+
+    private int readSchemaVersion(String domainName) {
+        return getAsUnchecked(() -> {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement statement = connection.prepareStatement(PersistenceDomainServiceImpl.SELECT_VERSION_SQL)) {
+                statement.setString(1, domainName);
+                try (ResultSet rs = statement.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    return rs.getInt(1);
+                }
+            }
+        });
+    }
+
+    private boolean columnExists(String tableName, String columnName) {
+        return getAsUnchecked(() -> {
+            try (Connection connection = dataSource.getConnection();
+                 PreparedStatement statement = connection.prepareStatement(SELECT_COLUMN_EXISTS_SQL)) {
+                statement.setString(1, tableName);
+                statement.setString(2, columnName);
+                try (ResultSet rs = statement.executeQuery()) {
+                    return rs.next();
+                }
+            }
+        });
+    }
+
+    private final class RecordingLifecycleControl implements ApplicationLifecycleControl {
+        @Override
+        public void initiateShutdown() {
+        }
+
+        @Override
+        public void initiateRestart() {
+        }
+
+        @Override
+        public boolean restarting() {
+            return false;
+        }
+
+        @Override
+        public void panic(String reason, Throwable cause) {
+            panicCauses.add(cause);
         }
     }
-
-    private static boolean tableExists(DataSource dataSource, String tableName) throws SQLException {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(SELECT_TABLE_EXISTS_SQL)) {
-            statement.setString(1, tableName);
-            try (ResultSet rs = statement.executeQuery()) {
-                return rs.next();
-            }
-        }
-    }
-
-    private static boolean columnExists(DataSource dataSource, String tableName, String columnName) throws SQLException {
-        try (Connection connection = dataSource.getConnection();
-             PreparedStatement statement = connection.prepareStatement(SELECT_COLUMN_EXISTS_SQL)) {
-            statement.setString(1, tableName);
-            statement.setString(2, columnName);
-            try (ResultSet rs = statement.executeQuery()) {
-                return rs.next();
-            }
-        }
-    }
-
 }
