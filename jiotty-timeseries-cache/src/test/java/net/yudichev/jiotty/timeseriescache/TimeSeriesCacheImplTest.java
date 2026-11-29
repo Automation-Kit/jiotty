@@ -269,6 +269,8 @@ class TimeSeriesCacheImplTest {
             case Scope.User user -> user.userId();
             case Scope.Region region -> region.code();
         };
+        // The cache's start queues the schema step on `executor`; this task runs after that step, so the table exists for the insert below.
+        assertThat(executor.submit(() -> {})).succeedsWithin(Duration.ofSeconds(5));
         try (Connection connection = dataSourceFactory.create().getConnection();
              PreparedStatement stmt = connection.prepareStatement(
                      "INSERT INTO " + TimeSeriesCacheSchema.DEFAULT_DOMAIN_NAME + "_entry " +
