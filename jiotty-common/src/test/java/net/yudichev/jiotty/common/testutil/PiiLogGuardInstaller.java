@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.common.testutil;
 
 import com.google.common.collect.ImmutableList;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LoggerContext;
@@ -8,14 +9,16 @@ import org.apache.logging.log4j.core.async.AsyncLoggerConfig;
 import org.apache.logging.log4j.core.async.AsyncLoggerContext;
 import org.apache.logging.log4j.core.config.Configuration;
 import org.apache.logging.log4j.core.config.LoggerConfig;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.extension.AfterEachCallback;
 import org.junit.jupiter.api.extension.BeforeAllCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
@@ -32,9 +35,26 @@ public class PiiLogGuardInstaller implements BeforeAllCallback, AfterEachCallbac
     /// The build opts in by setting this to `true`. This class ships inside a published test-jar, so a project that enables extension autodetection for its
     /// own reasons would otherwise find it here and have its logs scanned uninvited.
     private static final String ENABLED_PROPERTY = "pii.log.guard.enabled";
-    /// The trees already attached to, so several registered installers compose: one naming `net.yudichev` and another naming an application's own tree end up
-    /// guarding both. Added on JUnit's threads, several of which call `beforeAll` at once where a module runs test classes concurrently.
-    private static final Set<String> GUARDED = ConcurrentHashMap.newKeySet();
+    /// Several of JUnit's threads call `beforeAll` at once where a module runs test classes concurrently, and log4j calls the configuration listener on the
+    /// thread that replaces the configuration.
+    ///
+    /// @implNote log4j holds its own configuration lock while it calls the listener, which then takes this one; the log4j calls made while holding this lock
+    /// never wait for log4j's, so the two cannot deadlock
+    private static final Object LOCK = new Object();
+    /// The trees that any installer has asked for, so several registered installers compose: one naming `net.yudichev` and another naming an application's
+    /// own tree end up guarding both.
+    @GuardedBy("LOCK")
+    private static final Set<String> REQUESTED_TREES = new LinkedHashSet<>();
+    /// The configuration the guard is attached to. log4j replaces its configuration as it starts, and a `beforeAll` running during the start reads the
+    /// configuration being replaced, so the guard is attached again to each configuration that replaces this one. `null` until the first install.
+    @GuardedBy("LOCK")
+    private static @Nullable Configuration guardedConfiguration;
+    /// The trees that the guard is attached to in the configuration it last attached to.
+    @GuardedBy("LOCK")
+    private static final Set<String> GUARDED_TREES = new HashSet<>();
+    /// The context that [#install()] has registered its configuration listener with. `null` until the first install.
+    @GuardedBy("LOCK")
+    private static @Nullable LoggerContext listenedContext;
 
     private final List<String> guardedLoggerTrees;
 
@@ -61,18 +81,47 @@ public class PiiLogGuardInstaller implements BeforeAllCallback, AfterEachCallbac
         }
     }
 
-    /// Attaches the guard to the guarded trees, raising them to [Level#DEBUG] so their lines render for it to read.
-    ///
-    /// @implNote builds pin `log4j.root.level` to [Level#OFF] (`jiotty-parent`'s surefire configuration), which is why the raise is needed and why
-    /// [#takeOverPropagation] caps the console at the level each tree was configured with. A run that asked for logs (`-Dtest.log.level=DEBUG`) finds the
-    /// trees at [Level#DEBUG] and leaves both alone.
+    /// Attaches the guard to this installer's trees, in log4j's current configuration and in every configuration that replaces it.
     void install() {
         var context = (LoggerContext) LogManager.getContext(false);
         // The guard reports through the test that drains it, so it has to record before that test ends: an asynchronous logger would hand the line to a
         // background thread and make the report arrive whenever it arrives. Keep test logging synchronous.
         checkState(!(context instanceof AsyncLoggerContext), "the PII log guard requires synchronous logging, but log4j is using %s", context.getClass());
-        Configuration configuration = context.getConfiguration();
-        List<LoggerConfig> guardedConfigs = guardedLoggerTrees.stream().filter(GUARDED::add).flatMap(tree -> configsUnder(configuration, tree)).toList();
+        install(context, guardedLoggerTrees);
+    }
+
+    private static void install(LoggerContext context, List<String> trees) {
+        synchronized (LOCK) {
+            REQUESTED_TREES.addAll(trees);
+            if (listenedContext != context) {
+                // Registered before the configuration is read, so a replacement landing between the two reaches guard through the listener.
+                context.addPropertyChangeListener(event -> {
+                    if (LoggerContext.PROPERTY_CONFIG.equals(event.getPropertyName())) {
+                        synchronized (LOCK) {
+                            guard(context, (Configuration) event.getNewValue());
+                        }
+                    }
+                });
+                listenedContext = context;
+            }
+            guard(context, context.getConfiguration());
+        }
+    }
+
+    /// Attaches the guard to each requested tree that `configuration` does not yet carry it on, raising the tree to [Level#DEBUG] so its lines render for the
+    /// guard to read.
+    ///
+    /// @implNote builds pin `log4j.root.level` to [Level#OFF] (`jiotty-parent`'s surefire configuration), which is why the raise is needed and why
+    /// [#takeOverPropagation] caps the console at the level each tree was configured with. A run that asked for logs (`-Dtest.log.level=DEBUG`) finds the
+    /// trees at [Level#DEBUG] and leaves both alone. [LoggerContext#updateLoggers()] fires the configuration listener with the configuration it has, which
+    /// then finds every tree guarded.
+    @GuardedBy("LOCK")
+    private static void guard(LoggerContext context, Configuration configuration) {
+        if (configuration != guardedConfiguration) {
+            guardedConfiguration = configuration;
+            GUARDED_TREES.clear();
+        }
+        List<LoggerConfig> guardedConfigs = REQUESTED_TREES.stream().filter(GUARDED_TREES::add).flatMap(tree -> configsUnder(configuration, tree)).toList();
         if (guardedConfigs.isEmpty()) {
             return;
         }

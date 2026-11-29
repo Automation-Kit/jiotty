@@ -4,6 +4,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -11,6 +12,9 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+/// Every test's `afterEach` drains the violations that [PiiLogGuard] records, so these tests run alone: a concurrent test would drain the ones planted here,
+/// and fail on them.
+@Isolated
 class PiiLogGuardTest {
     private static final Logger logger = LogManager.getLogger(PiiLogGuardTest.class);
 

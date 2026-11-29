@@ -19,8 +19,7 @@ import static net.yudichev.jiotty.common.net.LoopbackPorts.findFreeLoopbackPort;
 /// dependency. Use it to exercise [MqttImpl] against genuine MQTT semantics — retained-message redelivery, per-subscription delivery, reconnect
 /// resubscription — that mock- or in-memory-based tests cannot reproduce.
 ///
-/// The broker keeps retained state for its whole lifetime, so each test must use its own unique topics to stay isolated; the broker itself is not reset
-/// between tests (except by an explicit [#restart]).
+/// The broker keeps retained state for its whole lifetime, so each test must use its own unique topics to stay isolated.
 public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, AfterAllCallback {
     /// The address the broker binds and [#serverUri] hands out — one literal, so the two can never drift onto different loopback addresses.
     private static final String HOST = "127.0.0.1";
@@ -45,13 +44,14 @@ public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, Aft
         }
     }
 
-    /// Stops and restarts the broker on the same port, forcing connected clients to lose their connection and auto-reconnect — used to exercise
-    /// reconnect/resubscription behaviour. Retained state does not survive the restart.
-    public void restart() {
-        if (broker != null) {
-            broker.stopServer();
-        }
-        startBroker();
+    /// Closes every client's connection and purges its session, subscriptions included, which is what a broker restart does to its clients. A client that
+    /// reconnects automatically has no subscriptions until it subscribes again. The broker's retained messages are left in place.
+    ///
+    /// @implNote a real restart takes over 2 s, because [Server#stopServer()] waits out the quiet period of Netty's graceful shutdown
+    public void disconnectAllClients() {
+        Server server = broker;
+        checkState(server != null, "Embedded MQTT broker is not started");
+        server.listConnectedClients().forEach(client -> server.disconnectAndPurgeClientState(client.getClientID()));
     }
 
     public String serverUri() {

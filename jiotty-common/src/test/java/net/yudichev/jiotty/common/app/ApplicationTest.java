@@ -469,6 +469,8 @@ class ApplicationTest {
             fillQueue(instance(application, ConstructedExecutor.class).executor);
             assertThat(panicReasons).hasSize(1);
 
+            // ends the occupying tasks: while one runs, closing its executor waits out the executor's shutdown timeout
+            latchesToRelease.forEach(CountDownLatch::countDown);
             application.stop();
             start(application);
             fillQueue(instance(application, StartedExecutor.class).executor);

@@ -7,8 +7,10 @@ import net.yudichev.jiotty.common.lang.throttling.ThresholdThrottlingConsumerFac
 import org.eclipse.paho.client.mqttv3.IMqttAsyncClient;
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
+import org.eclipse.paho.client.mqttv3.MqttException;
 import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -37,11 +39,15 @@ class MqttImplIntegrationTest {
 
     private final List<MqttImpl> startedClients = new ArrayList<>();
     private final List<Closeable> subscriptions = new ArrayList<>();
+    /// Publishes this test's retained messages, connected on the first publish and shared by the rest, because each Paho connect takes about 300 ms. `null`
+    /// before the test's first publish and once the publisher is closed.
+    private @Nullable IMqttAsyncClient publisher;
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws MqttException {
         subscriptions.forEach(Closeable::close);
         startedClients.forEach(MqttImpl::stop);
+        closePublisher();
     }
 
     /// Every local subscriber to a filter — not just the first — must receive the broker's retained message for that filter. In production a single
@@ -134,8 +140,8 @@ class MqttImplIntegrationTest {
         assertThat(clears).succeedsWithin(AWAIT_TIMEOUT);
     }
 
-    /// After the broker bounces and the client auto-reconnects, [MqttImpl] restores its subscriptions, so a message published after the reconnect is still
-    /// delivered.
+    /// After the broker drops the connection and the session and the client auto-reconnects, [MqttImpl] restores its subscriptions, so a message published
+    /// after the reconnect is still delivered.
     @Test
     void restoresSubscriptionAfterBrokerReconnect() throws Exception {
         String topic = uniqueTopic();
@@ -149,7 +155,7 @@ class MqttImplIntegrationTest {
         }));
         CompletableFuture<String> afterReconnect = subscribeAwaitingPayload(client, topic);
 
-        broker.restart();
+        disconnectAllClients();
         assertThat(reconnected).succeedsWithin(AWAIT_TIMEOUT);
 
         publishRetained(topic, "after-reconnect");
@@ -157,7 +163,7 @@ class MqttImplIntegrationTest {
     }
 
     /// Two subscribers to the same filter must BOTH keep receiving after a reconnect: the restore path registers one fan-out listener per filter, so neither
-    /// subscriber is dropped when the broker bounces.
+    /// subscriber is dropped when the broker drops the connection.
     @Test
     void afterReconnectEverySubscriberToTheSameFilterStillReceives() throws Exception {
         String topic = uniqueTopic();
@@ -172,7 +178,7 @@ class MqttImplIntegrationTest {
         CompletableFuture<String> subscriberA = subscribeAwaitingPayload(client, topic);
         CompletableFuture<String> subscriberB = subscribeAwaitingPayload(client, topic);
 
-        broker.restart();
+        disconnectAllClients();
         assertThat(reconnected).succeedsWithin(AWAIT_TIMEOUT);
 
         publishRetained(topic, "after-reconnect");
@@ -194,7 +200,7 @@ class MqttImplIntegrationTest {
         }));
         CompletableFuture<String> afterReconnect = subscribeAwaitingPayload(client, topic);
 
-        broker.restart();
+        disconnectAllClients();
         assertThat(reconnected).succeedsWithin(AWAIT_TIMEOUT);
 
         publishRetained(topic, "after-reconnect");
@@ -211,7 +217,7 @@ class MqttImplIntegrationTest {
             }
         }));
 
-        broker.restart();
+        disconnectAllClients();
 
         assertThat(reportedLoss).succeedsWithin(AWAIT_TIMEOUT);
     }
@@ -242,15 +248,37 @@ class MqttImplIntegrationTest {
         return received;
     }
 
-    private static void publishRetained(String topic, String payload) throws Exception {
-        IMqttAsyncClient publisher = new MqttAsyncClient(broker.serverUri(), "retain-pub-" + UUID.randomUUID(), new MemoryPersistence());
-        publisher.connect().waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
+    private void publishRetained(String topic, String payload) throws MqttException {
         var message = new MqttMessage(payload.getBytes(UTF_8));
         message.setQos(1);
         message.setRetained(true);
-        publisher.publish(topic, message).waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
-        publisher.disconnect().waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
-        publisher.close();
+        connectedPublisher().publish(topic, message).waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
+    }
+
+    private IMqttAsyncClient connectedPublisher() throws MqttException {
+        if (publisher == null) {
+            IMqttAsyncClient client = new MqttAsyncClient(broker.serverUri(), "retain-pub-" + UUID.randomUUID(), new MemoryPersistence());
+            client.connect().waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
+            publisher = client;
+        }
+        return publisher;
+    }
+
+    /// Closes this test's retained-message publisher before the broker drops every client, so the next publish connects a new one.
+    private void disconnectAllClients() throws MqttException {
+        closePublisher();
+        broker.disconnectAllClients();
+    }
+
+    @SuppressWarnings("AssignmentToNull") // null makes the next publish connect a new publisher
+    private void closePublisher() throws MqttException {
+        if (publisher != null) {
+            if (publisher.isConnected()) {
+                publisher.disconnect().waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
+            }
+            publisher.close();
+            publisher = null;
+        }
     }
 
     private static String uniqueTopic() {
