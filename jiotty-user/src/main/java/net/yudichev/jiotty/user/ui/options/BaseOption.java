@@ -20,17 +20,30 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
 public abstract class BaseOption<T> implements Option<T>, StringFormattable {
-    /// The answer to a body no option can read. It carries nothing about the value that produced it, so one instance serves every refusal.
-    private static final FormSubmitResult INVALID_BODY = FormSubmitResult.rejected(OptionRejectionReasons.INVALID_VALUE);
+    /// A rejection that names only [OptionRejectionReasons#INVALID_VALUE]. It carries nothing of the submitted value.
+    protected static final FormSubmitResult INVALID_VALUE_REJECTION = FormSubmitResult.rejected(OptionRejectionReasons.INVALID_VALUE);
 
     private final TaskExecutor executor;
     private final OptionMeta<T> meta;
+    private final TypeToken<T> valueType;
     private final Listeners<Option<T>> changeListeners = new Listeners<>();
     private @Nullable T value;
 
+    /// Resolves [#getValueType()] from the subclass's binding of `T`. The concrete subclass must bind `T`.
     protected BaseOption(TaskExecutor executor, OptionMeta<T> meta) {
         this.executor = checkNotNull(executor);
         this.meta = checkNotNull(meta);
+        valueType = new TypeToken<>(getClass()) {};
+    }
+
+    /// Takes [#getValueType()] from `valueType`. A subclass that leaves `T` unbound, such as a subclass created inside a generic class, must use this
+    /// constructor.
+    ///
+    /// @param valueType the type of this option's value, which [#getValueType()] returns
+    protected BaseOption(TaskExecutor executor, OptionMeta<T> meta, TypeToken<T> valueType) {
+        this.executor = checkNotNull(executor);
+        this.meta = checkNotNull(meta);
+        this.valueType = checkNotNull(valueType);
     }
 
     @Override
@@ -40,7 +53,7 @@ public abstract class BaseOption<T> implements Option<T>, StringFormattable {
 
     @Override
     public final TypeToken<T> getValueType() {
-        return new TypeToken<>(getClass()) {};
+        return valueType;
     }
 
     @Override
@@ -115,7 +128,7 @@ public abstract class BaseOption<T> implements Option<T>, StringFormattable {
                                                                        Function<T, @Nullable Object> responseMapper) {
         return body.flatMap(encoded -> Json.tryParse(encoded, type))
                    .map(parsed -> submit(() -> valueMapper.apply(parsed), responseMapper))
-                   .orElseGet(() -> completedFuture(INVALID_BODY));
+                   .orElseGet(() -> completedFuture(INVALID_VALUE_REJECTION));
     }
 
     /// Validates and stores the value `valueSupplier` produces, all in one task on this option's executor — so a value derived from the one already stored

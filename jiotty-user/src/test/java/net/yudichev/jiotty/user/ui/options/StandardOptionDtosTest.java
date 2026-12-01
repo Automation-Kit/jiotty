@@ -31,15 +31,17 @@ class StandardOptionDtosTest {
                           """
                           Duration[type=duration, key=chargePeriod, label=Period, tabName=MainTab, order=6, tags=[], \
                           placeholder=e.g. 5m, help=help text, valueHuman=5 minutes]"""),
-                arguments(new StandardOptionDtos.Select("select",
-                                                        "carModel",
-                                                        "Car model",
+                arguments(new StandardOptionDtos.Select(SelectOption.TYPE,
+                                                        "chargeMode",
+                                                        "Charge mode",
                                                         "MainTab",
                                                         7,
                                                         NO_TAGS,
-                                                        List.of("Model 3", "Model Y"),
-                                                        "Model 3"),
-                          "Select[type=select, key=carModel, label=Car model, tabName=MainTab, order=7, tags=[], options=[Mod…, Mod…], value=Mod…]"),
+                                                        List.of("LONG_TERM", "SHORT_TERM"),
+                                                        "LONG_TERM"),
+                          """
+                          Select[type=select, key=chargeMode, label=Charge mode, tabName=MainTab, order=7, tags=[], options=[LONG_TERM, SHORT_TERM], \
+                          value=LONG_TERM]"""),
                 arguments(new StandardOptionDtos.MultiSelect("multiselect",
                                                              "drivers",
                                                              "Drivers",

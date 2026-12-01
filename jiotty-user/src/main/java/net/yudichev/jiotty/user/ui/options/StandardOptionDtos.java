@@ -12,12 +12,15 @@ import java.util.Set;
 
 import static net.yudichev.jiotty.common.security.LogRedaction.appendRedacted;
 
-/// These DTOs are rendered for logging via [Object#toString()] / [StringFormattable#formatTo(Appendable)] with only their PII-bearing values redacted: the
-/// values a user typed or picked that can carry personal data — [Text]/[TextArea]/[Time] `value`, the [Location] coordinate, the [Select] `options` and
-/// `value` (a select's choices can be populated from user data), and the [MultiSelect] calendar/driver ids and names. Only the structural fields every
-/// option carries (`type`, `key`, `label`, `tabName`, `order`, `tags`), the app-defined [Duration] hint fields (`placeholder`, `help`, `valueHuman`) and the
-/// [MultiSelect] `allOptionsComplete` flag are fixed, non-identifying values logged verbatim. The real values are always carried by the record components
-/// themselves.
+/// These DTOs are rendered for logging via [Object#toString()] / [StringFormattable#formatTo(Appendable)], with their PII-bearing values redacted. Those
+/// are the values that a user typed or picked and that can carry personal data: [Text#value()], [TextArea#value()], [Time#value()], the [Location]
+/// coordinate, and the [MultiSelect] calendar/driver ids and names. The fields logged verbatim are fixed, non-identifying values:
+/// - the structural fields that every option carries: [OptionDto#type()], [OptionDto#key()], [OptionDto#label()], [OptionDto#tabName()],
+///   [OptionDto#order()] and [OptionDto#tags()];
+/// - the app-defined [Duration] hint fields: [Duration#placeholder()], [Duration#help()] and [Duration#valueHuman()];
+/// - [Select#options()], [Select#value()] and [MultiSelect#allOptionsComplete()].
+///
+/// The real values are always carried by the record components themselves.
 public final class StandardOptionDtos {
     private StandardOptionDtos() {
     }
@@ -139,7 +142,24 @@ public final class StandardOptionDtos {
         }
     }
 
-    public record Select(String type, String key, String label, String tabName, int order, Set<String> tags, List<String> options, String value)
+    /// The DTO of a [SelectOption].
+    ///
+    /// @param type    the [OptionDto#type()], the same for every [Select]
+    /// @param key     the option's key
+    /// @param label   the option's name
+    /// @param tabName the tab that lists the option
+    /// @param order   the option's position on its tab
+    /// @param tags    the option's tags
+    /// @param options the ids of the choices, which must hold no personal data
+    /// @param value   the id of the chosen choice; `null` while the option holds no value
+    public record Select(String type,
+                         String key,
+                         String label,
+                         String tabName,
+                         int order,
+                         Set<String> tags,
+                         List<String> options,
+                         @Nullable String value)
             implements OptionDto, StringFormattable {
         @Override
         public String toString() {
@@ -150,9 +170,9 @@ public final class StandardOptionDtos {
         public void formatTo(Appendable appendable) {
             appendCommon(appendable, "Select", type, key, label, tabName, order, tags);
             Append.to(appendable, ", options=");
-            Append.to(appendable, options, LogRedaction::appendRedacted);
+            Append.to(appendable, options);
             Append.to(appendable, ", value=");
-            appendRedacted(appendable, value);
+            Append.to(appendable, value);
             Append.to(appendable, ']');
         }
     }
