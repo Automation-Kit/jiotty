@@ -1,10 +1,8 @@
 package net.yudichev.jiotty.energy.octopus.provider;
 
 import com.google.inject.AbstractModule;
-import com.google.inject.Binding;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
-import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.async.ExecutorFactory;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
@@ -12,7 +10,7 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.inject.Bindings.Rng;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
-import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.testutil.StartedLifecycleComponents;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountService;
@@ -36,8 +34,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.DoubleSupplier;
 import java.util.function.UnaryOperator;
@@ -59,7 +55,7 @@ import static org.mockito.Mockito.when;
 class OctopusEnergyPriceServiceModuleTest {
     private static final Duration ACCOUNT_POLL_INTERVAL = Duration.ofHours(1);
 
-    private final List<LifecycleComponent> startedComponents = new ArrayList<>();
+    private final StartedLifecycleComponents startedComponents = new StartedLifecycleComponents();
     private final ProgrammableClock clock = new ProgrammableClock();
     @Mock
     private OctopusEnergy octopusEnergy;
@@ -80,7 +76,7 @@ class OctopusEnergyPriceServiceModuleTest {
 
     @AfterEach
     void tearDown() {
-        startedComponents.reversed().forEach(LifecycleComponent::stop);
+        startedComponents.close();
     }
 
     @Test
@@ -211,13 +207,7 @@ class OctopusEnergyPriceServiceModuleTest {
                 bind(TimeSeriesCache.class).toInstance(cache);
             }
         }, module);
-        List<Binding<LifecycleComponent>> components = injector.findBindingsByType(new TypeLiteral<>() {});
-        assertThat(components).isNotEmpty();
-        for (Binding<LifecycleComponent> binding : components) {
-            LifecycleComponent component = binding.getProvider().get();
-            component.start();
-            startedComponents.add(component);
-        }
+        assertThat(startedComponents.startAll(injector)).isNotEmpty();
         injector.getInstance(module.getExposedKey()).subscribeToAuthState(_ -> {});
     }
 }

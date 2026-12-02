@@ -578,7 +578,7 @@ class GoogleCalendarServiceTest {
         takeOnlyPendingCall(pendingCalls).respond(UNAUTHORIZED_401, "{}");
         clock.tick();
 
-        assertThat(future).failsWithin(Duration.ZERO);
+        assertThat(future).isCompletedExceptionally();
         assertThat(tokenManager.invalidatedAccessTokens()).containsExactly(ACCESS_TOKEN);
     }
 

@@ -9,6 +9,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.testutil.StartedLifecycleComponents;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
@@ -17,9 +18,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.annotation.Annotation;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static net.yudichev.jiotty.common.inject.GuiceUtil.uniqueAnnotation;
@@ -33,11 +31,11 @@ class GoogleCalendarGrantRevokerModuleTest {
     private static final String CLIENT_ID = "123-abc.apps.googleusercontent.com";
     private static final String UNREADABLE_TOKEN = "not-an-encrypted-token";
     private final ProgrammableClock clock = new ProgrammableClock();
-    private final List<LifecycleComponent> startedComponents = new ArrayList<>();
+    private final StartedLifecycleComponents startedComponents = new StartedLifecycleComponents();
 
     @AfterEach
     void tearDown() {
-        startedComponents.reversed().forEach(LifecycleComponent::stop);
+        startedComponents.close();
     }
 
     @Test
@@ -63,11 +61,7 @@ class GoogleCalendarGrantRevokerModuleTest {
                 bind(CurrentDateTimeProvider.class).toInstance(clock);
             }
         }, module);
-        injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {}).forEach(binding -> {
-            LifecycleComponent component = binding.getProvider().get();
-            component.start();
-            startedComponents.add(component);
-        });
+        startedComponents.startAll(injector);
         var varStore = new InMemoryVarStore();
         String otherScopeKey = storedTokenKey(BASE_API_NAME, CLIENT_ID, GoogleCalendarScopes.EVENTS_READONLY);
         varStore.saveValue(storedTokenKey(BASE_API_NAME, CLIENT_ID, SCOPE), UNREADABLE_TOKEN);
@@ -76,7 +70,7 @@ class GoogleCalendarGrantRevokerModuleTest {
         CompletableFuture<StoredGrantRevoker.Result> revocation = injector.getInstance(module.getExposedKey()).revoke(varStore);
         clock.tick();
 
-        assertThat(revocation).failsWithin(Duration.ZERO);
+        assertThat(revocation).isCompletedExceptionally();
         assertThat(varStore.keysStartingWith("")).containsExactly(otherScopeKey);
     }
 }

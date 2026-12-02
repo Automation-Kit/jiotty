@@ -160,7 +160,7 @@ class MqttImplTest {
         CompletableFuture<Void> nextSend = mqtt.publish("home/b", "on");
         clock.tick();
 
-        assertThat(refusedSend).failsWithin(Duration.ZERO);
+        assertThat(refusedSend).isCompletedExceptionally();
         assertThat(nextSend).isNotDone();
         verify(client).publish(eq("home/b"), any(byte[].class), eq(1), eq(false), any(), any());
     }
@@ -188,7 +188,7 @@ class MqttImplTest {
         acknowledgements.getFirst().onSuccess(null);
         clock.tick();
 
-        assertThat(sends.getFirst()).failsWithin(Duration.ZERO);
+        assertThat(sends.getFirst()).isCompletedExceptionally();
         assertThat(acknowledgements).hasSize(MAX_INFLIGHT_DEFAULT + 1);
         assertThat(sends.getLast()).isNotDone();
     }

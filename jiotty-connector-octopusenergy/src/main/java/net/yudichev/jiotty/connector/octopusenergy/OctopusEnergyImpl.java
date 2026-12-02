@@ -2,8 +2,11 @@ package net.yudichev.jiotty.connector.octopusenergy;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.reflect.TypeToken;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.inject.BindingAnnotation;
 import jakarta.inject.Inject;
+import net.yudichev.jiotty.common.async.ExecutorFactory;
+import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
@@ -12,6 +15,7 @@ import net.yudichev.jiotty.common.lang.BaseIdempotentCloseable;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.ConcurrentDeduplicatingConsumer;
 import net.yudichev.jiotty.common.lang.StringFormattable;
+import net.yudichev.jiotty.common.misc.UpstreamGoneException;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthReporting;
 import net.yudichev.jiotty.common.observer.ObservableValue;
@@ -19,6 +23,7 @@ import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.security.AuthState;
 import okhttp3.Call;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import org.apache.logging.log4j.LogManager;
@@ -30,11 +35,15 @@ import java.lang.annotation.Target;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -45,9 +54,12 @@ import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
+import static java.util.concurrent.CompletableFuture.failedFuture;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
+import static net.yudichev.jiotty.common.misc.SharedUpstreamOutage.indicatesTransientSharedOutage;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.rest.RestClients.DEFAULT_CALL_RETRY_COUNT;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
@@ -57,15 +69,11 @@ import static net.yudichev.jiotty.common.rest.RestClients.paginate;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 
 /// [Guide 1](https://octopus.energy/blog/agile-smart-home-diy/), [Guide 2](https://www.guylipman.com/octopus/api_guide.html)
-@SuppressWarnings("WeakerAccess") // public outer surface; see java-style "internal APIs on non-public types" rule (applies even though this class is public)
+// WeakerAccess: public outer surface; see java-style "internal APIs on non-public types" rule (applies even though this class is public).
+// FieldAccessNotGuarded, NonFinalGuard: @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see.
+@SuppressWarnings({"WeakerAccess", "FieldAccessNotGuarded", "NonFinalGuard"})
 public class OctopusEnergyImpl extends BaseLifecycleComponent implements OctopusEnergy {
-    static final String BASE_URL = "https://api.octopus.energy/v1";
-    /// The number of products that [RestClients#paginate] sizes its list for on a `/products/` fetch; a larger number costs only unused capacity.
-    private static final int EXPECTED_PRODUCT_COUNT = 265;
-    /// Octopus rates / standing charges arrive in half-hour slots, so this is the divisor that converts a `(from, to)` window into a slot count.
-    private static final Duration HALF_HOUR = Duration.ofMinutes(30);
-    /// Sizing hint for a day or night rate fetch: those rates change with the price cap, a few times a year, so a request returns a handful of rows.
-    private static final int DAY_OR_NIGHT_RATE_COUNT_HINT = 4;
+    static final String BASE_URL = "https://api.oegb-kraken.energy/v1";
     /// Page size requested on every ranged half-hourly fetch (consumption / rates). Octopus defaults to 100 rows per page, which turns a year of half-hourly
     /// data (~17 500 rows) into ~176 sequential page requests taking minutes — the long sequential sweep is what eventually catches a transient gateway 502 and
     /// fails the whole fetch. Requesting the maximum collapses a year of consumption into a single request (~1 s) and a year of rates into ~12 pages (the rates
@@ -73,31 +81,48 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     /// multi-year ranges beyond one page are handled normally.
     @VisibleForTesting
     static final int MAX_PAGE_SIZE = 25_000;
+    @VisibleForTesting
+    static final String STANDARD_UNIT_RATES_PATH = "standard-unit-rates/";
+    private static final HttpUrl API_URL = HttpUrl.get(BASE_URL);
+    /// The number of products that [RestClients#paginate] sizes its list for on a `/products/` fetch; a larger number costs only unused capacity.
+    private static final int EXPECTED_PRODUCT_COUNT = 265;
+    /// Octopus rates / standing charges arrive in half-hour slots, so this is the divisor that converts a `(from, to)` window into a slot count.
+    private static final Duration HALF_HOUR = Duration.ofMinutes(30);
+    /// Sizing hint for a day or night rate fetch: those rates change with the price cap, a few times a year, so a request returns a handful of rows.
+    private static final int DAY_OR_NIGHT_RATE_COUNT_HINT = 4;
     private static final TypeToken<OctopusAccountData> ACCOUNT_TYPE = new TypeToken<>() {};
     private static final TypeToken<ConsumptionPage> CONSUMPTION_PAGE_TYPE = new TypeToken<>() {};
     private static final Logger logger = LogManager.getLogger(OctopusEnergyImpl.class);
 
     private final Map<Character, RegionServiceImpl> regionServices = new ConcurrentHashMap<>();
     private final Map<AccountKey, AccountServiceImpl> accountServices = new ConcurrentHashMap<>();
-    /// Notified of the Octopus API's health as each call completes, authenticated or open — see [#reportingHealth(String, Supplier)].
+    /// Notified of the Octopus API's health; [#reportingHealth(String, Supplier)] says when.
     private final UpstreamHealthHandler healthHandler;
-    /// Retries the shared-outage failures of every call, so only a sustained outage reaches [#healthHandler].
+    /// Retries the transient shared-outage failures of every call, so a transient outage is reported as an upstream failure only once it is sustained.
     private final RetryableOperationExecutor retryableOperationExecutor;
     private final TaskFailureReporter taskFailureReporter;
+    private final ExecutorFactory executorFactory;
+    /// The names of the operations that failed with an [UpstreamGoneException] and have not succeeded since.
+    @GuardedBy("executor")
+    private final Set<String> activeGoneOperationNames = new HashSet<>();
 
+    private SchedulingExecutor executor;
     private OkHttpClient client;
 
     @Inject
     public OctopusEnergyImpl(@Dependency UpstreamHealthHandler healthHandler,
                              @Dependency RetryableOperationExecutor retryableOperationExecutor,
-                             TaskFailureReporter taskFailureReporter) {
+                             TaskFailureReporter taskFailureReporter,
+                             ExecutorFactory executorFactory) {
         this.healthHandler = checkNotNull(healthHandler);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
+        this.executorFactory = checkNotNull(executorFactory);
     }
 
     @Override
     protected void doStart() {
+        executor = executorFactory.createSingleThreadedSchedulingExecutor("OctopusEnergy");
         client = createHttpClient();
     }
 
@@ -108,7 +133,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
     @Override
     protected void doStop() {
-        closeSafelyIfNotNull(logger, () -> shutdown(client));
+        closeSafelyIfNotNull(logger, () -> shutdown(client), executor);
     }
 
     @Override
@@ -127,9 +152,12 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     @Override
     public CompletableFuture<List<Product>> listProducts(Instant availableAt) {
         return reportingHealth("list Octopus products",
-                               () -> paginate(this::openGetCall, BASE_URL + "/products/?available_at=" + availableAt,
+                               () -> paginate(this::openGetCall,
+                                              productsUrl(availableAt),
                                               EXPECTED_PRODUCT_COUNT,
-                                              new TypeToken<>() {}, ProductsPage::results, ProductsPage::nextUrl));
+                                              new TypeToken<>() {},
+                                              ProductsPage::results,
+                                              createApiHostNextUrlReader(ProductsPage::nextUrl)));
     }
 
     @Override
@@ -138,8 +166,29 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     }
 
     /// [UpstreamHealthReporting#reportingHealth] with this connector's fixed failure message; every call path in this connector goes through it.
+    ///
+    /// - A 410 answer fails the call with an [UpstreamGoneException]. Octopus answers 410 to every caller of an operation that it has moved to another
+    /// address, so the failure is reported as an upstream failure at once and never retried.
+    /// - A success is reported as a recovery only while no operation has failed with an [UpstreamGoneException] without succeeding since. A withdrawn
+    /// operation therefore stays reported until a call of that operation succeeds.
+    /// - While no operation is withdrawn, any success ends a transient outage.
+    ///
+    /// @param <T> the type of the operation's result
     private <T> CompletableFuture<T> reportingHealth(String operationName, Supplier<CompletableFuture<T>> operation) {
-        return UpstreamHealthReporting.reportingHealth(retryableOperationExecutor, healthHandler, operationName, "Octopus API call failed", operation);
+        return UpstreamHealthReporting.reportingHealth(retryableOperationExecutor,
+                                                       new OperationHealthHandler(operationName),
+                                                       operationName,
+                                                       "Octopus API call failed",
+                                                       () -> declaringGone(operationName, operation.get()));
+    }
+
+    /// @param <T> the type of the future's result
+    /// @return a future that completes as `future` does, except that a 410 answer fails it with an [UpstreamGoneException] caused by that answer
+    private static <T> CompletableFuture<T> declaringGone(String operationName, CompletableFuture<T> future) {
+        return future.exceptionallyCompose(failure -> failedFuture(
+                HttpResponseException.findIn(failure).filter(response -> response.statusCode() == GONE_410).isPresent()
+                ? new UpstreamGoneException("Octopus answered 410 to " + operationName + " at " + API_URL.host(), failure)
+                : failure));
     }
 
     @VisibleForTesting
@@ -182,6 +231,75 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         return BASE_URL + "/accounts/" + accountId;
     }
 
+    @VisibleForTesting
+    static String productsUrl(Instant availableAt) {
+        return BASE_URL + "/products/?available_at=" + availableAt;
+    }
+
+    /// @param chargesPath the path, relative to the tariff, of the charges to fetch, such as {@value #STANDARD_UNIT_RATES_PATH}
+    @VisibleForTesting
+    static String tariffChargesUrl(String productCode, String tariffCode, String chargesPath, Instant from, Instant to) {
+        return BASE_URL + "/products/" + productCode + "/electricity-tariffs/" + tariffCode + "/" + chargesPath + pagedPeriodQuery(from, to);
+    }
+
+    @VisibleForTesting
+    static String consumptionUrl(String mpan, String meterSerial, Instant from, Instant to) {
+        return BASE_URL + "/electricity-meter-points/" + mpan + "/meters/" + meterSerial + "/consumption/" + pagedPeriodQuery(from, to);
+    }
+
+    /// @return the query that asks for the largest pages of the rows from `from` to `to`
+    private static String pagedPeriodQuery(Instant from, Instant to) {
+        return "?page_size=" + MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to;
+    }
+
+    /// @param <P>           the type of a page
+    /// @param nextUrlReader reads the `next` link of a page
+    /// @return a function that reads the `next` link of a page and moves it onto the scheme, host and port of [#BASE_URL]. Every page is therefore
+    ///         fetched from that host, and an account's credentials are sent to no other host.
+    private static <P> Function<P, Optional<String>> createApiHostNextUrlReader(Function<P, Optional<String>> nextUrlReader) {
+        return page -> nextUrlReader.apply(page).map(OctopusEnergyImpl::rebaseOnApiHost);
+    }
+
+    /// @return `url` with the scheme, host and port of [#BASE_URL]
+    private static String rebaseOnApiHost(String url) {
+        return HttpUrl.get(url).newBuilder().scheme(API_URL.scheme()).host(API_URL.host()).port(API_URL.port()).build().toString();
+    }
+
+    /// @return the number of half-hour slots that `[from, to)` touches, rounded up so that a size hint built from it never undershoots
+    private static int expectedHalfHourCount(Instant from, Instant to) {
+        return toIntExact(Duration.between(from, to).plus(HALF_HOUR).dividedBy(HALF_HOUR));
+    }
+
+    /// The health handler of one operation's calls. It records whether the operation has failed with an [UpstreamGoneException] without succeeding since,
+    /// and passes its outcomes to [#healthHandler].
+    private final class OperationHealthHandler implements UpstreamHealthHandler {
+        private final String operationName;
+
+        OperationHealthHandler(String operationName) {
+            this.operationName = checkNotNull(operationName);
+        }
+
+        @Override
+        public void onFailure(String message, Throwable cause) {
+            executor.tryExecute("Octopus operation failed", () -> ifNotStopped(() -> {
+                if (!indicatesTransientSharedOutage(cause)) {
+                    activeGoneOperationNames.add(operationName);
+                }
+                healthHandler.onFailure(message, cause);
+            }));
+        }
+
+        @Override
+        public void onSuccess() {
+            executor.tryExecute("Octopus operation succeeded", () -> ifNotStopped(() -> {
+                activeGoneOperationNames.remove(operationName);
+                if (activeGoneOperationNames.isEmpty()) {
+                    healthHandler.onSuccess();
+                }
+            }));
+        }
+    }
+
     private record AccountKey(String accountId, String apiKey) {
         @Override
         public String toString() {
@@ -200,7 +318,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         @Override
         public CompletableFuture<List<StandardUnitRate>> getStandardUnitRates(String productCode, String tariffCode, Instant from, Instant to) {
             // At most one row per half hour, Agile's slot length; a banded or flat tariff returns fewer. One slot of headroom is cheap.
-            return getUnitRates("standard-unit-rates/", "get Octopus unit rates", productCode, tariffCode, from, to, expectedHalfHourCount(from, to));
+            return getUnitRates(STANDARD_UNIT_RATES_PATH, "get Octopus unit rates", productCode, tariffCode, from, to, expectedHalfHourCount(from, to));
         }
 
         @Override
@@ -213,7 +331,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
             return getUnitRates("night-unit-rates/", "get Octopus night unit rates", productCode, tariffCode, from, to, DAY_OR_NIGHT_RATE_COUNT_HINT);
         }
 
-        private CompletableFuture<List<StandardUnitRate>> getUnitRates(String endpoint,
+        private CompletableFuture<List<StandardUnitRate>> getUnitRates(String chargesPath,
                                                                        String operationName,
                                                                        String productCode,
                                                                        String tariffCode,
@@ -221,26 +339,24 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                                                        Instant to,
                                                                        int expectedRateCount) {
             if (tariffRegionMismatch(tariffCode)) {
-                return CompletableFuture.failedFuture(tariffRegionMismatchError(tariffCode));
+                return failedFuture(tariffRegionMismatchError(tariffCode));
             }
-            String url = tariffsUrl(productCode, tariffCode) + endpoint + "?page_size=" + MAX_PAGE_SIZE
-                         + "&period_from=" + from + "&period_to=" + to;
+            String url = tariffChargesUrl(productCode, tariffCode, chargesPath, from, to);
             return reportingHealth(operationName,
                                    () -> paginate(OctopusEnergyImpl.this::openGetCall,
                                                   url,
                                                   expectedRateCount,
                                                   new TypeToken<>() {},
                                                   StandardUnitRates::rates,
-                                                  StandardUnitRates::nextUrl));
+                                                  createApiHostNextUrlReader(StandardUnitRates::nextUrl)));
         }
 
         @Override
         public CompletableFuture<List<StandingCharge>> getStandingCharges(String productCode, String tariffCode, Instant from, Instant to) {
             if (tariffRegionMismatch(tariffCode)) {
-                return CompletableFuture.failedFuture(tariffRegionMismatchError(tariffCode));
+                return failedFuture(tariffRegionMismatchError(tariffCode));
             }
-            String url = tariffsUrl(productCode, tariffCode) + "standing-charges/?page_size=" + MAX_PAGE_SIZE
-                         + "&period_from=" + from + "&period_to=" + to;
+            String url = tariffChargesUrl(productCode, tariffCode, "standing-charges/", from, to);
 
             // Standing charges change at most a handful of times per tariff per year; a small size hint is enough — overshoot is cheap.
             return reportingHealth("get Octopus standing charges",
@@ -249,11 +365,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                                   4,
                                                   new TypeToken<>() {},
                                                   StandingChargesPage::results,
-                                                  StandingChargesPage::nextUrl));
-        }
-
-        private static String tariffsUrl(String productCode, String tariffCode) {
-            return BASE_URL + "/products/" + productCode + "/electricity-tariffs/" + tariffCode + "/";
+                                                  createApiHostNextUrlReader(StandingChargesPage::nextUrl)));
         }
 
         /// The trailing letter of `tariffCode` MUST match this service's region — otherwise the caller is asking the wrong service, and the rates / standing
@@ -319,8 +431,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         public CompletableFuture<List<ConsumptionRow>> getConsumption(String mpan, String meterSerial, Instant from, Instant to) {
             checkArgument(mpan != null && !mpan.isBlank(), "mpan must be non-blank");
             checkArgument(meterSerial != null && !meterSerial.isBlank(), "meterSerial must be non-blank");
-            String url = BASE_URL + "/electricity-meter-points/" + mpan + "/meters/" + meterSerial + "/consumption/"
-                         + "?page_size=" + MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to;
+            String url = consumptionUrl(mpan, meterSerial, from, to);
             // Half-hour slots — one row per slot.
             int expectedSlotCount = expectedHalfHourCount(from, to);
             // Consumption rows are personal data and the page URLs carry the MPAN and meter serial, so neither reaches a log line or a failure message.
@@ -329,7 +440,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                                                                             url,
                                                                                             expectedSlotCount,
                                                                                             ConsumptionPage::results,
-                                                                                            ConsumptionPage::nextUrl));
+                                                                                            createApiHostNextUrlReader(ConsumptionPage::nextUrl)));
             future.whenComplete(this::updateAuthStateFromOutcome);
             return future;
         }
@@ -376,11 +487,6 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         protected void doClose() {
             accountServices.remove(key, this);
         }
-    }
-
-    /// @return the number of half-hour slots that `[from, to)` touches, rounded up so that a size hint built from it never undershoots
-    private static int expectedHalfHourCount(Instant from, Instant to) {
-        return toIntExact(Duration.between(from, to).plus(HALF_HOUR).dividedBy(HALF_HOUR));
     }
 
     /// Qualifies the dependencies this connector consumes, so the bindings never collide with unannotated ones of the same type in the

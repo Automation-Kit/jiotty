@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeoutException;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
@@ -705,7 +706,9 @@ class SseServiceImplTest {
     /// Stops `race`'s service on a thread of its own, asserting that stop waits for the parked read and completes once this releases it.
     private static void assertStopWaitsForTheParkedRead(TeardownRace race) {
         var stopCompletion = CompletableFuture.runAsync(race.service::stop);
-        assertThat(stopCompletion).as("stop() waits while the parked read holds the lifecycle lock").failsWithin(STOP_BLOCK_OBSERVATION);
+        assertThat(stopCompletion).as("stop() waits while the parked read holds the lifecycle lock").failsWithin(STOP_BLOCK_OBSERVATION)
+                                  .withThrowableThat()
+                                  .isInstanceOf(TimeoutException.class);
 
         race.departures.release();
         assertThat(stopCompletion).as("stop() completes once the parked read lets the lock go").succeedsWithin(PARKED_READ_TIMEOUT);

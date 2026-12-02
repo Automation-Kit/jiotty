@@ -207,7 +207,7 @@ class UserStatePublisherTest {
         };
         subscribe(stateListener, List.of(ACTIVE_USER));
 
-        assertThat(publisher.publishRemoved(PROFILE.id())).failsWithin(Duration.ZERO);
+        assertThat(publisher.publishRemoved(PROFILE.id())).isCompletedExceptionally();
         publisher.publishChanged(ACTIVE_USER, List.of(), List.of());
 
         assertThat(stateListener.failures).singleElement().extracting(Throwable::getMessage).isEqualTo("removal boom");
@@ -341,7 +341,7 @@ class UserStatePublisherTest {
         };
         subscribe(DAY, recordListener, List.of(RECORD));
 
-        assertThat(publisher.publishRemoved(PROFILE.id())).failsWithin(Duration.ZERO);
+        assertThat(publisher.publishRemoved(PROFILE.id())).isCompletedExceptionally();
         publisher.publishRecordChanged(RECORD);
 
         assertThat(recordListener.failure()).succeedsWithin(Duration.ZERO).extracting(Throwable::getMessage).isEqualTo("removal boom");

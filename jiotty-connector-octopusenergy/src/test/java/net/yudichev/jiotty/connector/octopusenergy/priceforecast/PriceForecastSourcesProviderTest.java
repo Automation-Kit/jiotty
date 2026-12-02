@@ -68,7 +68,7 @@ class PriceForecastSourcesProviderTest {
     void configuredUserAgent_sentBySource(String sourceName) {
         PriceForecastSource source = cannedSource(sourceName, TEST_USER_AGENT, new byte[0], SERVICE_UNAVAILABLE_503);
 
-        assertThat(source.getPrices("C", 13)).failsWithin(Duration.ZERO);
+        assertThat(source.getPrices("C", 13)).isCompletedExceptionally();
         assertThat(requests).singleElement().satisfies(request -> assertThat(request.header(USER_AGENT)).isEqualTo(TEST_USER_AGENT));
     }
 
@@ -76,7 +76,7 @@ class PriceForecastSourcesProviderTest {
     void noUserAgent_leavesTheHeaderToTheClient() {
         PriceForecastSource source = cannedSource("agilepredict", new byte[0], SERVICE_UNAVAILABLE_503);
 
-        assertThat(source.getPrices("C", 13)).failsWithin(Duration.ZERO);
+        assertThat(source.getPrices("C", 13)).isCompletedExceptionally();
         assertThat(requests).singleElement().satisfies(request -> assertThat(request.header(USER_AGENT)).isNull());
     }
 
@@ -128,7 +128,7 @@ class PriceForecastSourcesProviderTest {
     void serverError_failsTheFetch() {
         PriceForecastSource source = cannedSource("agilepredict", new byte[0], SERVICE_UNAVAILABLE_503);
 
-        assertThat(source.getPrices("C", 13)).failsWithin(Duration.ZERO);
+        assertThat(source.getPrices("C", 13)).isCompletedExceptionally();
     }
 
     @Test

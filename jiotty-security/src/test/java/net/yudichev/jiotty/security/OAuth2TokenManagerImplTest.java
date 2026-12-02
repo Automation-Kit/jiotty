@@ -772,7 +772,7 @@ class OAuth2TokenManagerImplTest {
         CompletableFuture<Void> revocation = tokenManager.revoke();
         clock.tick();
 
-        assertThat(revocation).failsWithin(Duration.ZERO);
+        assertThat(revocation).isCompletedExceptionally();
         assertThat(varStore.readValue(String.class, VAR_STORE_KEY)).isEmpty();
     }
 

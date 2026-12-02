@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
+import net.yudichev.jiotty.common.async.ExecutorFactoryImpl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
@@ -17,7 +18,8 @@ import java.util.concurrent.CompletableFuture;
 final class ManualOctopusEnergyRunner {
     static final OctopusEnergyImpl oe = new OctopusEnergyImpl(UpstreamHealthHandler.NO_OP,
                                                               RetryableOperationExecutor.noRetries(),
-                                                              new ListenerBackedTaskExceptionHandlerRegistry());
+                                                              new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                              new ExecutorFactoryImpl());
 
     static void main(String[] args) {
         // args: [0]=accountId, [1]=apiKey, [2]=productCode, [3]=tariffCode (e.g. "E-1R-AGILE-23-12-06-A")

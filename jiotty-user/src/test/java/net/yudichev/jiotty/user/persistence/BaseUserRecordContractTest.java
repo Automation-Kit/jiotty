@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 
 import static java.time.ZoneOffset.UTC;
@@ -346,7 +347,7 @@ public abstract class BaseUserRecordContractTest extends BaseUserPersistenceCont
             }
         });
 
-        assertThat(userPersistence().hardDelete(userId)).failsWithin(DELIVERY_TIMEOUT);
+        assertThat(userPersistence().hardDelete(userId)).failsWithin(DELIVERY_TIMEOUT).withThrowableThat().isInstanceOf(ExecutionException.class);
     }
 
     /// The write commits before the listeners run, so a listener that throws must not fail the write or stop the delivery to the other listeners. The

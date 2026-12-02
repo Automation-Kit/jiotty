@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -254,7 +255,7 @@ public abstract class BaseUserChangeContractTest extends BaseUserPersistenceCont
             }
         });
 
-        assertThat(userPersistence().hardDelete(createdProfile.id())).failsWithin(DELIVERY_TIMEOUT);
+        assertThat(userPersistence().hardDelete(createdProfile.id())).failsWithin(DELIVERY_TIMEOUT).withThrowableThat().isInstanceOf(ExecutionException.class);
         assertThat(userPersistence().existsIgnoringDeletion(createdProfile.id())).succeedsWithin(DELIVERY_TIMEOUT).isEqualTo(false);
     }
 

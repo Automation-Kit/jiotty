@@ -1,14 +1,17 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
+import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.backoff.RecordingRetryableOperationExecutor;
 import net.yudichev.jiotty.common.misc.RecordingUpstreamHealthHandler;
+import net.yudichev.jiotty.common.misc.UpstreamGoneException;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import org.apache.logging.log4j.Level;
@@ -37,6 +40,8 @@ import java.util.stream.Stream;
 import static com.google.common.base.Throwables.getCausalChain;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_GATEWAY_502;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.NOT_FOUND_404;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
@@ -53,6 +58,13 @@ import static org.mockito.Mockito.mock;
 class OctopusEnergyImplTest {
     private static final String ACCOUNT_ID = "A-12345678";
     private static final String ACCOUNT_URL = OctopusEnergyImpl.accountUrl(ACCOUNT_ID);
+    private static final Instant PRODUCTS_AVAILABLE_AT = Instant.parse("2024-08-31T23:00:00Z");
+    private static final String PRODUCTS_URL = OctopusEnergyImpl.productsUrl(PRODUCTS_AVAILABLE_AT);
+    /// The shape of the 410 body that Octopus sent once it had moved the products listing to another host.
+    private static final String DOMAIN_MIGRATED_BODY = """
+                                                       {"errors": [{"message": "This API address has changed.",
+                                                                    "extensions": {"errorType": "DOMAIN_MIGRATED", "newUrl": "https://api.example/v1/"}}]}
+                                                       """;
 
     private final Map<String, String> stubbedResponses = new HashMap<>();
     /// Overrides the default HTTP 200 for a given URL — populated by [#stubError]. Tests asserting non-2xx behaviour register the URL here and in
@@ -61,6 +73,7 @@ class OctopusEnergyImplTest {
     private final List<Request> requestLog = new ArrayList<>();
     private final RecordingUpstreamHealthHandler healthHandler = new RecordingUpstreamHealthHandler();
     private final RecordingRetryableOperationExecutor retryExecutor = new RecordingRetryableOperationExecutor();
+    private final ProgrammableClock clock = new ProgrammableClock();
     private OkHttpClient httpClient;
     private OctopusEnergyImpl octopusEnergy;
 
@@ -76,7 +89,10 @@ class OctopusEnergyImplTest {
             String body = stubbedResponses.get(url);
             return body == null ? null : response(request, stubbedStatuses.getOrDefault(url, OK_200), body);
         });
-        octopusEnergy = new OctopusEnergyImpl(healthHandler, retryExecutor, new ListenerBackedTaskExceptionHandlerRegistry()) {
+        octopusEnergy = new OctopusEnergyImpl(healthHandler,
+                                              retryExecutor,
+                                              new ListenerBackedTaskExceptionHandlerRegistry(),
+                                              clock) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;
@@ -319,8 +335,8 @@ class OctopusEnergyImplTest {
     @Test
     void listProducts_multiPage_recursesOnNextUrlAndConcatenatesInOrder() {
         Instant availableAt = Instant.parse("2024-01-15T00:00:00Z");
-        String page1Url = OctopusEnergyImpl.BASE_URL + "/products/?available_at=2024-01-15T00:00:00Z";
-        String page2Url = "https://api.octopus.energy/v1/products/?page=2&available_at=2024-01-15T00:00:00Z";
+        String page1Url = OctopusEnergyImpl.productsUrl(availableAt);
+        String page2Url = OctopusEnergyImpl.BASE_URL + "/products/?page=2&available_at=2024-01-15T00:00:00Z";
         stubGet(page1Url, """
                           {
                             "count": 3, "next": "%s", "previous": null,
@@ -548,9 +564,8 @@ class OctopusEnergyImplTest {
     void getConsumption_multiPage_concatenatesInServerOrder() {
         Instant from = Instant.parse("2024-01-15T00:00:00Z");
         Instant to = Instant.parse("2024-01-15T02:00:00Z");
-        String page1 = OctopusEnergyImpl.BASE_URL + "/electricity-meter-points/9999999999999/meters/99XXX99999/consumption/"
-                       + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to;
-        String page2 = "https://api.octopus.energy/v1/.../consumption/?page=2";
+        String page1 = OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to);
+        String page2 = OctopusEnergyImpl.BASE_URL + "/.../consumption/?page=2";
         stubGet(page1, """
                        {"count": 4, "next": "%s", "previous": null,
                         "results": [
@@ -577,14 +592,12 @@ class OctopusEnergyImplTest {
         // The consumption endpoint is account-scoped — every page request must carry the Basic-auth header derived from the api key.
         Instant from = Instant.parse("2024-01-15T00:00:00Z");
         Instant to = Instant.parse("2024-01-15T00:30:00Z");
-        String url = OctopusEnergyImpl.BASE_URL + "/electricity-meter-points/9999999999999/meters/99XXX99999/consumption/"
-                     + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to;
-        stubGet(url, """
-                     {"count": 0, "next": null, "previous": null, "results": []}
-                     """);
+        stubGet(OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to), """
+                                                                                           {"count": 0, "next": null, "previous": null, "results": []}
+                                                                                           """);
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_test_authcheck")) {
-            account.getConsumption("9999999999999", "99XXX99999", from, to).join();
+            assertThat(account.getConsumption("9999999999999", "99XXX99999", from, to)).succeedsWithin(Duration.ZERO);
         }
 
         // Find the consumption request among everything sent.
@@ -627,7 +640,7 @@ class OctopusEnergyImplTest {
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_bad")) {
             account.subscribeToAuthState(observed::add);
-            assertThat(account.getAccount()).failsWithin(Duration.ZERO);
+            assertThat(account.getAccount()).isCompletedExceptionally();
         }
 
         assertThat(observed).last(InstanceOfAssertFactories.type(AuthState.PermanentFailure.class))
@@ -639,8 +652,9 @@ class OctopusEnergyImplTest {
         stubError(ACCOUNT_URL, SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_maybe_ok")) {
-            assertThat(account.getAccount()).failsWithin(Duration.ZERO);
+            assertThat(account.getAccount()).isCompletedExceptionally();
         }
+        clock.tick();
 
         assertThat(healthHandler.failures()).singleElement().satisfies(f -> assertThat(f).contains("Response code 503"));
         assertThat(healthHandler.successCount()).isZero();
@@ -653,8 +667,9 @@ class OctopusEnergyImplTest {
         stubError(ACCOUNT_URL, status, "{\"detail\":\"unauthorised\"}");
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_bad")) {
-            assertThat(account.getAccount()).failsWithin(Duration.ZERO);
+            assertThat(account.getAccount()).isCompletedExceptionally();
         }
+        clock.tick();
 
         assertThat(healthHandler.failures()).isEmpty();
     }
@@ -664,13 +679,14 @@ class OctopusEnergyImplTest {
         // The unauthenticated rates path must observe the API's health just like the authenticated one — a 502 here is the same outage.
         Instant from = Instant.parse("2024-01-01T00:00:00Z");
         Instant to = Instant.parse("2024-01-02T00:00:00Z");
-        stubError(OctopusEnergyImpl.BASE_URL + "/products/AGILE-23-12-06/electricity-tariffs/E-1R-AGILE-23-12-06-A/standard-unit-rates/"
-                  + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to,
-                  BAD_GATEWAY_502, "{\"detail\":\"bad gateway\"}");
+        stubError(OctopusEnergyImpl.tariffChargesUrl("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", OctopusEnergyImpl.STANDARD_UNIT_RATES_PATH, from, to),
+                  BAD_GATEWAY_502,
+                  "{\"detail\":\"bad gateway\"}");
 
         try (OctopusRegionService region = octopusEnergy.region('A')) {
-            assertThatThrownBy(() -> region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to).join()).isNotNull();
+            assertThat(region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to)).isCompletedExceptionally();
         }
+        clock.tick();
 
         assertThat(healthHandler.failures()).singleElement().satisfies(f -> assertThat(f).contains("Response code 502"));
         assertThat(healthHandler.successCount()).isZero();
@@ -680,15 +696,15 @@ class OctopusEnergyImplTest {
     void regionRatesFetch_success_reportsUpstreamHealthy() {
         Instant from = Instant.parse("2024-01-01T00:00:00Z");
         Instant to = Instant.parse("2024-01-02T00:00:00Z");
-        stubGet(OctopusEnergyImpl.BASE_URL + "/products/AGILE-23-12-06/electricity-tariffs/E-1R-AGILE-23-12-06-A/standard-unit-rates/"
-                + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to,
+        stubGet(OctopusEnergyImpl.tariffChargesUrl("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", OctopusEnergyImpl.STANDARD_UNIT_RATES_PATH, from, to),
                 """
                 {"count": 0, "next": null, "previous": null, "results": []}
                 """);
 
         try (OctopusRegionService region = octopusEnergy.region('A')) {
-            region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to).join();
+            assertThat(region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to)).succeedsWithin(Duration.ZERO);
         }
+        clock.tick();
 
         assertThat(healthHandler.successCount()).isPositive();
         assertThat(healthHandler.failures()).isEmpty();
@@ -698,10 +714,12 @@ class OctopusEnergyImplTest {
     void regionRatesFetch_tariffRegionMismatch_reportsNothing() {
         // The mismatch is the caller's bug — no request reached the API, so there is no verdict on its health either way.
         try (OctopusRegionService region = octopusEnergy.region('A')) {
-            assertThatThrownBy(() -> region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-B",
-                                                                 Instant.parse("2024-01-01T00:00:00Z"),
-                                                                 Instant.parse("2024-01-02T00:00:00Z")).join()).isNotNull();
+            assertThat(region.getStandardUnitRates("AGILE-23-12-06",
+                                                   "E-1R-AGILE-23-12-06-B",
+                                                   Instant.parse("2024-01-01T00:00:00Z"),
+                                                   Instant.parse("2024-01-02T00:00:00Z"))).isCompletedExceptionally();
         }
+        clock.tick();
 
         assertThat(healthHandler.failures()).isEmpty();
         assertThat(healthHandler.successCount()).isZero();
@@ -709,11 +727,170 @@ class OctopusEnergyImplTest {
 
     @Test
     void listProducts_5xx_reportsUpstreamFailure() {
-        stubError(OctopusEnergyImpl.BASE_URL + "/products/?available_at=2024-01-15T12:34:56Z", SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
+        stubError(PRODUCTS_URL, SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
 
-        assertThatThrownBy(() -> octopusEnergy.listProducts(Instant.parse("2024-01-15T12:34:56Z")).join()).isNotNull();
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).isCompletedExceptionally();
+        clock.tick();
 
         assertThat(healthHandler.failures()).singleElement().satisfies(f -> assertThat(f).contains("Response code 503"));
+    }
+
+    @Test
+    void listProducts_404_reportsNoUpstreamFailure() {
+        stubError(PRODUCTS_URL, NOT_FOUND_404, "{\"detail\":\"not found\"}");
+
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).isCompletedExceptionally();
+        clock.tick();
+
+        assertThat(healthHandler.failures()).isEmpty();
+    }
+
+    @Test
+    void listProducts_gone_failsAsUpstreamGoneAndReportsTheUpstreamFailure() {
+        stubError(PRODUCTS_URL, GONE_410, DOMAIN_MIGRATED_BODY);
+
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).failsWithin(Duration.ZERO)
+                                                                     .withThrowableThat()
+                                                                     .satisfies(failure -> assertThat(getCausalChain(failure))
+                                                                             .hasAtLeastOneElementOfType(UpstreamGoneException.class));
+        clock.tick();
+
+        assertThat(healthHandler.failures()).singleElement().satisfies(f -> assertThat(f).contains("Octopus answered 410 to list Octopus products"));
+    }
+
+    @Test
+    void getConsumption_gone_reportsTheUpstreamFailureWithoutTheBodyOrIdentifiers() {
+        Instant from = Instant.parse("2024-01-15T00:00:00Z");
+        Instant to = Instant.parse("2024-01-15T00:30:00Z");
+        stubError(OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to),
+                  GONE_410,
+                  "{\"detail\":\"meter 99XXX99999 moved\"}");
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_gone")) {
+            assertThat(account.getConsumption("9999999999999", "99XXX99999", from, to)).isCompletedExceptionally();
+        }
+        clock.tick();
+
+        assertThat(healthHandler.failures()).singleElement()
+                                            .satisfies(failure -> assertThat(failure).contains("Octopus answered 410 to get Octopus consumption")
+                                                                                     .doesNotContain("9999999999999", "99XXX99999", "moved"));
+    }
+
+    @Test
+    void goneOperation_staysUnhealthyUntilThatOperationSucceeds() {
+        stubError(PRODUCTS_URL, GONE_410, DOMAIN_MIGRATED_BODY);
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).isCompletedExceptionally();
+        Instant from = Instant.parse("2024-01-01T00:00:00Z");
+        Instant to = Instant.parse("2024-01-02T00:00:00Z");
+        stubGet(OctopusEnergyImpl.tariffChargesUrl("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", OctopusEnergyImpl.STANDARD_UNIT_RATES_PATH, from, to),
+                """
+                {"count": 0, "next": null, "previous": null, "results": []}
+                """);
+
+        try (OctopusRegionService region = octopusEnergy.region('A')) {
+            assertThat(region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to)).succeedsWithin(Duration.ZERO);
+        }
+        clock.tick();
+
+        assertThat(healthHandler.successCount()).isZero();
+
+        stubbedStatuses.remove(PRODUCTS_URL);
+        stubGet(PRODUCTS_URL, """
+                              {"count": 0, "next": null, "previous": null, "results": []}
+                              """);
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).succeedsWithin(Duration.ZERO);
+        clock.tick();
+
+        assertThat(healthHandler.successCount()).isEqualTo(1);
+    }
+
+    @Test
+    void transientOutage_isRecoveredByTheSuccessOfAnotherOperation() {
+        stubError(PRODUCTS_URL, SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).isCompletedExceptionally();
+        Instant from = Instant.parse("2024-01-01T00:00:00Z");
+        Instant to = Instant.parse("2024-01-02T00:00:00Z");
+        stubGet(OctopusEnergyImpl.tariffChargesUrl("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", OctopusEnergyImpl.STANDARD_UNIT_RATES_PATH, from, to),
+                """
+                {"count": 0, "next": null, "previous": null, "results": []}
+                """);
+
+        try (OctopusRegionService region = octopusEnergy.region('A')) {
+            assertThat(region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to)).succeedsWithin(Duration.ZERO);
+        }
+        clock.tick();
+
+        assertThat(healthHandler.failures()).hasSize(1);
+        assertThat(healthHandler.successCount()).isEqualTo(1);
+    }
+
+    @Test
+    void listProducts_isSentToTheOegbKrakenHost() {
+        stubGet(PRODUCTS_URL, """
+                              {"count": 0, "next": null, "previous": null, "results": []}
+                              """);
+
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).succeedsWithin(Duration.ZERO);
+
+        assertThat(requestLog).singleElement().satisfies(request -> assertThat(request.url().host()).isEqualTo("api.oegb-kraken.energy"));
+    }
+
+    @Test
+    void listProducts_nextPageOnAnotherHost_isFetchedFromTheApiHost() {
+        stubGet(PRODUCTS_URL, """
+                              {"count": 1, "next": "https://elsewhere.example/v1/products/?page=2", "previous": null, "results": []}
+                              """);
+        stubGet(OctopusEnergyImpl.BASE_URL + "/products/?page=2", """
+                                                                  {"count": 1, "next": null, "previous": null,
+                                                                   "results": [{"code": "P2", "display_name": "Two", "full_name": "Product Two",
+                                                                                "available_from": "2020-01-01T00:00:00Z",
+                                                                                "available_to": null, "brand": "OCTOPUS_ENERGY", "links": []}]}
+                                                                  """);
+
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).succeedsWithin(Duration.ZERO)
+                                                                     .asInstanceOf(InstanceOfAssertFactories.list(Product.class))
+                                                                     .extracting(Product::code)
+                                                                     .containsExactly("P2");
+        assertThat(requestLog).noneSatisfy(request -> assertThat(request.url().host()).isEqualTo("elsewhere.example"));
+    }
+
+    @Test
+    void getConsumption_nextPageOnAnotherHost_sendsTheCredentialsOnlyToTheApiHost() {
+        Instant from = Instant.parse("2024-01-15T00:00:00Z");
+        Instant to = Instant.parse("2024-01-15T01:00:00Z");
+        stubGet(OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to),
+                """
+                {"count": 2, "next": "https://elsewhere.example/v1/consumption/?page=2", "previous": null,
+                 "results": [{"consumption": 0.1, "interval_start": "2024-01-15T00:00:00Z", "interval_end": "2024-01-15T00:30:00Z"}]}
+                """);
+        stubGet(OctopusEnergyImpl.BASE_URL + "/consumption/?page=2", """
+                                                                     {"count": 2, "next": null, "previous": null,
+                                                                      "results": [{"consumption": 0.2, "interval_start": "2024-01-15T00:30:00Z",
+                                                                                   "interval_end": "2024-01-15T01:00:00Z"}]}
+                                                                     """);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_pinned")) {
+            assertThat(account.getConsumption("9999999999999", "99XXX99999", from, to)).succeedsWithin(Duration.ZERO)
+                                                                                       .asInstanceOf(InstanceOfAssertFactories.list(ConsumptionRow.class))
+                                                                                       .extracting(ConsumptionRow::consumption)
+                                                                                       .containsExactly(0.1, 0.2);
+        }
+
+        assertThat(requestLog).filteredOn(request -> request.header("Authorization") != null)
+                              .hasSize(2)
+                              .allSatisfy(request -> assertThat(request.url().host()).isEqualTo(HttpUrl.get(OctopusEnergyImpl.BASE_URL).host()));
+    }
+
+    @Test
+    void listProducts_malformedNextUrl_failsTheCallWithoutReportingTheUpstream() {
+        stubGet(PRODUCTS_URL, """
+                              {"count": 1, "next": "not a url", "previous": null, "results": []}
+                              """);
+
+        assertThat(octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT)).isCompletedExceptionally();
+        clock.tick();
+
+        assertThat(healthHandler.failures()).isEmpty();
     }
 
     @Test
@@ -725,6 +902,7 @@ class OctopusEnergyImplTest {
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_ok")) {
             assertThat(account.getAccount()).succeedsWithin(Duration.ZERO);
         }
+        clock.tick();
 
         assertThat(healthHandler.successCount()).isPositive();
         assertThat(healthHandler.failures()).isEmpty();
@@ -738,7 +916,7 @@ class OctopusEnergyImplTest {
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_maybe_ok")) {
             account.subscribeToAuthState(observed::add);
-            assertThat(account.getAccount()).failsWithin(Duration.ZERO);
+            assertThat(account.getAccount()).isCompletedExceptionally();
         }
 
         assertThat(observed).last().isInstanceOf(AuthState.TransientFailure.class);
@@ -764,7 +942,7 @@ class OctopusEnergyImplTest {
         stubError(ACCOUNT_URL, SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_refetch")) {
-            assertThat(account.getAccount()).failsWithin(Duration.ZERO);
+            assertThat(account.getAccount()).isCompletedExceptionally();
             stubAccountRecovered();
 
             assertThat(account.getAccount()).succeedsWithin(Duration.ZERO).satisfies(data -> assertThat(data.properties()).isEmpty());
@@ -780,7 +958,7 @@ class OctopusEnergyImplTest {
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_recovering")) {
             account.subscribeToAuthState(authStates::add);
-            assertThat(account.getAccount()).failsWithin(Duration.ZERO);
+            assertThat(account.getAccount()).isCompletedExceptionally();
             stubAccountRecovered();
             assertThat(account.getAccount()).succeedsWithin(Duration.ZERO);
         }
@@ -821,6 +999,7 @@ class OctopusEnergyImplTest {
                                             .satisfies(failure -> assertCausalChainOmits(failure, ACCOUNT_ID).anySatisfy(
                                                     message -> assertThat(message).contains("/accounts/***")));
         }
+        clock.tick();
 
         assertThat(healthHandler.failures()).singleElement()
                                             .satisfies(failure -> assertThat(failure).contains("/accounts/***").doesNotContain(ACCOUNT_ID));
@@ -830,8 +1009,7 @@ class OctopusEnergyImplTest {
     void getConsumption_unparseablePage_keepsTheReadingsAndIdentifiersOutOfTheFailureAndTheLog() {
         Instant from = Instant.parse("2024-01-15T00:00:00Z");
         Instant to = Instant.parse("2024-01-15T00:30:00Z");
-        stubGet(OctopusEnergyImpl.BASE_URL + "/electricity-meter-points/9999999999999/meters/99XXX99999/consumption/"
-                + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to,
+        stubGet(OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to),
                 """
                 {"count": 1, "next": null, "results": [{"consumption": 0.345678, "interval_start": "not an instant"}]}
                 """);
@@ -856,8 +1034,7 @@ class OctopusEnergyImplTest {
                              """);
         Instant from = Instant.parse("2024-01-15T00:00:00Z");
         Instant to = Instant.parse("2024-01-15T01:00:00Z");
-        String okUrl = OctopusEnergyImpl.BASE_URL + "/electricity-meter-points/9999999999999/meters/99XXX99999/consumption/"
-                       + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to;
+        String okUrl = OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to);
         stubGet(okUrl, """
                        {"count": 0, "next": null, "previous": null, "results": []}
                        """);
@@ -894,9 +1071,7 @@ class OctopusEnergyImplTest {
                              """);
         Instant from = Instant.parse("2024-01-15T00:00:00Z");
         Instant to = Instant.parse("2024-01-15T01:00:00Z");
-        stubError(OctopusEnergyImpl.BASE_URL + "/electricity-meter-points/9999999999999/meters/99XXX99999/consumption/"
-                  + "?page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE + "&period_from=" + from + "&period_to=" + to,
-                  UNAUTHORIZED_401, "{\"detail\":\"revoked\"}");
+        stubError(OctopusEnergyImpl.consumptionUrl("9999999999999", "99XXX99999", from, to), UNAUTHORIZED_401, "{\"detail\":\"revoked\"}");
 
         List<AuthState> observed = new ArrayList<>();
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_revoked")) {

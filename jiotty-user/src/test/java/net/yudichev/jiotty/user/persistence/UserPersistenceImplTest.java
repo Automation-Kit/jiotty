@@ -51,6 +51,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -811,7 +812,8 @@ class UserPersistenceImplTest {
             toggleableDataSource.setCommitsTakeEffectButReportFailure(true);
             toggleableDataSource.setUnreachableOnceACommitReportsFailure(true);
 
-            assertThat(userPersistence.putAttachment(createdProfile.id(), ATTACHMENT, "[]")).failsWithin(DELIVERY_TIMEOUT);
+            assertThat(userPersistence.putAttachment(createdProfile.id(), ATTACHMENT, "[]")).failsWithin(DELIVERY_TIMEOUT)
+                                                                                            .withThrowableThat().isInstanceOf(ExecutionException.class);
 
             assertThat(recordListener.failure()).succeedsWithin(DELIVERY_TIMEOUT).isInstanceOf(SQLException.class);
             assertThat(reportedFailures).contains(UserPersistenceImpl.FAILED_COMMIT_READ_BACK_TASK);
@@ -833,7 +835,8 @@ class UserPersistenceImplTest {
         RecordingUserRecordListener recordListener = subscribeRecordListener();
         toggleableDataSource.setCommitsTakeEffectButReportFailure(true);
 
-        assertThat(userPersistence.purgeActivityDaysBefore(ACTIVITY_DAY.plusDays(1))).failsWithin(DELIVERY_TIMEOUT);
+        assertThat(userPersistence.purgeActivityDaysBefore(ACTIVITY_DAY.plusDays(1))).failsWithin(DELIVERY_TIMEOUT)
+                                                                                     .withThrowableThat().isInstanceOf(ExecutionException.class);
 
         toggleableDataSource.setCommitsTakeEffectButReportFailure(false);
         assertThat(recordListener.failure()).succeedsWithin(DELIVERY_TIMEOUT).isInstanceOf(SQLException.class);
@@ -848,7 +851,8 @@ class UserPersistenceImplTest {
         RecordingUserRecordListener recordListener = subscribeRecordListener();
         toggleableDataSource.setCommitsTakeEffectButReportFailure(true);
 
-        assertThat(userPersistence.putAttachment(createdProfile.id(), ATTACHMENT, "[]")).failsWithin(DELIVERY_TIMEOUT);
+        assertThat(userPersistence.putAttachment(createdProfile.id(), ATTACHMENT, "[]")).failsWithin(DELIVERY_TIMEOUT)
+                                                                                        .withThrowableThat().isInstanceOf(ExecutionException.class);
 
         toggleableDataSource.setCommitsTakeEffectButReportFailure(false);
         assertThat(userPersistence.putAttachment(createdProfile.id(), ATTACHMENT, "[1]")).succeedsWithin(DELIVERY_TIMEOUT);
