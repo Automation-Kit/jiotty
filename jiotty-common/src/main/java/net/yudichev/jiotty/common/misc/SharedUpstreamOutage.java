@@ -14,10 +14,10 @@ import static com.google.common.base.Throwables.getCausalChain;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.TOO_MANY_REQUESTS_429;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isServerError;
 
-/// Classifies a failed call to a shared upstream as either an outage every caller would hit (a server-side 5xx, a network error, a database that is
-/// unreachable or out of connections, an operation that the upstream has withdrawn) or a problem specific to the calling subject (rejected credentials, a
-/// request the upstream considers invalid, data that violates a constraint). Every component that splits its failure handling along that line reads this one
-/// verdict.
+/// Classifies a failed call to a shared upstream as either an outage that every caller would hit or a problem specific to the calling subject. An outage is
+/// a server-side 5xx, a network error, a database that is unreachable or out of connections, or an operation that the upstream has withdrawn. A
+/// subject-specific problem is rejected credentials, a request that the upstream considers invalid, or data that violates a constraint. Every component that
+/// splits its failure handling along that line reads this one verdict.
 ///
 /// The causal chain is walked outermost-first and the first classifiable element decides:
 /// - [UpstreamGoneException] — a shared outage that every retry meets again.

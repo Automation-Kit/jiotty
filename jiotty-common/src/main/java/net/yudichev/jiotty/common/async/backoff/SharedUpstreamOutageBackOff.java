@@ -29,9 +29,9 @@ public final class SharedUpstreamOutageBackOff {
     }
 
     /// A [RetryableOperationExecutorModule] that retries exactly the failures [SharedUpstreamOutage#indicatesTransientSharedOutage(Throwable)] classifies as a
-    /// transient outage, backing off per `backOffConfig` on a dedicated single-threaded executor named `threadName`, its exposed [RetryableOperationExecutor]
-    /// key annotated with `annotation` — the whole retry wiring a shared connector's module installs in one call. A transient blip recovers inside the retry
-    /// loop; only a sustained outage exhausts the retries and reaches the [UpstreamHealthHandler].
+    /// transient outage. It backs off per `backOffConfig` on a dedicated single-threaded executor named `threadName`. Its exposed
+    /// [RetryableOperationExecutor] key is annotated with `annotation`. A transient blip recovers inside the retry loop; only a sustained outage exhausts the
+    /// retries and reaches the [UpstreamHealthHandler].
     public static ExposedKeyModule<RetryableOperationExecutor> sharedOutageRetryExecutorModule(String threadName,
                                                                                                Class<? extends Annotation> annotation,
                                                                                                BackOffConfig backOffConfig) {
