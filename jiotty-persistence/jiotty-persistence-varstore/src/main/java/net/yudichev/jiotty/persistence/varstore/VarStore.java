@@ -1,6 +1,8 @@
 package net.yudichev.jiotty.persistence.varstore;
 
+import com.google.common.base.Throwables;
 import com.google.common.reflect.TypeToken;
+import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
 import org.jspecify.annotations.Nullable;
 
 import java.util.List;
@@ -44,7 +46,9 @@ public interface VarStore {
     /// Reads a value written by [#saveValueEncrypted]. The stored value must be an encryption envelope; a value stored under this key in any other form is a
     /// broken invariant and is rejected rather than returned as plaintext.
     ///
-    /// @throws IllegalStateException if the store was not configured with encryption, or the stored value is not an encryption envelope
+    /// @throws UnreadableValueException if the stored envelope cannot be decrypted, or its plaintext cannot be read as `type`; a caller may recover from
+    ///                                  it, for example by deleting the value
+    /// @throws IllegalStateException    if the store was not configured with encryption, or the stored value is not an encryption envelope
     <T> Optional<T> readValueEncrypted(TypeToken<T> type, String key);
 
     /// Returns a user-scoped view of the store. Every view of one user sees the writes made through any other. In a multi-user store no view shares a key
@@ -67,6 +71,31 @@ public interface VarStore {
         public ExportedEntry {
             checkNotNull(key, "key");
             checkArgument(redacted == (valueJson == null), "valueJson must be present iff not redacted");
+        }
+    }
+
+    /// A failure of [#readValueEncrypted] caused by the stored data: an envelope that the store's key cannot decrypt, or a plaintext that does not read as
+    /// the requested type. The message names the key and carries no part of the plaintext.
+    final class UnreadableValueException extends RuntimeException {
+        /// @param cause the failure to decrypt, or `null` for a failure to parse the plaintext, since a parser's message quotes the plaintext
+        private UnreadableValueException(String message, @Nullable Throwable cause) {
+            super(checkNotNull(message), cause);
+        }
+
+        /// @param scopePrefix the text that starts the message, such as the user id in brackets and a space, or an empty string
+        /// @param cause       the failure to decrypt
+        static UnreadableValueException createUndecryptable(String scopePrefix, String key, UndecryptableEnvelopeException cause) {
+            return new UnreadableValueException(scopePrefix + "encrypted value under '" + key + "' could not be decrypted", checkNotNull(cause));
+        }
+
+        /// Creates the exception with no cause, because a parser quotes the offending content in its message, and that content is the plaintext.
+        ///
+        /// @param scopePrefix  the text that starts the message, such as the user id in brackets and a space, or an empty string
+        /// @param parseFailure the failure to parse the plaintext, of which only the root cause's class name goes into the message
+        static UnreadableValueException createUnparseable(String scopePrefix, String key, TypeToken<?> type, Throwable parseFailure) {
+            return new UnreadableValueException(scopePrefix + "encrypted value under '" + key + "' could not be read as " + type + ": "
+                                                + Throwables.getRootCause(parseFailure).getClass().getSimpleName()
+                                                + " (its content is withheld, being encrypted at rest)", null);
         }
     }
 }

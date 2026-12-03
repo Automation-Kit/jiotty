@@ -1,6 +1,8 @@
 package net.yudichev.jiotty.persistence.varstore;
 
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
+import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
+import net.yudichev.jiotty.persistence.varstore.VarStore.UnreadableValueException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
@@ -50,6 +52,34 @@ class FileVarStoreTest {
         verifyNoInteractions(encryption);
     }
 
+    @Test
+    void encryptedReadThatCannotBeDecryptedThrowsUnreadableValue(@TempDir Path tempDir) {
+        var decryptFailure = new UndecryptableEnvelopeException("tag mismatch");
+        when(encryption.encrypt(VarStoreAad.of("", "token"), "\"super-secret\"")).thenReturn("ENC1$cipher");
+        when(encryption.decrypt(VarStoreAad.of("", "token"), "ENC1$cipher")).thenThrow(decryptFailure);
+        VarStore varStore = new FileVarStore(tempDir.resolve("data.json"), true, Optional.of(encryption));
+        varStore.saveValueEncrypted("token", "super-secret");
+
+        assertThatThrownBy(() -> varStore.readValueEncrypted(String.class, "token"))
+                .isInstanceOf(UnreadableValueException.class)
+                .hasMessageContaining("token")
+                .hasCause(decryptFailure);
+    }
+
+    @Test
+    void encryptedReadThatCannotBeDeserialisedKeepsThePlaintextOutOfTheFailure(@TempDir Path tempDir) {
+        when(encryption.encrypt(VarStoreAad.of("", "token"), "\"rf-super-secret-refresh-token\"")).thenReturn("ENC1$cipher");
+        when(encryption.decrypt(VarStoreAad.of("", "token"), "ENC1$cipher")).thenReturn("\"rf-super-secret-refresh-token\"");
+        VarStore varStore = new FileVarStore(tempDir.resolve("data.json"), true, Optional.of(encryption));
+        varStore.saveValueEncrypted("token", "rf-super-secret-refresh-token");
+
+        assertThatThrownBy(() -> varStore.readValueEncrypted(Instant[].class, "token"))
+                .isInstanceOf(UnreadableValueException.class)
+                .hasMessageContaining("token")
+                .hasNoCause()
+                .hasMessageNotContaining("rf-super-secret-refresh-token");
+    }
+
     @ParameterizedTest
     @MethodSource
     void encryptedReadRejectsNonEnvelopeValue(Object storedValue, Class<?> type, @TempDir Path tempDir) {
@@ -59,6 +89,7 @@ class FileVarStoreTest {
 
         assertThatThrownBy(() -> varStore.readValueEncrypted(type, "k"))
                 .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(UnreadableValueException.class)
                 .hasMessageContaining("not an encryption envelope");
         verifyNoInteractions(encryption);
     }

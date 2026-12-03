@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.persistence.varstore;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.reflect.TypeToken;
@@ -115,7 +116,11 @@ public final class InMemoryVarStore implements PrefixClearableVarStore {
         checkState(EnvelopeEncryption.isEnvelope(stored),
                    "value under '%s' read via readValueEncrypted is not an encryption envelope", key);
         String plaintext = stored.substring(EnvelopeEncryption.ENVELOPE_PREFIX.length());
-        return Optional.of(getAsUnchecked(() -> mapper.readerFor(javaType).readValue(plaintext)));
+        try {
+            return Optional.of(mapper.readerFor(javaType).readValue(plaintext));
+        } catch (JsonProcessingException e) {
+            throw UnreadableValueException.createUnparseable("", key, type, e);
+        }
     }
 
     @Override

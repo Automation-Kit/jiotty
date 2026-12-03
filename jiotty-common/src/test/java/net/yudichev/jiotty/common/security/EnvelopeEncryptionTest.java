@@ -14,6 +14,8 @@ import javax.crypto.AEADBadTagException;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
@@ -67,6 +69,7 @@ class EnvelopeEncryptionTest {
         String envelope = encryption.encrypt(AAD, "payload");
 
         assertThatThrownBy(() -> encryption.decrypt("context-b", envelope))
+                .isInstanceOf(UndecryptableEnvelopeException.class)
                 .hasRootCauseInstanceOf(AEADBadTagException.class);
     }
 
@@ -76,6 +79,7 @@ class EnvelopeEncryptionTest {
         EnvelopeEncryptionImpl other = startEncryption(SECONDARY_ALIAS, PRIMARY_KEY_ID);
 
         assertThatThrownBy(() -> other.decrypt(AAD, envelope))
+                .isInstanceOf(UndecryptableEnvelopeException.class)
                 .hasRootCauseInstanceOf(AEADBadTagException.class);
     }
 
@@ -85,7 +89,43 @@ class EnvelopeEncryptionTest {
         EnvelopeEncryptionImpl other = startEncryption(PRIMARY_ALIAS, (byte) 0x01);
 
         assertThatThrownBy(() -> other.decrypt(AAD, envelope))
+                .isInstanceOf(UndecryptableEnvelopeException.class)
                 .hasMessageContaining("key id");
+    }
+
+    @Test
+    void decryptRejectsAnEnvelopeThatIsNotBase64() {
+        assertThatThrownBy(() -> encryption.decrypt(AAD, EnvelopeEncryption.ENVELOPE_PREFIX + "not base64!"))
+                .isInstanceOf(UndecryptableEnvelopeException.class);
+    }
+
+    @Test
+    void decryptRejectsAnEnvelopeShorterThanItsHeader() {
+        String envelope = EnvelopeEncryption.ENVELOPE_PREFIX + Base64.getEncoder().encodeToString(new byte[]{'E', 'N'});
+
+        assertThatThrownBy(() -> encryption.decrypt(AAD, envelope)).isInstanceOf(UndecryptableEnvelopeException.class);
+    }
+
+    @Test
+    void decryptRejectsAnEnvelopeCutShortBeforeItsTag() {
+        byte[] bytes = Base64.getDecoder().decode(encryption.encrypt(AAD, "payload").substring(EnvelopeEncryption.ENVELOPE_PREFIX.length()));
+        String truncatedEnvelope = EnvelopeEncryption.ENVELOPE_PREFIX + Base64.getEncoder().encodeToString(Arrays.copyOf(bytes, 10));
+
+        assertThatThrownBy(() -> encryption.decrypt(AAD, truncatedEnvelope)).isInstanceOf(UndecryptableEnvelopeException.class);
+    }
+
+    @Test
+    void decryptRejectsAnEnvelopeWithAnotherMagic() {
+        byte[] bytes = Base64.getDecoder().decode(encryption.encrypt(AAD, "payload").substring(EnvelopeEncryption.ENVELOPE_PREFIX.length()));
+        bytes[0] = 'X';
+        String envelope = EnvelopeEncryption.ENVELOPE_PREFIX + Base64.getEncoder().encodeToString(bytes);
+
+        assertThatThrownBy(() -> encryption.decrypt(AAD, envelope)).isInstanceOf(UndecryptableEnvelopeException.class);
+    }
+
+    @Test
+    void decryptRejectsAValueThatIsNotAnEnvelopeAsAnIllegalArgument() {
+        assertThatThrownBy(() -> encryption.decrypt(AAD, "{\"hello\":\"world\"}")).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -39,6 +39,8 @@ public class EnvelopeEncryptionImpl extends BaseLifecycleComponent implements En
     private static final byte[] MAGIC = {'E', 'N', 'C'};
     private static final byte VERSION = 0x01;
     private static final int NONCE_LEN = 12;
+    /// The magic, the version, the key id and the nonce length.
+    private static final int HEADER_LENGTH = MAGIC.length + 3;
     private static final int GCM_TAG_BITS = 128;
     private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
 
@@ -77,7 +79,7 @@ public class EnvelopeEncryptionImpl extends BaseLifecycleComponent implements En
             throw new IllegalStateException("Failed to encrypt value", e);
         }
 
-        var buffer = ByteBuffer.allocate(MAGIC.length + 3 + nonce.length + ciphertext.length);
+        var buffer = ByteBuffer.allocate(HEADER_LENGTH + nonce.length + ciphertext.length);
         buffer.put(MAGIC);
         buffer.put(VERSION);
         buffer.put(keyId);
@@ -91,21 +93,38 @@ public class EnvelopeEncryptionImpl extends BaseLifecycleComponent implements En
     @Override
     public String decrypt(String associatedData, String envelope) {
         checkArgument(EnvelopeEncryption.isEnvelope(envelope), "Not an encryption envelope");
-        byte[] bytes = Base64.getDecoder().decode(envelope.substring(ENVELOPE_PREFIX.length()));
-        var buffer = ByteBuffer.wrap(bytes);
+        ByteBuffer buffer;
+        try {
+            buffer = ByteBuffer.wrap(Base64.getDecoder().decode(envelope.substring(ENVELOPE_PREFIX.length())));
+        } catch (IllegalArgumentException e) {
+            throw new UndecryptableEnvelopeException("Envelope is not valid Base64", e);
+        }
+        if (buffer.remaining() < HEADER_LENGTH) {
+            throw new UndecryptableEnvelopeException("Envelope of " + buffer.remaining() + " byte(s) is shorter than its header");
+        }
 
         var magic = new byte[MAGIC.length];
         buffer.get(magic);
-        checkArgument(Arrays.equals(magic, MAGIC), "Envelope magic mismatch");
+        if (!Arrays.equals(magic, MAGIC)) {
+            throw new UndecryptableEnvelopeException("Envelope magic mismatch");
+        }
         byte version = buffer.get();
-        checkArgument(version == VERSION, "Unsupported envelope version %s", version);
+        if (version != VERSION) {
+            throw new UndecryptableEnvelopeException("Unsupported envelope version " + version);
+        }
         byte storedKeyId = buffer.get();
-        checkArgument(storedKeyId == keyId,
-                      "Envelope key id %s does not match current key id %s — master key may have rotated",
-                      storedKeyId, keyId);
+        if (storedKeyId != keyId) {
+            throw new UndecryptableEnvelopeException("Envelope key id " + storedKeyId + " does not match current key id " + keyId
+                                                     + " — master key may have rotated");
+        }
         byte nonceLen = buffer.get();
-        checkArgument(nonceLen == NONCE_LEN, "Unexpected nonce length %s", nonceLen);
-        var nonce = new byte[nonceLen];
+        if (nonceLen != NONCE_LEN) {
+            throw new UndecryptableEnvelopeException("Unexpected nonce length " + nonceLen);
+        }
+        if (buffer.remaining() < NONCE_LEN + GCM_TAG_BITS / Byte.SIZE) {
+            throw new UndecryptableEnvelopeException("Envelope ends before its nonce and authentication tag");
+        }
+        var nonce = new byte[NONCE_LEN];
         buffer.get(nonce);
         var ciphertext = new byte[buffer.remaining()];
         buffer.get(ciphertext);
@@ -116,9 +135,12 @@ public class EnvelopeEncryptionImpl extends BaseLifecycleComponent implements En
             cipher.updateAAD(associatedData.getBytes(StandardCharsets.UTF_8));
             byte[] plaintext = cipher.doFinal(ciphertext);
             return new String(plaintext, StandardCharsets.UTF_8);
-        } catch (NoSuchAlgorithmException | NoSuchPaddingException | InvalidKeyException
-                 | InvalidAlgorithmParameterException | IllegalBlockSizeException | BadPaddingException e) {
-            throw new IllegalStateException("Failed to decrypt value", e);
+        } catch (BadPaddingException | IllegalBlockSizeException e) {
+            throw new UndecryptableEnvelopeException("Envelope failed its authentication check", e);
+        } catch (NoSuchAlgorithmException | NoSuchPaddingException e) {
+            throw new AssertionError(CIPHER_TRANSFORMATION + " must be available", e);
+        } catch (InvalidKeyException | InvalidAlgorithmParameterException e) {
+            throw new IllegalStateException("The master key cannot decrypt with " + CIPHER_TRANSFORMATION, e);
         }
     }
 

@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.common.time;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import net.yudichev.jiotty.common.lang.Append;
@@ -16,7 +17,8 @@ public final class TimeInterval implements StringFormattable {
     private final Instant end;
     private Duration duration;
 
-    public TimeInterval(Instant start, Instant end) {
+    @JsonCreator
+    public TimeInterval(@JsonProperty("start") Instant start, @JsonProperty("end") Instant end) {
         checkArgument(!start.isAfter(end), "start %s must not be after end %s", start, end);
         this.start = start;
         this.end = end;

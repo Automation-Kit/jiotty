@@ -3,7 +3,9 @@ package net.yudichev.jiotty.persistence.varstore;
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.common.async.ExecutorFactoryImpl;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
+import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
+import net.yudichev.jiotty.persistence.varstore.VarStore.UnreadableValueException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -349,11 +351,25 @@ class SqlVarStoreTest {
         seedRawRowAndReload("", "token", "ENC1$stored-envelope");
 
         assertThatThrownBy(() -> varStore.readValueEncrypted(StoredToken.class, "token"))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(UnreadableValueException.class)
                 .hasMessageContaining("token")
                 .hasMessageContaining("MismatchedInputException")
                 .hasNoCause()
                 .hasMessageNotContaining("rf-super-secret-refresh-token");
+    }
+
+    @Test
+    void encryptedReadThatCannotBeDecryptedThrowsUnreadableValue() {
+        configuredEncryption = Optional.of(encryption);
+        var decryptFailure = new UndecryptableEnvelopeException("tag mismatch");
+        when(encryption.decrypt(VarStoreAad.of("", "token"), "ENC1$stored-envelope")).thenThrow(decryptFailure);
+        startVarStore();
+        seedRawRowAndReload("", "token", "ENC1$stored-envelope");
+
+        assertThatThrownBy(() -> varStore.readValueEncrypted(String.class, "token"))
+                .isInstanceOf(UnreadableValueException.class)
+                .hasMessageContaining("token")
+                .hasCause(decryptFailure);
     }
 
     @Test
@@ -364,6 +380,7 @@ class SqlVarStoreTest {
 
         assertThatThrownBy(() -> varStore.readValueEncrypted(String.class, "legacy"))
                 .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(UnreadableValueException.class)
                 .hasMessageContaining("not an encryption envelope");
         verifyNoInteractions(encryption);
     }

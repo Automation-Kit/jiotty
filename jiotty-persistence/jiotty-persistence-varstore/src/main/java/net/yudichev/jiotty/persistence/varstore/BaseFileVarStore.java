@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.persistence.varstore;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -8,6 +9,7 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
+import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -149,9 +151,18 @@ abstract class BaseFileVarStore implements PrefixClearableVarStore {
         }
         checkState(valueNode.isTextual() && EnvelopeEncryption.isEnvelope(valueNode.textValue()),
                    "value under '%s' read via readValueEncrypted is not an encryption envelope", key);
-        String plaintextJson = enc.decrypt(VarStoreAad.of("", key), valueNode.textValue());
+        String plaintextJson;
+        try {
+            plaintextJson = enc.decrypt(VarStoreAad.of("", key), valueNode.textValue());
+        } catch (UndecryptableEnvelopeException e) {
+            throw UnreadableValueException.createUndecryptable("", key, e);
+        }
         JavaType javaType = OBJECT_MAPPER.constructType(type.getType());
-        return Optional.of(getAsUnchecked(() -> OBJECT_MAPPER.readerFor(javaType).readValue(plaintextJson)));
+        try {
+            return Optional.of(OBJECT_MAPPER.readerFor(javaType).readValue(plaintextJson));
+        } catch (JsonProcessingException e) {
+            throw UnreadableValueException.createUnparseable("", key, type, e);
+        }
     }
 
     private EnvelopeEncryption requireEncryption() {

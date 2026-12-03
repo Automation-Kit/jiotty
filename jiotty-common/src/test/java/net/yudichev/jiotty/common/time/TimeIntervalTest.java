@@ -1,11 +1,13 @@
 package net.yudichev.jiotty.common.time;
 
 
+import net.yudichev.jiotty.common.lang.Json;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TimeIntervalTest {
     @Test
@@ -37,6 +39,19 @@ class TimeIntervalTest {
         assertThat(oneToTwoHours.minus(interval("02:30:00", "03:00:00"))).containsExactly(oneToTwoHours);
         assertThat(oneToTwoHours.minus(oneToTwoHours)).isEmpty();
         assertThat(oneToTwoHours.minus(interval("00:00:00", "03:00:00"))).isEmpty();
+    }
+
+    @Test
+    void readsBackTheJsonItWrites() {
+        TimeInterval oneToTwoHours = interval("01:00:00", "02:00:00");
+
+        assertThat(Json.parse(Json.stringify(oneToTwoHours), TimeInterval.class)).isEqualTo(oneToTwoHours);
+    }
+
+    @Test
+    void refusesJsonWhoseStartIsAfterItsEnd() {
+        assertThatThrownBy(() -> Json.parse("{\"start\":\"2000-01-01T02:00:00Z\",\"end\":\"2000-01-01T01:00:00Z\"}", TimeInterval.class))
+                .hasRootCauseInstanceOf(IllegalArgumentException.class);
     }
 
     static TimeInterval interval(String start, String end) {

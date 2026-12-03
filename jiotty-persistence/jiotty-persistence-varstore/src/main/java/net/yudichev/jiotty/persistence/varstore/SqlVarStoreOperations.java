@@ -2,12 +2,13 @@ package net.yudichev.jiotty.persistence.varstore;
 
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
+import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
+import net.yudichev.jiotty.persistence.varstore.VarStore.UnreadableValueException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -159,7 +160,13 @@ final class SqlVarStoreOperations {
             if (v instanceof Json(var json)) {
                 checkState(EnvelopeEncryption.isEnvelope(json),
                            "[%s] value under '%s' read via readValueEncrypted is not an encryption envelope", userId, k);
-                return deserialiseSecret(type, k, enc.decrypt(VarStoreAad.of(userId, k), json));
+                String plaintext;
+                try {
+                    plaintext = enc.decrypt(VarStoreAad.of(userId, k), json);
+                } catch (UndecryptableEnvelopeException e) {
+                    throw UnreadableValueException.createUndecryptable(scopePrefix(), k, e);
+                }
+                return deserialiseSecret(type, k, plaintext);
             }
             return v;
         }));
@@ -209,12 +216,12 @@ final class SqlVarStoreOperations {
         try {
             return deserialise(type, json);
         } catch (RuntimeException e) {
-            // The root cause names the actual parse failure, and a class name carries none of the content — the wrapper this arrives in says only
-            // "RuntimeException".
-            throw new IllegalStateException("[" + userId + "] encrypted value under '" + key + "' could not be read as " + type + ": "
-                                            + Throwables.getRootCause(e).getClass().getSimpleName()
-                                            + " (its content is withheld, being encrypted at rest)");
+            throw UnreadableValueException.createUnparseable(scopePrefix(), key, type, e);
         }
+    }
+
+    private String scopePrefix() {
+        return "[" + userId + "] ";
     }
 
     private EnvelopeEncryption requireEncryption() {

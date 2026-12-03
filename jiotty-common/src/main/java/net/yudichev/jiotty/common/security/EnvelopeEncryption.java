@@ -12,8 +12,8 @@ public interface EnvelopeEncryption {
 
     /// Decrypts an envelope produced by [#encrypt] under the same `associatedData`.
     ///
-    /// @throws IllegalArgumentException if `envelope` does not start with [#ENVELOPE_PREFIX]
-    /// @throws IllegalStateException    if decryption fails (wrong key, tampered ciphertext, mismatched associated data)
+    /// @throws IllegalArgumentException       if `envelope` does not start with [#ENVELOPE_PREFIX]
+    /// @throws UndecryptableEnvelopeException if `envelope` is malformed, was written under another master key, or fails its authentication check
     String decrypt(String associatedData, String envelope);
 
     static boolean isEnvelope(String stored) {
