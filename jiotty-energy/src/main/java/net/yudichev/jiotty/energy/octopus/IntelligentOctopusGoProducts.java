@@ -27,8 +27,7 @@ public final class IntelligentOctopusGoProducts {
 
     /// @return whether `instant` falls in the off-peak window, from [#OFF_PEAK_START] to [#OFF_PEAK_END] in [#ZONE]
     public static boolean isOffPeak(Instant instant) {
-        LocalTime localTime = instant.atZone(ZONE).toLocalTime();
-        return !localTime.isBefore(OFF_PEAK_START) || localTime.isBefore(OFF_PEAK_END);
+        return OctopusPriceSlots.isInDailyWindow(instant.atZone(ZONE).toLocalTime(), OFF_PEAK_START, OFF_PEAK_END);
     }
 
     /// @return whether the product with this code and name is an Intelligent Octopus Go product: it is an Intelligent Octopus product, by its code or its

@@ -6,7 +6,6 @@ import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.connector.octopusenergy.ConsumptionRow;
 import net.yudichev.jiotty.connector.octopusenergy.Product;
 import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
-import net.yudichev.jiotty.connector.octopusenergy.StandardUnitRate;
 import net.yudichev.jiotty.connector.octopusenergy.StandingCharge;
 import net.yudichev.jiotty.energy.EnergyPriceService;
 import net.yudichev.jiotty.energy.PriceProfile;
@@ -22,14 +21,14 @@ import java.util.function.Consumer;
 ///
 /// Beyond the shutdown contract of [EnergyPriceService], from the moment its shutdown begins:
 /// - [#subscribeToAuthState] and [#subscribeToAccountDetails] deliver nothing to their consumer and return a [Closeable] that does nothing;
-/// - [#queryConsumption], [#queryRates], [#queryStandingCharges], [#queryProducts], [#queryProductDetails] and [#latestConsumptionInstant] return a
+/// - [#queryConsumption], [#queryUnitPrices], [#queryStandingCharges], [#queryProducts], [#queryProductDetails] and [#latestConsumptionInstant] return a
 ///   future that never completes.
 ///
 /// A caller that may hold the service while its shutdown begins must bound each wait on such a future, for example with a timeout. That caller must not
 /// share such a future with a later call, whether by caching the future or by letting a later call join a query that is still in flight.
 ///
-/// @implSpec The `query*` methods over time-series data ([#queryConsumption], [#queryRates], [#queryStandingCharges]) are backed by a slot-level cache:
-/// historical slots, once fetched, are served from cache forever after, so repeated or overlapping queries only ever hit the provider for slots not yet
+/// @implSpec A slot-level cache backs the `query*` methods over time-series data: [#queryConsumption], [#queryUnitPrices] and [#queryStandingCharges].
+/// Historical slots, once fetched, are served from cache forever after, so repeated or overlapping queries only ever hit the provider for slots not yet
 /// cached. Implementations MUST NOT expose any path that fetches this data bypassing that cache, with one exception: the retrieval of the forward
 /// [PriceProfile] delivered through [EnergyPriceService#subscribeToPrices] for a tariff with published rates fetches its few rate rows directly, because a
 /// rate with no end date covers future slots that the cache must never hold as final. That retrieval returns prices for the slots ahead, never rows for a
@@ -53,13 +52,16 @@ public interface EnergyProviderService extends EnergyPriceService {
     /// @param to          last slot start (inclusive)
     CompletableFuture<ImmutableMap<Instant, ConsumptionRow>> queryConsumption(String userId, String mpan, String meterSerial, Instant from, Instant to);
 
-    /// Returns the half-hourly standard unit rates for the given tariff over `[from, to]`, keyed by slot start in chronological order. Each slot maps to the
-    /// rate whose validity window covers it; slots with no published rate are absent. Where Octopus prices the tariff per payment method, the direct-debit
-    /// rate is returned. A slot that starts after now and falls under a rate with no end date is absent too, because Octopus can still end that rate first.
+    /// Each slot's price is the tariff's standard unit rate or, on a tariff with day and night rates, its night rate inside the tariff's night window and
+    /// its day rate outside it. Where Octopus price the tariff per payment method, the price is the direct-debit one.
     ///
     /// @param productCode the Octopus product code (e.g. `AGILE-23-12-06`)
     /// @param tariffCode  the region-specific tariff code (e.g. `E-1R-AGILE-23-12-06-A`); its trailing letter is the supply region
-    CompletableFuture<ImmutableMap<Instant, StandardUnitRate>> queryRates(String productCode, String tariffCode, Instant from, Instant to);
+    /// @param from        first slot start (inclusive)
+    /// @param to          last slot start (inclusive)
+    /// @return the tariff's half-hourly unit prices over `[from, to]`: [TariffUnitPrices.Published] with each slot's price, or
+    ///         [TariffUnitPrices.NotPublished] when the tariff's rates cannot be read
+    CompletableFuture<TariffUnitPrices> queryUnitPrices(String productCode, String tariffCode, Instant from, Instant to);
 
     /// Returns the daily standing charges for the given tariff over `[from, to]`, keyed by day start in chronological order. Each day maps to the charge whose
     /// validity window covers it; days with no published charge are absent. Where Octopus prices the tariff per payment method, the direct-debit charge is

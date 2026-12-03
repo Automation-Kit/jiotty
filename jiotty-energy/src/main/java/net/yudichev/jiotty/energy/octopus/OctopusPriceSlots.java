@@ -32,4 +32,11 @@ public final class OctopusPriceSlots {
         ZonedDateTime today = localNow.toLocalDate().atTime(timeOfDay).atZone(UK_ZONE);
         return (localNow.isBefore(today) ? today : today.plusDays(1)).toInstant();
     }
+
+    /// @return whether `time` is at or after `windowStart` and before `windowEnd`, where a `windowEnd` at or before `windowStart` falls on the next day
+    public static boolean isInDailyWindow(LocalTime time, LocalTime windowStart, LocalTime windowEnd) {
+        return windowStart.isBefore(windowEnd)
+               ? !time.isBefore(windowStart) && time.isBefore(windowEnd)
+               : !time.isBefore(windowStart) || time.isBefore(windowEnd);
+    }
 }

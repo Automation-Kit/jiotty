@@ -30,8 +30,7 @@ public final class AgilePublicationWindow {
 
     /// @return whether `now` is between [#WINDOW_START] and [#DAY_BOUNDARY], when Octopus may publish the next Agile day's prices at any moment
     static boolean isOpen(Instant now) {
-        LocalTime localTime = now.atZone(UK_ZONE).toLocalTime();
-        return !localTime.isBefore(WINDOW_START) && localTime.isBefore(DAY_BOUNDARY);
+        return OctopusPriceSlots.isInDailyWindow(now.atZone(UK_ZONE).toLocalTime(), WINDOW_START, DAY_BOUNDARY);
     }
 
     /// @return the end of the Agile day that `now` is in: the next [#DAY_BOUNDARY] after `now`

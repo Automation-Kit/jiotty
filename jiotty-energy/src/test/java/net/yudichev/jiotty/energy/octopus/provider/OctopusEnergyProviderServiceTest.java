@@ -39,6 +39,7 @@ import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceService;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceServiceRegistry;
 import net.yudichev.jiotty.energy.octopus.PriceForecastServiceRegistry;
 import net.yudichev.jiotty.energy.octopus.TariffPriceSource;
+import net.yudichev.jiotty.energy.octopus.TariffUnitPrices;
 import net.yudichev.jiotty.energy.octopus.TestPrices;
 import net.yudichev.jiotty.energy.octopus.provider.ProviderTestFixtures.FakeForecastPriceService;
 import net.yudichev.jiotty.timeseriescache.InMemoryTimeSeriesCache;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
@@ -77,6 +79,15 @@ import static net.yudichev.jiotty.energy.octopus.OctopusTariffCode.productCode;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW_SLOTS;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.createFlatPrices;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.ECONOMY_7_TARIFF_CODE;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.FLEXIBLE_PRODUCT_CODE;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.FLEXIBLE_TARIFF_CODE;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.IOG_PRODUCT_CODE;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.IOG_TARIFF_CODE;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createFlexibleProductDetails;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createProductDetails;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createVariants;
+import static net.yudichev.jiotty.energy.octopus.TestRates.createRate;
 import static net.yudichev.jiotty.energy.octopus.provider.OctopusEnergyProviderService.GRAPH_TASK_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -101,8 +112,8 @@ class OctopusEnergyProviderServiceTest {
     private static final String AGILE_PRODUCT = productCode(AGILE_TARIFF_A);
     private static final String AGILE_TARIFF_B = "E-1R-AGILE-23-12-06-B";
     private static final String TRACKER_TARIFF_A = "E-1R-SILVER-24-12-31-A";
-    private static final String FLEXIBLE_TARIFF_A = "E-1R-VAR-22-11-01-A";
-    private static final String IOG_TARIFF_A = "E-1R-IOG-SMB-VAR-26-11-04-A";
+    private static final double DAY_PRICE = 34.4638;
+    private static final double NIGHT_PRICE = 9.9;
     private static final String AGILE_NAME = "Agile Octopus";
     private static final String FLEXIBLE_NAME = "Flexible Octopus";
     private static final String IOG_NAME = "Intelligent Octopus Go";
@@ -157,9 +168,9 @@ class OctopusEnergyProviderServiceTest {
         lenient().when(octopusEnergy.account(ACCOUNT_ID, API_KEY)).thenReturn(accountService);
         lenient().when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
         lenient().when(tariffRegistry.forTariff(AGILE_TARIFF_B)).thenReturn(createPricedSource(agileRegionB, TariffPricing.DYNAMIC, false, AGILE_NAME));
-        lenient().when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A))
+        lenient().when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_CODE))
                  .thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
-        lenient().when(tariffRegistry.forTariff(IOG_TARIFF_A)).thenReturn(createPricedSource(iogRegionA, TariffPricing.PUBLISHED, true, IOG_NAME));
+        lenient().when(tariffRegistry.forTariff(IOG_TARIFF_CODE)).thenReturn(createPricedSource(iogRegionA, TariffPricing.PUBLISHED, true, IOG_NAME));
         lenient().when(tariffRegistry.forTariff(TRACKER_TARIFF_A)).thenReturn(completedFuture(new TariffPriceSource.Unsupported("Octopus Tracker")));
         lenient().when(priceForecastRegistry.forRegion('A')).thenReturn(forecastRegionA);
         lenient().when(priceForecastRegistry.forRegion('B')).thenReturn(forecastRegionB);
@@ -388,7 +399,7 @@ class OctopusEnergyProviderServiceTest {
     void currentAgileAgreementWithAFutureOpenEndedOne_routesToTheAgileTariff() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, "2023-06-01T00:00:00Z", "2024-06-01T00:00:00Z"),
-                createTariff(FLEXIBLE_TARIFF_A, "2024-06-01T00:00:00Z", null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, "2024-06-01T00:00:00Z", null))));
 
         service.start();
         clock.tick();
@@ -401,7 +412,7 @@ class OctopusEnergyProviderServiceTest {
     void currentOpenEndedFlexibleAgreement_routesToItsPublishedRates() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, "2023-01-01T00:00:00Z", "2023-12-01T00:00:00Z"),
-                createTariff(FLEXIBLE_TARIFF_A, "2023-12-01T00:00:00Z", null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, "2023-12-01T00:00:00Z", null))));
         List<PriceResult> priceResults = new ArrayList<>();
 
         service.start();
@@ -418,7 +429,7 @@ class OctopusEnergyProviderServiceTest {
 
     @Test
     void priceSubscriberThatThrows_isReportedUnderTheDeliveryName() {
-        when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_A)));
+        when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_CODE)));
         List<String> reportedTasks = captureReportedTasks();
 
         service.start();
@@ -438,7 +449,7 @@ class OctopusEnergyProviderServiceTest {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
                 // starts after the Agile agreement starts and ends before the Agile agreement ends
-                createTariff(FLEXIBLE_TARIFF_A, Instant.parse("2023-12-01T00:00:00Z"), earlierEnd))));
+                createTariff(FLEXIBLE_TARIFF_CODE, Instant.parse("2023-12-01T00:00:00Z"), earlierEnd))));
         service.start();
         clock.tick();
         assertThat(flexibleRegionA.subscribers).hasSize(1);
@@ -490,7 +501,7 @@ class OctopusEnergyProviderServiceTest {
     void agileThenFlexible_joinsTheTwoAtTheSwitch() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
-                createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, SWITCH, null))));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToPrices(deliveries::add);
@@ -513,7 +524,7 @@ class OctopusEnergyProviderServiceTest {
     @Test
     void flexibleThenAgile_joinsTheTwoAtTheSwitch() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
-                createTariff(FLEXIBLE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
+                createTariff(FLEXIBLE_TARIFF_CODE, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
                 createTariff(AGILE_TARIFF_A, SWITCH, null))));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
@@ -536,7 +547,7 @@ class OctopusEnergyProviderServiceTest {
     void forecast_isJoinedToTheAgileStretchOnly() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
-                createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, SWITCH, null))));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToPrices(deliveries::add);
@@ -558,7 +569,7 @@ class OctopusEnergyProviderServiceTest {
     @Test
     void supportedThenUnsupported_endsTheProfileAtTheSwitch_withNoRefreshExpected() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
-                createTariff(FLEXIBLE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
+                createTariff(FLEXIBLE_TARIFF_CODE, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
                 createTariff(TRACKER_TARIFF_A, SWITCH, null))));
         List<PriceResult> deliveries = new ArrayList<>();
         List<Instant> refreshTimes = new ArrayList<>();
@@ -578,7 +589,7 @@ class OctopusEnergyProviderServiceTest {
     void laterStretchArrivingLate_extendsTheProfileWhenItComes() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
-                createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, SWITCH, null))));
         List<PriceResult> deliveries = new ArrayList<>();
         List<Instant> refreshTimes = new ArrayList<>();
         service.start();
@@ -604,7 +615,7 @@ class OctopusEnergyProviderServiceTest {
         Instant switchAt = Instant.parse("2024-01-01T12:00:00Z");
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), switchAt),
-                createTariff(FLEXIBLE_TARIFF_A, switchAt, null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, switchAt, null))));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToPrices(deliveries::add);
@@ -634,7 +645,7 @@ class OctopusEnergyProviderServiceTest {
         Instant laterAgileStart = START.plus(FORWARD_WINDOW).plus(Duration.ofHours(4));
         Instant switchToAgile = START.plus(Duration.ofHours(switchAfterStart));
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
-                createTariff(FLEXIBLE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), switchToAgile),
+                createTariff(FLEXIBLE_TARIFF_CODE, Instant.parse("2023-06-01T00:00:00Z"), switchToAgile),
                 createTariff(AGILE_TARIFF_B, switchToAgile, laterAgileStart),
                 createTariff(AGILE_TARIFF_A, laterAgileStart, null))));
         List<TariffTimeline> timelines = new ArrayList<>();
@@ -652,9 +663,9 @@ class OctopusEnergyProviderServiceTest {
 
     @Test
     void failedResolution_publishesARetrievalError_andIsRetried() {
-        when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_A)));
-        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("products endpoint is down")))
-                                                         .thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
+        when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_CODE)));
+        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_CODE)).thenReturn(failedFuture(new RuntimeException("products endpoint is down")))
+                                                            .thenReturn(createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToPrices(deliveries::add);
@@ -675,7 +686,7 @@ class OctopusEnergyProviderServiceTest {
     void timeline_describesEveryAgreementInTheWindow_andComesBeforeThePrices() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
-                createTariff(IOG_TARIFF_A, SWITCH, null))));
+                createTariff(IOG_TARIFF_CODE, SWITCH, null))));
         List<Object> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToTariffTimeline(deliveries::add);
@@ -962,15 +973,15 @@ class OctopusEnergyProviderServiceTest {
     @Test
     void resolutionStillRunning_isNotStartedAgain_andIsIgnoredOnceTheTariffHasLeftTheWindow() {
         CompletableFuture<TariffPriceSource> pendingResolution = new CompletableFuture<>();
-        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(pendingResolution);
-        when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_A)),
-                                                     completedFuture(account(FLEXIBLE_TARIFF_A)),
+        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_CODE)).thenReturn(pendingResolution);
+        when(accountService.getAccount()).thenReturn(completedFuture(account(FLEXIBLE_TARIFF_CODE)),
+                                                     completedFuture(account(FLEXIBLE_TARIFF_CODE)),
                                                      completedFuture(account(AGILE_TARIFF_A)));
         service.start();
         clock.tick();
 
         advanceToPoll(1);
-        verify(tariffRegistry, times(1)).forTariff(FLEXIBLE_TARIFF_A);
+        verify(tariffRegistry, times(1)).forTariff(FLEXIBLE_TARIFF_CODE);
 
         advanceToPoll(2);
         pendingResolution.complete(new TariffPriceSource.Priced(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
@@ -984,25 +995,25 @@ class OctopusEnergyProviderServiceTest {
     void twoFailedResolutions_areRetriedTogether() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
-                createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
+                createTariff(FLEXIBLE_TARIFF_CODE, SWITCH, null))));
         when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")),
                                                                   createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
-        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")),
-                                                                     createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
+        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_CODE)).thenReturn(failedFuture(new RuntimeException("down")),
+                                                                        createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         service.start();
         clock.tick();
 
         clock.advanceTimeAndTick(FAILURE_RETRY_DELAY);
 
         verify(tariffRegistry, times(2)).forTariff(AGILE_TARIFF_A);
-        verify(tariffRegistry, times(2)).forTariff(FLEXIBLE_TARIFF_A);
+        verify(tariffRegistry, times(2)).forTariff(FLEXIBLE_TARIFF_CODE);
         assertThat(agileRegionA.subscribers).hasSize(1);
         assertThat(flexibleRegionA.subscribers).hasSize(1);
     }
 
     @Test
     void updateFromATariffThatLeftTheWindow_isIgnored() {
-        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)), completedFuture(account(FLEXIBLE_TARIFF_A)));
+        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)), completedFuture(account(FLEXIBLE_TARIFF_CODE)));
         List<PriceResult> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToPrices(deliveries::add);
@@ -1021,9 +1032,9 @@ class OctopusEnergyProviderServiceTest {
     void currentPrices_waitForTheTimeline_whileALaterTariffIsUnresolved() {
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), SWITCH),
-                createTariff(FLEXIBLE_TARIFF_A, SWITCH, null))));
-        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")),
-                                                                     createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
+                createTariff(FLEXIBLE_TARIFF_CODE, SWITCH, null))));
+        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_CODE)).thenReturn(failedFuture(new RuntimeException("down")),
+                                                                        createPricedSource(flexibleRegionA, TariffPricing.PUBLISHED, false, FLEXIBLE_NAME));
         List<Object> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToTariffTimeline(deliveries::add);
@@ -1044,8 +1055,8 @@ class OctopusEnergyProviderServiceTest {
         Instant flexibleStart = START.plus(FORWARD_WINDOW).plus(Duration.ofHours(4));
         when(accountService.getAccount()).thenReturn(completedFuture(createAccountWithAgreements(
                 createTariff(AGILE_TARIFF_A, Instant.parse("2023-06-01T00:00:00Z"), flexibleStart),
-                createTariff(FLEXIBLE_TARIFF_A, flexibleStart, null))));
-        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("down")));
+                createTariff(FLEXIBLE_TARIFF_CODE, flexibleStart, null))));
+        when(tariffRegistry.forTariff(FLEXIBLE_TARIFF_CODE)).thenReturn(failedFuture(new RuntimeException("down")));
         List<Object> deliveries = new ArrayList<>();
         service.start();
         service.subscribeToTariffTimeline(deliveries::add);
@@ -1059,7 +1070,7 @@ class OctopusEnergyProviderServiceTest {
         agileRegionA.publish(createFlatPrices(START, 2 * FORWARD_WINDOW_SLOTS, 13.0));
         clock.tick();
 
-        verify(tariffRegistry, atLeastOnce()).forTariff(FLEXIBLE_TARIFF_A);
+        verify(tariffRegistry, atLeastOnce()).forTariff(FLEXIBLE_TARIFF_CODE);
         assertThat(deliveries).last().isInstanceOfSatisfying(Prices.class, prices -> assertThat(prices.profile().pricePerInterval()).containsOnly(13.0));
     }
 
@@ -1162,7 +1173,7 @@ class OctopusEnergyProviderServiceTest {
     static Stream<Arguments> queryOfAStoppedService_neverCompletes() {
         Instant day = Instant.parse("2024-01-01T00:00:00Z");
         return Stream.of(arguments("queryConsumption", query(service -> service.queryConsumption("user-1", MPAN, METER_SERIAL, day, day))),
-                         arguments("queryRates", query(service -> service.queryRates(AGILE_PRODUCT, AGILE_TARIFF_A, day, day))),
+                         arguments("queryUnitPrices", query(service -> service.queryUnitPrices(AGILE_PRODUCT, AGILE_TARIFF_A, day, day))),
                          arguments("queryStandingCharges", query(service -> service.queryStandingCharges(AGILE_PRODUCT, AGILE_TARIFF_A, day, day))),
                          arguments("queryProducts", query(service -> service.queryProducts(day))),
                          arguments("queryProductDetails", query(service -> service.queryProductDetails(AGILE_PRODUCT))),
@@ -1191,19 +1202,103 @@ class OctopusEnergyProviderServiceTest {
     // ---- Caching invariant: a second query over the same historical range is served from the cache, not re-fetched from Octopus ----
 
     @Test
-    void queryRates_secondReadOfSameRange_doesNotRefetchFromConnector() {
+    void queryUnitPrices_secondReadOfSameRange_doesNotRefetchFromConnector() {
         Instant from = Instant.parse("2024-01-01T00:00:00Z");
         Instant to = Instant.parse("2024-01-01T00:30:00Z");   // two half-hour slots
         when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
+        when(octopusEnergy.getProductDetails(AGILE_PRODUCT))
+                .thenReturn(completedFuture(createProductDetails(AGILE_PRODUCT, AGILE_NAME, false, createVariants(AGILE_TARIFF_A), ImmutableMap.of())));
         when(octopusEnergy.region('A')).thenReturn(regionService);
         when(regionService.getStandardUnitRates(eq(AGILE_PRODUCT), eq(AGILE_TARIFF_A), any(), any()))
                 .thenReturn(completedFuture(List.of(rate("2024-01-01T00:00:00Z", "2024-01-01T00:30:00Z", 14.0),
                                                     rate("2024-01-01T00:30:00Z", "2024-01-01T01:00:00Z", 15.0))));
         service.start();
 
-        readTwice(() -> service.queryRates(AGILE_PRODUCT, AGILE_TARIFF_A, from, to));
+        readTwice(() -> service.queryUnitPrices(AGILE_PRODUCT, AGILE_TARIFF_A, from, to));
 
+        verify(octopusEnergy, times(1)).getProductDetails(AGILE_PRODUCT);
         verify(regionService, times(1)).getStandardUnitRates(any(), any(), any(), any());
+    }
+
+    static Stream<Arguments> queryUnitPrices_dayAndNightTariff_pricesTheNightSlotsAtTheNightRate() {
+        return Stream.of(arguments(createProductDetails(IOG_PRODUCT_CODE, IOG_NAME, false, ImmutableMap.of(), createVariants(IOG_TARIFF_CODE)),
+                                   IOG_TARIFF_CODE,
+                                   Instant.parse("2023-12-31T23:00:00Z"),
+                                   Instant.parse("2024-01-01T05:30:00Z"),
+                                   14),
+                         arguments(createFlexibleProductDetails(),
+                                   ECONOMY_7_TARIFF_CODE,
+                                   Instant.parse("2024-01-01T00:00:00Z"),
+                                   Instant.parse("2024-01-01T07:30:00Z"),
+                                   16));
+    }
+
+    /// `firstDaySlot` and `lastDaySlot` are the day slots either side of the night window.
+    @ParameterizedTest
+    @MethodSource
+    void queryUnitPrices_dayAndNightTariff_pricesTheNightSlotsAtTheNightRate(ProductDetails details,
+                                                                             String tariffCode,
+                                                                             Instant firstDaySlot,
+                                                                             Instant lastDaySlot,
+                                                                             int slotCount) {
+        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
+        when(octopusEnergy.getProductDetails(details.code())).thenReturn(completedFuture(details));
+        stubDayAndNightRates(details.code(), tariffCode);
+        service.start();
+
+        assertThat(queryUnitPrices(details.code(), tariffCode, firstDaySlot, lastDaySlot))
+                .isInstanceOfSatisfying(TariffUnitPrices.Published.class, published -> assertThat(published.pricesBySlot())
+                        .hasSize(slotCount)
+                        .containsEntry(firstDaySlot, DAY_PRICE)
+                        .containsEntry(firstDaySlot.plus(OctopusPriceSlots.SLOT_LENGTH), NIGHT_PRICE)
+                        .containsEntry(lastDaySlot.minus(OctopusPriceSlots.SLOT_LENGTH), NIGHT_PRICE)
+                        .containsEntry(lastDaySlot, DAY_PRICE));
+    }
+
+    /// Neither a range before now nor a range after now is published: the product's tariff groups decide whether the rates can be read.
+    @ParameterizedTest
+    @CsvSource({"2024-01-01T00:00:00Z, 2024-01-01T00:30:00Z", "2024-01-02T00:00:00Z, 2024-01-02T00:30:00Z"})
+    void queryUnitPrices_unlistedTariff_isNotPublished(Instant from, Instant to) {
+        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
+        when(octopusEnergy.getProductDetails(FLEXIBLE_PRODUCT_CODE))
+                .thenReturn(completedFuture(createProductDetails(FLEXIBLE_PRODUCT_CODE,
+                                                                 FLEXIBLE_NAME,
+                                                                 false,
+                                                                 createVariants(FLEXIBLE_TARIFF_CODE),
+                                                                 ImmutableMap.of())));
+        service.start();
+
+        assertThat(queryUnitPrices(FLEXIBLE_PRODUCT_CODE, ECONOMY_7_TARIFF_CODE, from, to)).isSameAs(TariffUnitPrices.NotPublished.INSTANCE);
+    }
+
+    @Test
+    void queryUnitPrices_failedProductDetailsFetch_failsTheQuery() {
+        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
+        when(octopusEnergy.getProductDetails(FLEXIBLE_PRODUCT_CODE)).thenReturn(failedFuture(new RuntimeException("products endpoint is down")));
+        service.start();
+
+        CompletableFuture<TariffUnitPrices> unitPrices = service.queryUnitPrices(FLEXIBLE_PRODUCT_CODE,
+                                                                                 FLEXIBLE_TARIFF_CODE,
+                                                                                 Instant.parse("2024-01-01T00:00:00Z"),
+                                                                                 Instant.parse("2024-01-01T00:30:00Z"));
+        clock.tick();
+
+        assertThat(unitPrices).isCompletedExceptionally();
+    }
+
+    private TariffUnitPrices queryUnitPrices(String productCode, String tariffCode, Instant from, Instant to) {
+        CompletableFuture<TariffUnitPrices> unitPrices = service.queryUnitPrices(productCode, tariffCode, from, to);
+        clock.tick();
+        assertThat(unitPrices).succeedsWithin(Duration.ZERO);
+        return unitPrices.getNow(null);
+    }
+
+    private void stubDayAndNightRates(String productCode, String tariffCode) {
+        when(octopusEnergy.region('A')).thenReturn(regionService);
+        when(regionService.getDayUnitRates(eq(productCode), eq(tariffCode), any(), any()))
+                .thenReturn(completedFuture(List.of(createRate("2023-10-01T00:00:00Z", DAY_PRICE))));
+        when(regionService.getNightUnitRates(eq(productCode), eq(tariffCode), any(), any()))
+                .thenReturn(completedFuture(List.of(createRate("2023-10-01T00:00:00Z", NIGHT_PRICE))));
     }
 
     @Test

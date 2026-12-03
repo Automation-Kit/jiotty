@@ -107,9 +107,9 @@ public final class OctopusTariffPriceServiceRegistryImpl extends BaseLifecycleCo
                                                        TariffPricing.DYNAMIC,
                                                        false,
                                                        details.fullName());
-            case STANDARD_UNIT_RATES -> createAndStartPublished(RateSchedule.STANDARD_UNIT_RATES, details, productCode, tariffCode);
-            case DAY_AND_NIGHT_RATES -> createAndStartPublished(RateSchedule.DAY_AND_NIGHT_RATES, details, productCode, tariffCode);
-            case UNSUPPORTED -> new TariffPriceSource.Unsupported(details.fullName());
+            case STANDARD_UNIT_RATES, INTELLIGENT_GO_DAY_AND_NIGHT_RATES, ECONOMY_7 ->
+                    createAndStartPublished(kind.publishedRateSchedule().orElseThrow(), details, productCode, tariffCode);
+            case TRACKER, UNSUPPORTED -> new TariffPriceSource.Unsupported(details.fullName());
         };
     }
 

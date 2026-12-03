@@ -32,4 +32,22 @@ class OctopusPriceSlotsTest {
     void nextUkTimeOfDayAfter_isTheNextUkClockTime(Instant now, Instant expected) {
         assertThat(OctopusPriceSlots.nextUkTimeOfDayAfter(now, LocalTime.of(18, 0))).isEqualTo(expected);
     }
+
+    @ParameterizedTest
+    @CsvSource({
+            // a window within one day
+            "00:29, 00:30, 07:30, false",
+            "00:30, 00:30, 07:30, true",
+            "07:29, 00:30, 07:30, true",
+            "07:30, 00:30, 07:30, false",
+            // a window that ends on the next day
+            "23:29, 23:30, 05:30, false",
+            "23:30, 23:30, 05:30, true",
+            "00:00, 23:30, 05:30, true",
+            "05:29, 23:30, 05:30, true",
+            "05:30, 23:30, 05:30, false",
+            "12:00, 23:30, 05:30, false"})
+    void isInDailyWindow_includesTheStart_andExcludesTheEnd(LocalTime time, LocalTime windowStart, LocalTime windowEnd, boolean expected) {
+        assertThat(OctopusPriceSlots.isInDailyWindow(time, windowStart, windowEnd)).isEqualTo(expected);
+    }
 }

@@ -29,6 +29,8 @@ import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.UK_ZONE;
 import static net.yudichev.jiotty.energy.octopus.OctopusStreams.DIRECT_DEBIT;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.FLEXIBLE_PRODUCT_CODE;
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.FLEXIBLE_TARIFF_CODE;
 import static net.yudichev.jiotty.energy.octopus.TestRates.createRate;
 import static net.yudichev.jiotty.energy.octopus.tariff.BaseOctopusTariffPriceService.GRAPH_TASK_NAME_PREFIX;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -39,8 +41,8 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class OctopusPublishedRatePriceServiceImplTest {
-    private static final String PRODUCT = "VAR-22-11-01";
-    private static final String TARIFF = "E-1R-VAR-22-11-01-A";
+    private static final String PRODUCT = FLEXIBLE_PRODUCT_CODE;
+    private static final String TARIFF = FLEXIBLE_TARIFF_CODE;
     private static final Instant NOW = Instant.parse("2026-11-21T10:10:00Z");
     private static final Instant SLOT = Instant.parse("2026-11-21T10:00:00Z");
 
@@ -98,8 +100,8 @@ class OctopusPublishedRatePriceServiceImplTest {
         Instant change = Instant.parse("2027-01-01T00:00:00Z");
         Instant end = start.plus(FORWARD_WINDOW);
 
-        Prices prices = OctopusPublishedRatePriceServiceImpl.rasterise(List.of(new RateSegment(Instant.parse("2026-09-30T23:00:00Z"), change, 26.5),
-                                                                               new RateSegment(change, end, 30.0)),
+        Prices prices = OctopusPublishedRatePriceServiceImpl.rasterise(List.of(new RateSegment(Instant.parse("2026-09-30T23:00:00Z"), change, 26.5, false),
+                                                                               new RateSegment(change, end, 30.0, true)),
                                                                        start,
                                                                        end);
 
@@ -129,7 +131,7 @@ class OctopusPublishedRatePriceServiceImplTest {
     void rasterise_endsWhereThereIsNoDayToProjectFrom() {
         Instant start = Instant.parse("2026-03-28T00:00:00Z");
 
-        Prices prices = OctopusPublishedRatePriceServiceImpl.rasterise(List.of(new RateSegment(start, start.plus(Duration.ofHours(6)), 7.0)),
+        Prices prices = OctopusPublishedRatePriceServiceImpl.rasterise(List.of(new RateSegment(start, start.plus(Duration.ofHours(6)), 7.0, false)),
                                                                        start,
                                                                        start.plus(Duration.ofDays(3)));
 
@@ -142,8 +144,8 @@ class OctopusPublishedRatePriceServiceImplTest {
         Instant gapStart = start.plus(Duration.ofHours(1));
         Instant end = start.plus(Duration.ofDays(1));
 
-        Prices prices = OctopusPublishedRatePriceServiceImpl.rasterise(List.of(new RateSegment(start, gapStart, 7.0),
-                                                                               new RateSegment(gapStart.plus(Duration.ofHours(1)), end, 30.0)),
+        Prices prices = OctopusPublishedRatePriceServiceImpl.rasterise(List.of(new RateSegment(start, gapStart, 7.0, false),
+                                                                               new RateSegment(gapStart.plus(Duration.ofHours(1)), end, 30.0, false)),
                                                                        start,
                                                                        end);
 
@@ -285,9 +287,9 @@ class OctopusPublishedRatePriceServiceImplTest {
             Instant midnight = date.atStartOfDay(UK_ZONE).toInstant();
             Instant nightStart = date.atTime(0, 30).atZone(UK_ZONE).toInstant();
             Instant nightEnd = date.atTime(4, 30).atZone(UK_ZONE).toInstant();
-            segments.add(new RateSegment(midnight, nightStart, 30.0));
-            segments.add(new RateSegment(nightStart, nightEnd, 7.0));
-            segments.add(new RateSegment(nightEnd, date.plusDays(1).atStartOfDay(UK_ZONE).toInstant(), 30.0));
+            segments.add(new RateSegment(midnight, nightStart, 30.0, false));
+            segments.add(new RateSegment(nightStart, nightEnd, 7.0, false));
+            segments.add(new RateSegment(nightEnd, date.plusDays(1).atStartOfDay(UK_ZONE).toInstant(), 30.0, false));
         }
         return segments;
     }

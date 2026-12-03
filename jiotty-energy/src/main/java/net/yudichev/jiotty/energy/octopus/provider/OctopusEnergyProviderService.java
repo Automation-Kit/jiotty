@@ -26,7 +26,6 @@ import net.yudichev.jiotty.connector.octopusenergy.OctopusEnergy;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
 import net.yudichev.jiotty.connector.octopusenergy.Product;
 import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
-import net.yudichev.jiotty.connector.octopusenergy.StandardUnitRate;
 import net.yudichev.jiotty.connector.octopusenergy.StandingCharge;
 import net.yudichev.jiotty.energy.PriceResult;
 import net.yudichev.jiotty.energy.Prices;
@@ -41,6 +40,9 @@ import net.yudichev.jiotty.energy.octopus.OctopusPriceSlots;
 import net.yudichev.jiotty.energy.octopus.OctopusStreams;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffCode;
 import net.yudichev.jiotty.energy.octopus.PriceResults;
+import net.yudichev.jiotty.energy.octopus.RateSchedule;
+import net.yudichev.jiotty.energy.octopus.TariffUnitPrices;
+import net.yudichev.jiotty.energy.octopus.UnitPrice;
 import net.yudichev.jiotty.energy.octopus.provider.AccountState.Loaded;
 import net.yudichev.jiotty.energy.octopus.provider.AccountState.Unavailable;
 import net.yudichev.jiotty.timeseriescache.TimeSeriesCache;
@@ -54,8 +56,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
@@ -227,21 +231,39 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
 
     @Override
     public CompletableFuture<ImmutableMap<Instant, ConsumptionRow>> queryConsumption(String userId, String mpan, String meterSerial, Instant from, Instant to) {
-        return whenStartedOr(() -> OctopusStreams.consumptionStream(cache, accountService, userId, mpan, meterSerial).readRange(from, to),
+        return whenStartedOr(() -> OctopusStreams.defineConsumptionStream(cache, accountService, userId, mpan, meterSerial).readRange(from, to),
                              CompletableFuture::new,
                              "queryConsumption");
     }
 
+    /// Reads the prices through the [RateSchedule] that the tariff's product details call for, with
+    /// [OctopusStreams#defineClassifiedUnitPricesStream].
     @Override
-    public CompletableFuture<ImmutableMap<Instant, StandardUnitRate>> queryRates(String productCode, String tariffCode, Instant from, Instant to) {
-        return whenStartedOr(() -> OctopusStreams.ratesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode).readRange(from, to),
+    public CompletableFuture<TariffUnitPrices> queryUnitPrices(String productCode, String tariffCode, Instant from, Instant to) {
+        return whenStartedOr(() -> OctopusStreams.defineClassifiedUnitPricesStream(cache, octopusEnergy, timeProvider, productCode, tariffCode, executor())
+                                                 .readRange(from, to)
+                                                 .thenApplyAsync(OctopusEnergyProviderService::toTariffUnitPrices, executor()),
                              CompletableFuture::new,
-                             "queryRates");
+                             "queryUnitPrices");
+    }
+
+    /// @return [TariffUnitPrices.NotPublished] when any slot has an empty price, which the stream caches only for a tariff whose rates cannot be read, and
+    ///         [TariffUnitPrices.Published] with each slot's price otherwise
+    private static TariffUnitPrices toTariffUnitPrices(ImmutableMap<Instant, UnitPrice> unitPricesBySlot) {
+        var pricesBySlot = ImmutableMap.<Instant, Double>builderWithExpectedSize(unitPricesBySlot.size());
+        for (Map.Entry<Instant, UnitPrice> entry : unitPricesBySlot.entrySet()) {
+            OptionalDouble price = entry.getValue().pencePerKwhIncVat();
+            if (price.isEmpty()) {
+                return TariffUnitPrices.NotPublished.INSTANCE;
+            }
+            pricesBySlot.put(entry.getKey(), price.getAsDouble());
+        }
+        return new TariffUnitPrices.Published(pricesBySlot.build());
     }
 
     @Override
     public CompletableFuture<ImmutableMap<Instant, StandingCharge>> queryStandingCharges(String productCode, String tariffCode, Instant from, Instant to) {
-        return whenStartedOr(() -> OctopusStreams.standingChargesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode)
+        return whenStartedOr(() -> OctopusStreams.defineStandingChargesStream(cache, regionService(tariffCode), timeProvider, productCode, tariffCode)
                                                  .readRange(from, to),
                              CompletableFuture::new,
                              "queryStandingCharges");

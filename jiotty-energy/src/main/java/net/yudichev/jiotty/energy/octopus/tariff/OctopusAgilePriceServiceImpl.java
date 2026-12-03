@@ -10,12 +10,13 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
-import net.yudichev.jiotty.connector.octopusenergy.StandardUnitRate;
 import net.yudichev.jiotty.energy.EnergyPriceService.Failure;
 import net.yudichev.jiotty.energy.PriceProfile;
 import net.yudichev.jiotty.energy.Prices;
 import net.yudichev.jiotty.energy.octopus.OctopusPriceSlots;
 import net.yudichev.jiotty.energy.octopus.OctopusStreams;
+import net.yudichev.jiotty.energy.octopus.RateSchedule;
+import net.yudichev.jiotty.energy.octopus.UnitPrice;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Failed;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Retrieved;
 import net.yudichev.jiotty.timeseriescache.TimeSeriesCache;
@@ -41,7 +42,7 @@ import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.SLOT_LENGTH_S
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.floorToSlot;
 
 /// The price service of an Agile tariff. One instance per `(productCode, tariffCode)`, serving every subscriber on that tariff. It reads its rates from the
-/// same `octopus.rates:<productCode>:<tariffCode>` [TimeSeriesStream] as every other reader of those rates, so concurrent reads of the same
+/// same `octopus.unit-prices:<productCode>:<tariffCode>` [TimeSeriesStream] as every other reader of those rates, so concurrent reads of the same
 /// `(region, day)` share one Octopus call.
 ///
 /// The daily retrieval runs as Octopus' publication window opens. Polls follow, more often while the window is open than after it has closed, until the
@@ -64,7 +65,7 @@ public final class OctopusAgilePriceServiceImpl extends BaseOctopusTariffPriceSe
     private final OctopusRegionService regionService;
     private final String productCode;
 
-    private TimeSeriesStream<StandardUnitRate> ratesStream;
+    private TimeSeriesStream<UnitPrice> unitPricesStream;
 
     @Inject
     public OctopusAgilePriceServiceImpl(@ExecutorProvider Provider<SchedulingExecutor> executorProvider,
@@ -83,7 +84,13 @@ public final class OctopusAgilePriceServiceImpl extends BaseOctopusTariffPriceSe
 
     @Override
     protected void doStart0() {
-        ratesStream = OctopusStreams.ratesStream(cache, regionService, timeProvider, productCode, tariffCode());
+        unitPricesStream = OctopusStreams.defineUnitPricesStream(cache,
+                                                                 regionService,
+                                                                 timeProvider,
+                                                                 productCode,
+                                                                 tariffCode(),
+                                                                 RateSchedule.STANDARD_UNIT_RATES,
+                                                                 executor());
     }
 
     @Override
@@ -98,21 +105,21 @@ public final class OctopusAgilePriceServiceImpl extends BaseOctopusTariffPriceSe
         Instant alignedFrom = floorToSlot(from);
         Instant alignedTo = alignedFrom.plus(2, DAYS);
         logger.debug("[{}] Requesting prices from {} to {}", tariffCode(), alignedFrom, alignedTo);
-        return ratesStream.readRange(alignedFrom, alignedTo)
-                          .thenApplyAsync(this::toPrices, executor());
+        return unitPricesStream.readRange(alignedFrom, alignedTo)
+                               .thenApplyAsync(this::toPrices, executor());
     }
 
-    /// Converts `ratesByInstant`, one Agile rate per slot in time order, to [Prices], reading only final fields and changing none, because the conversion
-    /// runs on the executor outside the graph's waves.
-    private Prices toPrices(ImmutableMap<Instant, StandardUnitRate> ratesByInstant) {
-        checkArgument(!ratesByInstant.isEmpty(), "Octopus returned no rates");
-        ImmutableList<StandardUnitRate> rates = ratesByInstant.values().asList();
-        Instant startOfOldestPricePeriod = ratesByInstant.keySet().iterator().next();
+    /// Converts `pricesByInstant`, one Agile price per slot in time order, to [Prices]. The conversion runs on the executor outside the graph's waves, so
+    /// it reads only final fields and changes none.
+    private Prices toPrices(ImmutableMap<Instant, UnitPrice> pricesByInstant) {
+        checkArgument(!pricesByInstant.isEmpty(), "Octopus returned no rates");
+        ImmutableList<UnitPrice> unitPrices = pricesByInstant.values().asList();
+        Instant startOfOldestPricePeriod = pricesByInstant.keySet().iterator().next();
         // An Agile rate covers exactly one slot, so the newest slot's key plus one slot is where its rate ends.
-        Instant endOfNewestPricePeriod = ratesByInstant.keySet().asList().getLast().plus(SLOT_LENGTH);
-        ImmutableList.Builder<Double> pricesPerPeriod = ImmutableList.builderWithExpectedSize(rates.size());
-        for (var rate : rates) {
-            pricesPerPeriod.add(rate.valueIncVat());
+        Instant endOfNewestPricePeriod = pricesByInstant.keySet().asList().getLast().plus(SLOT_LENGTH);
+        ImmutableList.Builder<Double> pricesPerPeriod = ImmutableList.builderWithExpectedSize(unitPrices.size());
+        for (UnitPrice unitPrice : unitPrices) {
+            pricesPerPeriod.add(unitPrice.pencePerKwhIncVat().orElseThrow());
         }
         logger.debug("[{}] Received prices from {} till {}", tariffCode(), startOfOldestPricePeriod, endOfNewestPricePeriod);
         return constructPrices(startOfOldestPricePeriod, pricesPerPeriod.build());

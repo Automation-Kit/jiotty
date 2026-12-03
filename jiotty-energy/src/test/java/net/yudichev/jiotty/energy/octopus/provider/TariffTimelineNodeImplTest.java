@@ -23,13 +23,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static net.yudichev.jiotty.energy.octopus.TestProductDetails.IOG_TARIFF_CODE;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @ExtendWith(MockitoExtension.class)
 class TariffTimelineNodeImplTest {
     private static final Instant START = Instant.parse("2024-01-01T10:00:00Z");
     private static final Instant SWITCH = Instant.parse("2024-01-03T00:00:00Z");
-    private static final Tariff IOG = Tariff.builder().setTariffCode("E-1R-IOG-SMB-VAR-26-11-04-A").setValidFrom(START).setValidTo(SWITCH).build();
+    private static final Tariff IOG = Tariff.builder().setTariffCode(IOG_TARIFF_CODE).setValidFrom(START).setValidTo(SWITCH).build();
     private static final Tariff TRACKER = Tariff.builder().setTariffCode("E-1R-SILVER-24-12-31-A").setValidFrom(SWITCH).build();
     private static final String IOG_NAME = "Intelligent Octopus Go";
     private static final String TRACKER_NAME = "Octopus Tracker";
