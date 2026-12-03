@@ -20,7 +20,6 @@ import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
-import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.apache.logging.log4j.Level;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -75,7 +74,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.verify;
 
-@UsingEmbeddedPostgres
 @ExtendWith(MockitoExtension.class)
 class UserPersistenceImplTest {
     private static final String DOMAIN_NAME = "users";

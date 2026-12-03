@@ -2,14 +2,12 @@ package net.yudichev.jiotty.user.persistence;
 
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
-import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 /// Runs [BaseUserRecordContractTest] against [UserPersistenceImpl]; [FakeUserRecordContractTest] runs the same tests against [FakeUserPersistence].
-@UsingEmbeddedPostgres
 class UserPersistenceImplRecordContractTest extends BaseUserRecordContractTest {
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();

@@ -47,7 +47,12 @@ public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, Aft
     /// Closes every client's connection and purges its session, subscriptions included, which is what a broker restart does to its clients. A client that
     /// reconnects automatically has no subscriptions until it subscribes again. The broker's retained messages are left in place.
     ///
-    /// @implNote a real restart takes over 2 s, because [Server#stopServer()] waits out the quiet period of Netty's graceful shutdown
+    /// Call [#disconnectAllClients()] only once the broker has processed every request that the clients have sent. Otherwise a client may never complete
+    /// its reconnect.
+    ///
+    /// @implNote a real restart takes over 2 s, because [Server#stopServer()] waits out the quiet period of Netty's graceful shutdown. A purge that removes
+    /// a session while Moquette is still processing one of that session's subscriptions fails the subscription with a [NullPointerException]. Moquette
+    /// then sends no CONNACK for the next CONNECT of any client whose session it routes to the event processor that was handling the failed subscription.
     public void disconnectAllClients() {
         Server server = broker;
         checkState(server != null, "Embedded MQTT broker is not started");

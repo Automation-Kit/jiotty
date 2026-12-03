@@ -18,6 +18,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static com.google.common.base.Preconditions.checkState;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
@@ -25,8 +26,10 @@ import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.net.LoopbackPorts.findFreeLoopbackPort;
 
-/// Boots one real Postgres for the registering class and drops its schema between tests. A class registering it is annotated [UsingEmbeddedPostgres], which
-/// keeps two such classes from running at the same time.
+/// Boots a real Postgres for the test class that registers this extension, and drops the Postgres schema between tests.
+///
+/// An instance serves one test class at a time: while one class is using it, [#beforeAll] fails for any other class with a message that names both
+/// classes. Each concrete test class must therefore register its own instance in a static field.
 ///
 /// Everything is served from **one pooled data source**, which bounds the open sockets by the pool size: zonky's [EmbeddedPostgres#getPostgresDatabase()]
 /// opens a fresh TCP connection per [DataSource#getConnection()], and the stores under test take a connection per query, so unpooled they exhaust the
@@ -41,18 +44,22 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
     /// Generous enough that no test deadlocks waiting for a connection while holding another, small enough to keep the socket count irrelevant.
     private static final int MAX_POOL_SIZE = 16;
 
+    /// The test class using this instance, or `null` while no test class is using it. [#beforeAll] claims it ahead of the Postgres start, so that two
+    /// classes calling [#beforeAll] at once cannot both start a Postgres.
+    private final AtomicReference<@Nullable Class<?>> owner = new AtomicReference<>();
     private @Nullable EmbeddedPostgres postgres;
     private @Nullable HikariDataSource dataSource;
 
     @Override
     public void beforeAll(ExtensionContext context) throws Exception {
         Class<?> testClass = context.getRequiredTestClass();
-        // Checked rather than inferred from two classes happening to overlap: the annotation is what serialises them, so its absence is the defect, whether or
-        // not this particular run got away with it.
-        checkState(testClass.isAnnotationPresent(UsingEmbeddedPostgres.class),
-                   "%s registers an embedded Postgres, so it must be annotated @%s to keep two such classes from running at once",
+        Class<?> currentOwner = owner.compareAndExchange(null, testClass);
+        checkState(currentOwner == null,
+                   """
+                   %s cannot use this EmbeddedPostgresExtension while %s is using it; register an EmbeddedPostgresExtension in a static field of \
+                   each concrete test class""",
                    testClass.getName(),
-                   UsingEmbeddedPostgres.class.getSimpleName());
+                   currentOwner);
         // The port is chosen here rather than by zonky, which probes with a wildcard bind: that succeeds over a listener already holding the port on
         // 127.0.0.1, and Postgres then comes up on ::1 alone while zonky's readiness check — and every test — connects to 127.0.0.1 and reaches the other
         // process, which accepts and never answers. See LoopbackPorts.
@@ -79,11 +86,17 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
     @SuppressWarnings("AssignmentToNull")
     @Override
     public void afterAll(ExtensionContext context) {
+        // JUnit runs afterAll whether or not the class's beforeAll succeeded, so afterAll also runs for a class that beforeAll refused, while the owner's
+        // Postgres is still running.
+        if (owner.get() != context.getRequiredTestClass()) {
+            return;
+        }
         // The pool first: its connections outlive the server otherwise, and closing it afterwards would log a storm of failed evictions. Both are attempted
         // whatever either does, so a pool that fails to close cannot leave the postmaster running for the rest of the suite.
         closeSafelyIfNotNull(logger, dataSource, postgres);
         postgres = null;
         dataSource = null;
+        owner.set(null);
     }
 
     public DataSource dataSource() {

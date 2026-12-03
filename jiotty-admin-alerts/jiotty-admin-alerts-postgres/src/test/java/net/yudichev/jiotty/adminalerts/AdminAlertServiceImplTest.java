@@ -16,7 +16,6 @@ import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
-import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,7 +49,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.verify;
 
-@UsingEmbeddedPostgres
 @ExtendWith(MockitoExtension.class)
 class AdminAlertServiceImplTest {
     private static final Instant T0 = Instant.parse("2026-04-15T10:00:00Z");

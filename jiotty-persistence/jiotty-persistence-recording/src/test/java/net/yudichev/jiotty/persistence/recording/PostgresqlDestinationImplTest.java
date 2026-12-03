@@ -16,7 +16,6 @@ import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainUnavailableException;
 import net.yudichev.jiotty.persistence.recording.PostgresqlDestination.Column;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
-import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -48,7 +47,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.verify;
 
-@UsingEmbeddedPostgres
 @ExtendWith(MockitoExtension.class)
 class PostgresqlDestinationImplTest {
     private static final String CREATE_AUX_TABLE_SQL = "CREATE TABLE IF NOT EXISTS %TABLE_NAME%_init (id integer);";

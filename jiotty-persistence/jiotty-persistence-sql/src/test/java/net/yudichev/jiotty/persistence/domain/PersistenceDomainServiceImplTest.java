@@ -7,7 +7,6 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
-import net.yudichev.jiotty.persistence.test.UsingEmbeddedPostgres;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,7 +27,6 @@ import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOM
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@UsingEmbeddedPostgres
 class PersistenceDomainServiceImplTest {
     private static final String POOL_NAME = "test-pool";
     private static final String CREATE_SAMPLE_TABLE_SQL = "CREATE TABLE IF NOT EXISTS " + DOMAIN_PREFIX_PLACEHOLDER + "sample (id integer);";

@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.IntStream;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static net.yudichev.jiotty.common.lang.CompletableFutures.toFutureOfList;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,6 +36,8 @@ class MqttImplIntegrationTest {
     static final EmbeddedMqttBrokerExtension broker = new EmbeddedMqttBrokerExtension();
     private static final Duration AWAIT_TIMEOUT = Duration.ofSeconds(10);
     private static final long PAHO_OP_TIMEOUT_MILLIS = 10_000;
+    private static final String BEFORE_RECONNECT = "before-reconnect";
+    private static final String AFTER_RECONNECT = "after-reconnect";
     private static final ExecutorFactoryImpl executorFactory = new ExecutorFactoryImpl();
 
     private final List<MqttImpl> startedClients = new ArrayList<>();
@@ -145,6 +148,7 @@ class MqttImplIntegrationTest {
     @Test
     void restoresSubscriptionAfterBrokerReconnect() throws Exception {
         String topic = uniqueTopic();
+        publishRetained(topic, BEFORE_RECONNECT);
         MqttImpl client = newConnectedClient();
 
         var reconnected = new CompletableFuture<Void>();
@@ -153,13 +157,13 @@ class MqttImplIntegrationTest {
                 reconnected.complete(null);
             }
         }));
-        CompletableFuture<String> afterReconnect = subscribeAwaitingPayload(client, topic);
+        PayloadReceipts receipts = subscribeRecordingReceipts(client, topic);
 
-        disconnectAllClients();
+        disconnectAllClientsOnceSubscribed(receipts);
         assertThat(reconnected).succeedsWithin(AWAIT_TIMEOUT);
 
-        publishRetained(topic, "after-reconnect");
-        assertThat(afterReconnect).succeedsWithin(AWAIT_TIMEOUT).isEqualTo("after-reconnect");
+        publishRetained(topic, AFTER_RECONNECT);
+        assertThat(receipts.afterReconnect()).succeedsWithin(AWAIT_TIMEOUT);
     }
 
     /// Two subscribers to the same filter must BOTH keep receiving after a reconnect: the restore path registers one fan-out listener per filter, so neither
@@ -167,6 +171,7 @@ class MqttImplIntegrationTest {
     @Test
     void afterReconnectEverySubscriberToTheSameFilterStillReceives() throws Exception {
         String topic = uniqueTopic();
+        publishRetained(topic, BEFORE_RECONNECT);
         MqttImpl client = newConnectedClient();
 
         var reconnected = new CompletableFuture<Void>();
@@ -175,20 +180,21 @@ class MqttImplIntegrationTest {
                 reconnected.complete(null);
             }
         }));
-        CompletableFuture<String> subscriberA = subscribeAwaitingPayload(client, topic);
-        CompletableFuture<String> subscriberB = subscribeAwaitingPayload(client, topic);
+        PayloadReceipts receiptsA = subscribeRecordingReceipts(client, topic);
+        PayloadReceipts receiptsB = subscribeRecordingReceipts(client, topic);
 
-        disconnectAllClients();
+        disconnectAllClientsOnceSubscribed(receiptsA, receiptsB);
         assertThat(reconnected).succeedsWithin(AWAIT_TIMEOUT);
 
-        publishRetained(topic, "after-reconnect");
-        assertThat(subscriberA).succeedsWithin(AWAIT_TIMEOUT).isEqualTo("after-reconnect");
-        assertThat(subscriberB).succeedsWithin(AWAIT_TIMEOUT).isEqualTo("after-reconnect");
+        publishRetained(topic, AFTER_RECONNECT);
+        assertThat(receiptsA.afterReconnect()).succeedsWithin(AWAIT_TIMEOUT);
+        assertThat(receiptsB.afterReconnect()).succeedsWithin(AWAIT_TIMEOUT);
     }
 
     @Test
     void restoresSubscriptionsAfterReconnectEvenWhenAConnectionStatusListenerThrows() throws Exception {
         String topic = uniqueTopic();
+        publishRetained(topic, BEFORE_RECONNECT);
         MqttImpl client = newConnectedClient();
 
         var reconnected = new CompletableFuture<Void>();
@@ -198,13 +204,13 @@ class MqttImplIntegrationTest {
                 throw new IllegalStateException("listener failed");
             }
         }));
-        CompletableFuture<String> afterReconnect = subscribeAwaitingPayload(client, topic);
+        PayloadReceipts receipts = subscribeRecordingReceipts(client, topic);
 
-        disconnectAllClients();
+        disconnectAllClientsOnceSubscribed(receipts);
         assertThat(reconnected).succeedsWithin(AWAIT_TIMEOUT);
 
-        publishRetained(topic, "after-reconnect");
-        assertThat(afterReconnect).succeedsWithin(AWAIT_TIMEOUT).isEqualTo("after-reconnect");
+        publishRetained(topic, AFTER_RECONNECT);
+        assertThat(receipts.afterReconnect()).succeedsWithin(AWAIT_TIMEOUT);
     }
 
     @Test
@@ -248,6 +254,27 @@ class MqttImplIntegrationTest {
         return received;
     }
 
+    private PayloadReceipts subscribeRecordingReceipts(MqttImpl client, String topicFilter) {
+        var receipts = new PayloadReceipts(new CompletableFuture<>(), new CompletableFuture<>());
+        subscriptions.add(client.subscribe(topicFilter, (_, payload) -> {
+            if (payload.equals(BEFORE_RECONNECT)) {
+                receipts.beforeReconnect().complete(null);
+            } else if (payload.equals(AFTER_RECONNECT)) {
+                receipts.afterReconnect().complete(null);
+            }
+        }));
+        return receipts;
+    }
+
+    /// Drops every client once each subscription has received [#BEFORE_RECONNECT]. The broker sends that payload only after it has processed the
+    /// subscription.
+    private void disconnectAllClientsOnceSubscribed(PayloadReceipts... receiptsOfEachSubscription) throws MqttException {
+        for (PayloadReceipts receipts : receiptsOfEachSubscription) {
+            assertThat(receipts.beforeReconnect()).succeedsWithin(AWAIT_TIMEOUT);
+        }
+        disconnectAllClients();
+    }
+
     private void publishRetained(String topic, String payload) throws MqttException {
         var message = new MqttMessage(payload.getBytes(UTF_8));
         message.setQos(1);
@@ -283,5 +310,14 @@ class MqttImplIntegrationTest {
 
     private static String uniqueTopic() {
         return "it/" + UUID.randomUUID();
+    }
+
+    /// The receipts of one subscription: [#beforeReconnect] completes when the subscription first receives [#BEFORE_RECONNECT], and [#afterReconnect] when
+    /// it first receives [#AFTER_RECONNECT].
+    private record PayloadReceipts(CompletableFuture<Void> beforeReconnect, CompletableFuture<Void> afterReconnect) {
+        PayloadReceipts {
+            checkNotNull(beforeReconnect);
+            checkNotNull(afterReconnect);
+        }
     }
 }

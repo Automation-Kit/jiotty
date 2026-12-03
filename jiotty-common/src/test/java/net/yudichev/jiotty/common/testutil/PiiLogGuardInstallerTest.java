@@ -13,6 +13,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
 
+import static net.yudichev.jiotty.common.testutil.PiiLogGuard.EMAIL_ADDRESS;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -38,7 +39,7 @@ class PiiLogGuardInstallerTest {
 
         assertThatThrownBy(() -> installer.afterEach(context))
                 .isInstanceOf(AssertionError.class)
-                .hasMessageContaining("email address")
+                .hasMessageContaining(EMAIL_ADDRESS)
                 .hasMessageContaining(PiiLogGuardInstallerTest.class.getName())
                 .hasMessageContaining("registered {}");
     }
@@ -67,7 +68,7 @@ class PiiLogGuardInstallerTest {
 
         assertThatThrownBy(() -> installer.afterEach(context))
                 .isInstanceOf(AssertionError.class)
-                .hasMessageContaining("email address")
+                .hasMessageContaining(EMAIL_ADDRESS)
                 .hasMessageContaining("moved to {}");
     }
 }
