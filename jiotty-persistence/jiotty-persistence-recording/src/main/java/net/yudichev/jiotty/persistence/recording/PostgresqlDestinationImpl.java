@@ -1,10 +1,12 @@
 package net.yudichev.jiotty.persistence.recording;
 
+import com.google.common.annotations.VisibleForTesting;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.adminalerts.AdminAlertService;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.lang.ThrowingConsumer;
+import net.yudichev.jiotty.persistence.db.SqlFailures;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainHandle;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
@@ -33,6 +35,7 @@ import java.util.regex.Pattern;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static java.util.stream.Collectors.joining;
 import static net.yudichev.jiotty.adminalerts.AdminAlertSeverity.WARNING;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
@@ -42,6 +45,13 @@ import static net.yudichev.jiotty.persistence.recording.RecordingModule.Dependen
 @SuppressWarnings({"JDBCPrepareStatementWithNonConstantString", "JDBCExecuteWithNonConstantString", "LoggingSimilarMessage"})
 class PostgresqlDestinationImpl implements PostgresqlDestination {
     private static final Logger logger = LogManager.getLogger(PostgresqlDestinationImpl.class);
+
+    /// The start of the title of the alert that a failed insert raises. The title ends with the recorded type's ID.
+    @VisibleForTesting
+    static final String INSERT_FAILURE_TITLE_PREFIX = "Failed recording data for ";
+    /// The start of the message with which a query fails, and of the title of the alert that a failed query raises. Both end with the queried type's ID.
+    @VisibleForTesting
+    static final String QUERY_FAILURE_TITLE_PREFIX = "Failed reading recorded data for ";
 
     private final Provider<SchedulingExecutor> executorProvider;
     private final Calendar calendar;
@@ -132,29 +142,25 @@ class PostgresqlDestinationImpl implements PostgresqlDestination {
         protected static void doQuery(Connection connection,
                                       String sql,
                                       ThrowingConsumer<PreparedStatement, SQLException> paramSetter,
-                                      ThrowingConsumer<ResultSet, SQLException> resultMapper) {
-            try {
-                boolean originalAutoCommit = connection.getAutoCommit();
-                // pgjdbc streams a result set in STREAM_FETCH_SIZE-row batches only when autoCommit is off and a positive fetch size is set; otherwise it
-                // buffers the entire result client-side. The query is read-only — we commit purely to close the server-side cursor — and always restore
-                // autoCommit so the pooled connection returns to its prior mode.
-                connection.setAutoCommit(false);
-                try (PreparedStatement stmt = connection.prepareStatement(sql)) {
-                    stmt.setFetchSize(STREAM_FETCH_SIZE);
-                    paramSetter.accept(stmt);
-                    logger.debug("Executing {}", sql);
-                    try (var resultSet = stmt.executeQuery()) {
-                        resultMapper.accept(resultSet);
-                    }
-                    connection.commit();
-                } catch (SQLException e) {
-                    connection.rollback();
-                    throw e;
-                } finally {
-                    connection.setAutoCommit(originalAutoCommit);
+                                      ThrowingConsumer<ResultSet, SQLException> resultMapper) throws SQLException {
+            boolean originalAutoCommit = connection.getAutoCommit();
+            // pgjdbc streams a result set in STREAM_FETCH_SIZE-row batches only when autoCommit is off and a positive fetch size is set; otherwise it
+            // buffers the entire result client-side. The query is read-only — we commit purely to close the server-side cursor — and always restore
+            // autoCommit so the pooled connection returns to its prior mode.
+            connection.setAutoCommit(false);
+            try (PreparedStatement stmt = connection.prepareStatement(sql)) {
+                stmt.setFetchSize(STREAM_FETCH_SIZE);
+                paramSetter.accept(stmt);
+                logger.debug("Executing {}", sql);
+                try (var resultSet = stmt.executeQuery()) {
+                    resultMapper.accept(resultSet);
                 }
+                connection.commit();
             } catch (SQLException e) {
-                throw new RuntimeException(e);
+                connection.rollback();
+                throw e;
+            } finally {
+                connection.setAutoCommit(originalAutoCommit);
             }
         }
     }
@@ -206,7 +212,7 @@ class PostgresqlDestinationImpl implements PostgresqlDestination {
         private List<String> replaceTableNamePlaceholders(List<String> statements) {
             return statements.stream()
                              .map(sql -> TABLE_NAME_PATTERN.matcher(sql).replaceAll(tableName))
-                             .toList();
+                             .collect(toImmutableList());
         }
 
         @Override
@@ -244,10 +250,9 @@ class PostgresqlDestinationImpl implements PostgresqlDestination {
                             logger.debug("Domain unavailable, not recording {}: {}", typeName, humanReadableMessageFormattable(e));
                         }
                     } catch (SQLException e) {
-                        // Raised on every failure so a SQLState that changes mid-outage reaches an operator as its own event, with the key captured once so
-                        // the first success resolves the whole run. The description carries the type and the SQLState; a recordable can hold the user's own
-                        // data and the alert store is retained where the log is not, so it and the SQL stay out.
-                        String key = alertService.raise(WARNING, "Failed recording data for " + typeName, logger, "SQLState " + e.getSQLState(), e);
+                        // The alert is raised on every failure, so that a SQLState that changes during a run of insert failures reaches an operator as its
+                        // own event.
+                        String key = alertService.raise(WARNING, INSERT_FAILURE_TITLE_PREFIX + typeName, logger, SqlFailures.withoutDatabaseMessage(e));
                         if (insertFailureAlertKey == null) {
                             insertFailureAlertKey = key;
                         }
@@ -259,23 +264,23 @@ class PostgresqlDestinationImpl implements PostgresqlDestination {
         private static void doUpdate(Connection connection,
                                      String sql,
                                      int expectedRowsUpdated,
-                                     ThrowingConsumer<PreparedStatement, SQLException> paramSetter) {
+                                     ThrowingConsumer<PreparedStatement, SQLException> paramSetter) throws SQLException {
             try (PreparedStatement stmt = connection.prepareStatement(sql)) {
                 paramSetter.accept(stmt);
                 logger.debug("Executing {}", sql);
                 var rows = stmt.executeUpdate();
                 checkState(rows == expectedRowsUpdated, "rows updated expected %s but was %s in %s", expectedRowsUpdated, rows, sql);
-            } catch (SQLException e) {
-                throw new RuntimeException(e);
             }
         }
     }
 
     private class ReaderImpl<R> extends SqlBase<R> implements Reader {
         private final PersistenceDomainHandle domainHandle;
+        private final String queryFailureTitle;
 
         public ReaderImpl(PsqlConfig<R> config, @Nullable String userId) {
             super(config, userId);
+            queryFailureTitle = QUERY_FAILURE_TITLE_PREFIX + typeName;
             // A reader can be asked for a type that has never been recorded.
             domainHandle = persistenceDomainService.createHandleWithoutSchemaStep(config.domainConfig().domain());
         }
@@ -310,11 +315,13 @@ class PostgresqlDestinationImpl implements PostgresqlDestination {
                 } catch (PersistenceDomainUnavailableException e) {
                     // Fails the future, so that a caller can tell an unavailable pool from an empty result. Raises no admin alert: the pool has not been
                     // created yet, or it could not be created and [PersistenceDomainService] has panicked the application, whose panic handler reports that.
-                    throw new RuntimeException("Failed reading recorded data for " + typeName, e);
+                    throw new RuntimeException(queryFailureTitle, e);
                 } catch (SQLException e) {
-                    // As in the insert path, the alert names the type and the SQLState; the resolved SQL goes to the log.
+                    // Raises an admin alert and fails the future, so that a caller can tell a failed read from a complete result.
                     logger.debug("Query that failed: {}", sql);
-                    alertService.raise(WARNING, "Failed reading recorded data for " + typeName, logger, "SQLState " + e.getSQLState(), e);
+                    RuntimeException failure = SqlFailures.withoutDatabaseMessage(e);
+                    alertService.raise(WARNING, queryFailureTitle, logger, failure);
+                    throw new RuntimeException(queryFailureTitle, failure);
                 }
             }, queryExecutor);
         }

@@ -31,6 +31,16 @@ public final class MoreThrowables {
         return Optional.of(type.cast(cause));
     }
 
+    /// @return an exception that:
+    /// - has the message `message`
+    /// - has the stack trace of `source`
+    /// - has no [cause][Throwable#getCause()]
+    public static RuntimeException withoutCause(Throwable source, String message) {
+        var replacement = new RuntimeException(message);
+        replacement.setStackTrace(source.getStackTrace());
+        return replacement;
+    }
+
     public static void asUnchecked(CheckedExceptionThrowingRunnable action) {
         try {
             action.run();

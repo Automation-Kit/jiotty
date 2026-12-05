@@ -1,11 +1,14 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.backoff.RecordingRetryableOperationExecutor;
+import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.misc.RecordingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamGoneException;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
+import net.yudichev.jiotty.common.rest.OkHttpStubs.PendingCall;
 import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
@@ -14,9 +17,11 @@ import okhttp3.Callback;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.Response;
 import org.apache.logging.log4j.Level;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.assertj.core.api.ListAssert;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,25 +35,49 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Throwables.getCausalChain;
+import static com.google.common.net.HttpHeaders.AUTHORIZATION;
+import static java.util.Objects.requireNonNull;
+import static java.util.stream.Collectors.joining;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_GATEWAY_502;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.NOT_FOUND_404;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.bodyOf;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubDeferredCalls;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ACCOUNT_NUMBER_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.AFTER_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.API_KEY_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.BEFORE_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.END_AT_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.MPAN_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.READINGS_FIELD;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.START_AT_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.TOKEN_FIELD;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
@@ -66,6 +95,34 @@ class OctopusEnergyImplTest {
                                                                     "extensions": {"errorType": "DOMAIN_MIGRATED", "newUrl": "https://api.example/v1/"}}]}
                                                        """;
 
+    private static final Instant NOW = Instant.parse("2026-12-03T13:00:00Z");
+    private static final String API_KEY = "sk_live_graphqlkey";
+    private static final String MPAN = "9999999999999";
+    /// The form of Octopus' GraphQL date-times, such as `2026-12-03T22:30:00+00:00`.
+    private static final DateTimeFormatter OCTOPUS_DATE_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxxx");
+    /// The GraphQL fields that [OctopusEnergyImpl] queries. [#graphQlFieldOf] returns the one of these fields that the query of a request selects.
+    private static final List<String> GRAPHQL_FIELDS = List.of(TOKEN_FIELD, READINGS_FIELD);
+    private static final Instant READINGS_FROM = Instant.parse("2026-12-03T22:00:00Z");
+    private static final Instant READINGS_LAST_SLOT_START = Instant.parse("2026-12-03T22:30:00Z");
+    private static final String NEXT_PAGE_CURSOR = "YXJyYXljb25uZWN0aW9uOjQ5OQ==";
+    private static final String PREVIOUS_PAGE_CURSOR = "YXJyYXljb25uZWN0aW9uOjA=";
+    private static final GraphQlAnswer READINGS_ANSWER =
+            createReadingsAnswer(null,
+                                 null,
+                                 createReadingNode("2026-12-03T22:00:00+00:00",
+                                                   "3.083",
+                                                   createCostLine("Home Low Rate", "0.493", "9.9"),
+                                                   createCostLine("EV Low Rate", "1.97333", "9.9"),
+                                                   createCostLine("EV Standard Rate", "0.61667", "34.4638")),
+                                 createReadingNode("2026-12-03T22:30:00+00:00",
+                                                   "1.903",
+                                                   createCostLine("EV Low Rate", "1.23334", "9.9"),
+                                                   createCostLine("Home Low Rate", "0.66966", "9.9")));
+    private static final Duration TOKEN_LIFETIME = Duration.ofHours(1);
+    private static final String TOKEN = createJwt(NOW.plus(TOKEN_LIFETIME));
+    private static final String RENEWED_TOKEN = createJwt(NOW.plus(TOKEN_LIFETIME.multipliedBy(2)));
+
+    private final Map<String, List<GraphQlAnswer>> graphQlAnswersByField = new HashMap<>();
     private final Map<String, String> stubbedResponses = new HashMap<>();
     /// Overrides the default HTTP 200 for a given URL — populated by [#stubError]. Tests asserting non-2xx behaviour register the URL here and in
     /// [#stubbedResponses] (same map, the body is the error payload).
@@ -79,19 +136,25 @@ class OctopusEnergyImplTest {
 
     @BeforeEach
     void setUp() {
+        clock.setTime(NOW);
         // Each call delivers a fake Response from `stubbedResponses` if the request URL is registered, or stays pending. Tests opt in to delivery by calling
-        // `stubGet(url, json)`; interning/eviction tests leave the map empty and their futures never complete. Every Request is also recorded in `requestLog`
-        // so tests can assert headers / method / URL on what was actually sent.
+        // `stubGet(url, json)`; interning/eviction tests leave the map empty and their futures never complete. A request to KrakenGraphQlCalls.GRAPHQL_URL
+        // gets its response from answerGraphQl, which reads what stubGraphQl set. Every Request is also recorded in `requestLog` so tests can assert headers /
+        // method / URL on what was actually sent.
         httpClient = mock(OkHttpClient.class);
         stubCalls(httpClient, request -> {
             requestLog.add(request);
             String url = request.url().toString();
+            if (url.equals(KrakenGraphQlCalls.GRAPHQL_URL)) {
+                return answerGraphQl(request);
+            }
             String body = stubbedResponses.get(url);
             return body == null ? null : response(request, stubbedStatuses.getOrDefault(url, OK_200), body);
         });
         octopusEnergy = new OctopusEnergyImpl(healthHandler,
                                               retryExecutor,
                                               new ListenerBackedTaskExceptionHandlerRegistry(),
+                                              clock,
                                               clock) {
             @Override
             OkHttpClient createHttpClient() {
@@ -605,7 +668,7 @@ class OctopusEnergyImplTest {
                                                .filter(r -> r.url().toString().startsWith(OctopusEnergyImpl.BASE_URL + "/electricity-meter-points/"))
                                                .findFirst()
                                                .orElseThrow();
-        assertThat(consumptionRequest.header("Authorization")).startsWith("Basic ");
+        assertThat(consumptionRequest.header(AUTHORIZATION)).startsWith("Basic ");
         // The max page size is requested so a long range comes back in as few round-trips as possible (a year of half-hourly data in one page, not ~176).
         assertThat(consumptionRequest.url().toString()).contains("page_size=" + OctopusEnergyImpl.MAX_PAGE_SIZE);
     }
@@ -876,7 +939,7 @@ class OctopusEnergyImplTest {
                                                                                        .containsExactly(0.1, 0.2);
         }
 
-        assertThat(requestLog).filteredOn(request -> request.header("Authorization") != null)
+        assertThat(requestLog).filteredOn(request -> request.header(AUTHORIZATION) != null)
                               .hasSize(2)
                               .allSatisfy(request -> assertThat(request.url().host()).isEqualTo(HttpUrl.get(OctopusEnergyImpl.BASE_URL).host()));
     }
@@ -1110,8 +1173,579 @@ class OctopusEnergyImplTest {
                 .hasSize(6);
     }
 
+    @Test
+    void getCostedConsumption_readsTheReadingsAndTheirLines_withTheIdentifiersAndTheRangeAsVariablesAndTheTokenAsTheAuthorization() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).succeedsWithin(Duration.ZERO)
+                                .asInstanceOf(InstanceOfAssertFactories.list(CostedReading.class))
+                                .satisfiesExactly(first -> {
+                                                      assertThat(first.start()).isEqualTo(READINGS_FROM);
+                                                      assertThat(first.kWh()).isEqualTo(3.083);
+                                                      assertThat(first.lines()).extracting(CostLine::consumer, CostLine::kWh, CostLine::unitPricePence)
+                                                                               .containsExactly(tuple(CostLineConsumer.HOME, 0.493, 9.9),
+                                                                                                tuple(CostLineConsumer.EV, 1.97333, 9.9),
+                                                                                                tuple(CostLineConsumer.EV, 0.61667, 34.4638));
+                                                  },
+                                                  second -> assertThat(second.start()).isEqualTo(READINGS_LAST_SLOT_START));
+        }
+
+        assertThat(graphQlRequests(TOKEN_FIELD)).singleElement().satisfies(request -> {
+            assertThat(request.header(AUTHORIZATION)).isNull();
+            JsonNode body = Json.parse(bodyOf(request));
+            assertThat(body.path("variables").path(API_KEY_VARIABLE).asText()).isEqualTo(API_KEY);
+            assertThat(body.path("query").asText()).doesNotContain(API_KEY);
+        });
+        assertThat(graphQlRequests(READINGS_FIELD)).singleElement().satisfies(request -> {
+            assertThat(request.method()).isEqualTo("POST");
+            assertThat(request.header(AUTHORIZATION)).isEqualTo(TOKEN);
+            JsonNode body = Json.parse(bodyOf(request));
+            JsonNode variables = body.path("variables");
+            assertThat(variables.path(ACCOUNT_NUMBER_VARIABLE).asText()).isEqualTo(ACCOUNT_ID);
+            assertThat(variables.path(MPAN_VARIABLE).asText()).isEqualTo(MPAN);
+            assertThat(variables.path(START_AT_VARIABLE).asText()).isEqualTo("2026-12-03T22:00:00Z");
+            assertThat(variables.path(END_AT_VARIABLE).asText()).describedAs("Octopus list the readings that start before endAt")
+                                                                .isEqualTo("2026-12-03T23:00:00Z");
+            assertThat(variables.has(AFTER_VARIABLE)).isFalse();
+            assertThat(body.path("query").asText()).contains("first:").doesNotContain(ACCOUNT_ID, MPAN);
+        });
+    }
+
+    @Test
+    void getCostedConsumption_readsEveryPage_withTheCursorAsAVariable() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD,
+                    createReadingsAnswer(NEXT_PAGE_CURSOR,
+                                         null,
+                                         createReadingNode("2026-12-03T22:00:00+00:00", "3.083", createCostLine("EV Low Rate", "3.083", "9.9"))),
+                    createReadingsAnswer(null,
+                                         NEXT_PAGE_CURSOR,
+                                         createReadingNode("2026-12-03T22:30:00+00:00", "1.903", createCostLine("EV Low Rate", "1.903", "9.9"))));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).succeedsWithin(Duration.ZERO)
+                                .asInstanceOf(InstanceOfAssertFactories.list(CostedReading.class))
+                                .extracting(CostedReading::start)
+                                .containsExactly(READINGS_FROM, READINGS_LAST_SLOT_START);
+        }
+        assertThat(graphQlRequests(READINGS_FIELD)).extracting(request -> Json.parse(bodyOf(request)).path("variables").path(AFTER_VARIABLE).asText(null))
+                                                   .containsExactly(null, NEXT_PAGE_CURSOR);
+    }
+
+    @Test
+    void getCostedConsumption_answerThatListsNoReadings_isEmpty() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, createReadingsAnswer(null, null));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).succeedsWithin(Duration.ZERO).asInstanceOf(InstanceOfAssertFactories.list(CostedReading.class)).isEmpty();
+        }
+        assertThat(graphQlRequests(READINGS_FIELD)).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void costedReadingsCall_blankMpan_throws(CostedReadingsCall call, @Nullable String mpan) {
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            assertThatThrownBy(() -> call.get(account, mpan)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("mpan must be non-blank");
+        }
+    }
+
+    static Stream<Arguments> costedReadingsCall_blankMpan_throws() {
+        return Stream.of(named("getCostedConsumption",
+                               (CostedReadingsCall) (account, mpan) -> account.getCostedConsumption(mpan, READINGS_FROM, READINGS_LAST_SLOT_START)),
+                         named("getLatestCostedReading", (CostedReadingsCall) (account, mpan) -> account.getLatestCostedReading(mpan, NOW)))
+                     .flatMap(call -> Stream.of(null, "", " ").map(mpan -> arguments(call, mpan)));
+    }
+
+    @Test
+    void getCostedConsumption_lastSlotBeforeFrom_throws() {
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            assertThatThrownBy(() -> account.getCostedConsumption(MPAN, READINGS_LAST_SLOT_START, READINGS_FROM))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("lastSlotStart must not be before from");
+        }
+    }
+
+    /// The latest page is read first and holds no priced reading. The page before the latest page is read next, and the result is the latest priced reading
+    /// of that earlier page.
+    @Test
+    void getLatestCostedReading_readsBackPastTheUnpricedReadings_withTheCursorAsAVariable() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD,
+                    createReadingsAnswer(null,
+                                         PREVIOUS_PAGE_CURSOR,
+                                         createReadingNode("2026-12-04T00:00:00+00:00", "0.4"),
+                                         createReadingNode("2026-12-04T00:30:00+00:00", "0.3")),
+                    createReadingsAnswer(NEXT_PAGE_CURSOR,
+                                         null,
+                                         createReadingNode("2026-12-03T23:00:00+00:00", "0.445", createCostLine("Home Standard Rate", "0.445", "34.4638")),
+                                         createReadingNode("2026-12-03T23:30:00+00:00", "0.407", createCostLine("Home Low Rate", "0.407", "9.9"))));
+        Instant since = NOW.minus(Duration.ofDays(14));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, since);
+            clock.tick();
+
+            assertThat(latestReading).succeedsWithin(Duration.ZERO)
+                                     .asInstanceOf(InstanceOfAssertFactories.optional(CostedReading.class))
+                                     .hasValueSatisfying(reading -> assertThat(reading.start()).isEqualTo(Instant.parse("2026-12-03T23:30:00Z")));
+        }
+        assertThat(graphQlRequests(READINGS_FIELD)).satisfiesExactly(latestPageRequest -> {
+                                                                         JsonNode body = Json.parse(bodyOf(latestPageRequest));
+                                                                         JsonNode variables = body.path("variables");
+                                                                         assertThat(variables.path(MPAN_VARIABLE).asText()).isEqualTo(MPAN);
+                                                                         assertThat(variables.path(START_AT_VARIABLE).asText()).isEqualTo(since.toString());
+                                                                         assertThat(variables.path(END_AT_VARIABLE).asText()).isEqualTo(NOW.toString());
+                                                                         assertThat(variables.has(BEFORE_VARIABLE)).isFalse();
+                                                                         assertThat(body.path("query").asText()).contains("last:")
+                                                                                                                .doesNotContain(ACCOUNT_ID, MPAN);
+                                                                     },
+                                                                     earlierPageRequest -> {
+                                                                         JsonNode variables = Json.parse(bodyOf(earlierPageRequest)).path("variables");
+                                                                         assertThat(variables.path(BEFORE_VARIABLE).asText()).isEqualTo(PREVIOUS_PAGE_CURSOR);
+                                                                     });
+    }
+
+    @Test
+    void getLatestCostedReading_noPricedReading_isEmpty() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, createReadingsAnswer(null, null, createReadingNode("2026-12-04T00:00:00+00:00", "0.4")));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, NOW.minus(Duration.ofDays(14)));
+            clock.tick();
+
+            assertThat(latestReading).succeedsWithin(Duration.ZERO).asInstanceOf(InstanceOfAssertFactories.optional(CostedReading.class)).isEmpty();
+        }
+        assertThat(graphQlRequests(READINGS_FIELD)).hasSize(1);
+    }
+
+    @Test
+    void getCostedConsumption_unparseablePage_keepsTheReadingsAndIdentifiersOutOfTheFailureAndTheLog() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD,
+                    createReadingsAnswer(null,
+                                         null,
+                                         createReadingNode("2026-12-03T22:00:00+00:00", "3.083", createCostLine("EV Low Rate", "1.97333", "9.9")),
+                                         createReadingNode("2026-12-03T22:30:00+00:00", "1.9x03", createCostLine("EV Low Rate", "1.23334", "9.9"))));
+
+        try (LogCapture connectorLog = LogCapture.capture(OctopusEnergyImpl.class, Level.DEBUG);
+             LogCapture restLog = LogCapture.capture(RestClients.class, Level.DEBUG);
+             OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).failsWithin(Duration.ZERO)
+                                .withThrowableThat()
+                                .satisfies(failure -> {
+                                    assertThat(getCausalChain(failure)).extracting(Throwable::getMessage)
+                                                                       .contains("Octopus' GraphQL answer cannot be read at "
+                                                                                 + "data.account.properties[0].measurements.edges[1].node.value");
+                                    assertCausalChainOmits(failure, "1.9x03", "3.083", "1.97333", "22:00", MPAN, ACCOUNT_ID);
+                                });
+            assertLinesOmit(connectorLog, restLog, "1.9x03", "3.083", "1.97333", "22:00", MPAN, ACCOUNT_ID);
+        }
+    }
+
+    @Test
+    void concurrentCalls_shareOneTokenRequest() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+        List<PendingCall> pendingCalls = stubDeferredCalls(httpClient);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            clock.tick();
+
+            assertThat(answerPendingGraphQlCalls(pendingCalls)).containsExactlyInAnyOrder(TOKEN_FIELD, READINGS_FIELD, READINGS_FIELD);
+            assertThat(readings).succeedsWithin(Duration.ZERO);
+            assertThat(latestReading).succeedsWithin(Duration.ZERO);
+        }
+    }
+
+    @Test
+    void tokenRejectedWhileItsRenewalRuns_waitsForThatRenewal() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN), createTokenAnswer(RENEWED_TOKEN));
+        stubGraphQl(READINGS_FIELD, createErrorsAnswer(OK_200, "KT-CT-1139"), createErrorsAnswer(OK_200, "KT-CT-1139"), READINGS_ANSWER);
+        List<PendingCall> pendingCalls = stubDeferredCalls(httpClient);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            clock.tick();
+            assertThat(answerPendingGraphQlCalls(pendingCalls)).containsExactlyInAnyOrder(TOKEN_FIELD, READINGS_FIELD, READINGS_FIELD);
+
+            clock.tick();
+            assertThat(pendingCalls).singleElement().satisfies(pendingCall -> assertThat(graphQlFieldOf(pendingCall.request())).isEqualTo(TOKEN_FIELD));
+            PendingCall renewal = pendingCalls.removeFirst();
+            renewal.respond(requireNonNull(answerGraphQl(renewal.request())));
+            assertThat(pendingCalls).hasSize(2)
+                                    .allSatisfy(pendingCall -> assertThat(pendingCall.request().header(AUTHORIZATION)).isEqualTo(RENEWED_TOKEN));
+            assertThat(answerPendingGraphQlCalls(pendingCalls)).containsExactly(READINGS_FIELD, READINGS_FIELD);
+
+            assertThat(readings).succeedsWithin(Duration.ZERO);
+            assertThat(latestReading).succeedsWithin(Duration.ZERO);
+        }
+    }
+
+    @Test
+    void laterCalls_reuseTheTokenUntilTheRenewalMarginBeforeItsExpiry_andThenObtainANewOne() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN), createTokenAnswer(RENEWED_TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> firstReadings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.setTimeAndTick(NOW.plus(TOKEN_LIFETIME).minus(KrakenGraphQlCalls.TOKEN_RENEWAL_MARGIN).minusNanos(1));
+            CompletableFuture<List<CostedReading>> secondReadings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+            assertThat(graphQlRequests(TOKEN_FIELD)).hasSize(1);
+
+            clock.setTimeAndTick(NOW.plus(TOKEN_LIFETIME).minus(KrakenGraphQlCalls.TOKEN_RENEWAL_MARGIN));
+            CompletableFuture<List<CostedReading>> thirdReadings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(List.of(firstReadings, secondReadings, thirdReadings)).allSatisfy(readings -> assertThat(readings).succeedsWithin(Duration.ZERO));
+        }
+        assertThat(graphQlRequests(TOKEN_FIELD)).hasSize(2);
+        assertThat(graphQlRequests(READINGS_FIELD)).extracting(request -> request.header(AUTHORIZATION))
+                                                   .containsExactly(TOKEN, TOKEN, RENEWED_TOKEN);
+    }
+
+    @Test
+    void failedTokenRequest_isNotReused() {
+        stubGraphQl(TOKEN_FIELD, createErrorsAnswer(OK_200, "KT-CT-1139"), createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> refusedReadings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+            assertThat(refusedReadings).failsWithin(Duration.ZERO)
+                                       .withThrowableThat()
+                                       .satisfies(failure -> assertThat(getCausalChain(failure)).hasAtLeastOneElementOfType(KrakenGraphQlException.class));
+
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+            assertThat(readings).succeedsWithin(Duration.ZERO);
+        }
+        assertThat(graphQlRequests(TOKEN_FIELD)).hasSize(2);
+        assertThat(graphQlRequests(READINGS_FIELD)).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {OK_200, BAD_REQUEST_400})
+    void rejectedToken_isRenewedOnce_andTheQuerySentAgain(int status) {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN), createTokenAnswer(RENEWED_TOKEN));
+        stubGraphQl(READINGS_FIELD, createErrorsAnswer(status, "KT-CT-1143"), READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).succeedsWithin(Duration.ZERO).asInstanceOf(InstanceOfAssertFactories.list(CostedReading.class)).hasSize(2);
+        }
+        assertThat(graphQlRequests(READINGS_FIELD)).extracting(request -> request.header(AUTHORIZATION)).containsExactly(TOKEN, RENEWED_TOKEN);
+    }
+
+    @Test
+    void tokenRejectedAgainAfterRenewal_failsTheQuery_withoutAThirdAttempt() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN), createTokenAnswer(RENEWED_TOKEN));
+        stubGraphQl(READINGS_FIELD, createErrorsAnswer(OK_200, "KT-CT-1139"));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).failsWithin(Duration.ZERO)
+                                .withThrowableThat()
+                                .satisfies(failure -> assertThat(findInCausalChain(failure, KrakenGraphQlException.class))
+                                        .hasValueSatisfying(exception -> assertThat(exception.errorCode()).isEqualTo("KT-CT-1139")));
+        }
+        assertThat(graphQlRequests(TOKEN_FIELD)).hasSize(2);
+        assertThat(graphQlRequests(READINGS_FIELD)).hasSize(2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {OK_200, BAD_REQUEST_400})
+    void errorsAnswer_failsTheCallWithTheErrorCode_andReportsNoUpstreamFailure(int status) {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, createErrorsAnswer(status, "KT-CT-4321"));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).failsWithin(Duration.ZERO)
+                                .withThrowableThat()
+                                .satisfies(failure -> {
+                                    assertThat(findInCausalChain(failure, KrakenGraphQlException.class))
+                                            .hasValueSatisfying(exception -> assertThat(exception.errorCode()).isEqualTo("KT-CT-4321"));
+                                    assertCausalChainOmits(failure, ACCOUNT_ID, MPAN, TOKEN, API_KEY);
+                                });
+        }
+        clock.tick();
+
+        assertThat(graphQlRequests(READINGS_FIELD)).hasSize(1);
+        assertThat(healthHandler.failures()).isEmpty();
+    }
+
+    @Test
+    void badRequestWithoutAGraphQlAnswer_failsTheCallWithTheResponse() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, new GraphQlAnswer(BAD_REQUEST_400, "<html>bad request</html>"));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).failsWithin(Duration.ZERO)
+                                .withThrowableThat()
+                                .satisfies(failure -> {
+                                    assertThat(getCausalChain(failure)).doesNotHaveAnyElementsOfTypes(KrakenGraphQlException.class);
+                                    assertThat(HttpResponseException.findIn(failure)).hasValueSatisfying(
+                                            response -> assertThat(response.statusCode()).isEqualTo(BAD_REQUEST_400));
+                                });
+        }
+    }
+
+    @Test
+    void serverError_isReportedAsAnUpstreamFailure() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, new GraphQlAnswer(SERVICE_UNAVAILABLE_503, "{\"detail\": \"service unavailable\"}"));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).isCompletedExceptionally();
+        }
+        clock.tick();
+
+        assertThat(healthHandler.failures()).singleElement().satisfies(failure -> assertThat(failure).contains("Response code 503"));
+    }
+
+    @Test
+    void networkFailure_isReportedAsAnUpstreamFailure_withoutThePersonalValues() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+            assertThat(readings).succeedsWithin(Duration.ZERO);
+            lenient().doAnswer(invocation -> createFailingCall(invocation.getArgument(0))).when(httpClient).newCall(any());
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            clock.tick();
+
+            assertThat(latestReading).failsWithin(Duration.ZERO)
+                                     .withThrowableThat()
+                                     .satisfies(failure -> {
+                                         assertThat(getCausalChain(failure)).hasAtLeastOneElementOfType(IOException.class)
+                                                                            .doesNotHaveAnyElementsOfTypes(KrakenGraphQlException.class);
+                                         assertCausalChainOmits(failure, ACCOUNT_ID, MPAN, API_KEY, TOKEN);
+                                     });
+        }
+        clock.tick();
+
+        assertThat(healthHandler.failures()).singleElement().satisfies(failure -> assertThat(failure).doesNotContain(ACCOUNT_ID, MPAN));
+    }
+
+    @Test
+    void graphQlFailures_leaveTheAuthenticationStateAlone() {
+        stubGet(ACCOUNT_URL, """
+                             {"properties": []}
+                             """);
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        List<AuthState> observedStates = new ArrayList<>();
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            account.subscribeToAuthState(observedStates::add);
+            assertThat(account.getAccount()).succeedsWithin(Duration.ZERO);
+            for (GraphQlAnswer failingAnswer : List.of(createErrorsAnswer(OK_200, "KT-CT-4321"),
+                                                       new GraphQlAnswer(SERVICE_UNAVAILABLE_503, "{}"),
+                                                       new GraphQlAnswer(UNAUTHORIZED_401, "{}"))) {
+                stubGraphQl(READINGS_FIELD, failingAnswer);
+                CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+                clock.tick();
+
+                assertThat(readings).isCompletedExceptionally();
+            }
+        }
+
+        assertThat(observedStates).last().isInstanceOf(AuthState.Success.class);
+    }
+
+    @Test
+    void graphQlCalls_keepTheKeyTheTokenAndThePersonalValuesOutOfTheLog() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD,
+                    createReadingsAnswer(NEXT_PAGE_CURSOR,
+                                         null,
+                                         createReadingNode("2026-12-03T22:00:00+00:00", "3.083", createCostLine("EV Low Rate", "1.97333", "9.9"))),
+                    READINGS_ANSWER,
+                    READINGS_ANSWER,
+                    createErrorsAnswer(OK_200, "KT-CT-4321"));
+
+        try (LogCapture connectorLog = LogCapture.capture(OctopusEnergyImpl.class, Level.DEBUG);
+             LogCapture restLog = LogCapture.capture(RestClients.class, Level.DEBUG);
+             OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            clock.tick();
+            assertThat(readings).succeedsWithin(Duration.ZERO);
+            assertThat(latestReading).succeedsWithin(Duration.ZERO);
+            CompletableFuture<List<CostedReading>> refusedReadings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(refusedReadings).failsWithin(Duration.ZERO)
+                                       .withThrowableThat()
+                                       .satisfies(failure -> {
+                                           assertThat(getCausalChain(failure)).hasAtLeastOneElementOfType(KrakenGraphQlException.class);
+                                           assertCausalChainOmits(failure, ACCOUNT_ID, MPAN, API_KEY, TOKEN);
+                                       });
+            assertLinesOmit(connectorLog, restLog, ACCOUNT_ID, MPAN, API_KEY, TOKEN, "22:00", "22:30", "3.083", "1.97333", NEXT_PAGE_CURSOR);
+        }
+    }
+
+    @Test
+    void everyGraphQlCallPath_routesThroughTheRetryExecutor() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            account.getLatestCostedReading(MPAN, READINGS_FROM);
+            clock.tick();
+        }
+
+        assertThat(retryExecutor.operationNames()).containsExactlyInAnyOrder(OctopusEnergyImpl.TOKEN_OPERATION_NAME,
+                                                                             OctopusEnergyImpl.COSTED_CONSUMPTION_OPERATION_NAME,
+                                                                             OctopusEnergyImpl.LATEST_COSTED_READING_OPERATION_NAME);
+    }
+
+    private void stubGraphQl(String field, GraphQlAnswer... answers) {
+        graphQlAnswersByField.put(field, new ArrayList<>(List.of(answers)));
+    }
+
+    /// Responds to the calls in `pendingCalls`, in list order, with the answer that [#stubGraphQl] set for each call's field, until the list is empty. The
+    /// list includes each call that [OctopusEnergyImpl] makes after one of these responses.
+    ///
+    /// @return the field of each call to which this method responded, in the order of the responses
+    private List<String> answerPendingGraphQlCalls(List<PendingCall> pendingCalls) {
+        List<String> answeredFields = new ArrayList<>();
+        while (!pendingCalls.isEmpty()) {
+            PendingCall pendingCall = pendingCalls.removeFirst();
+            answeredFields.add(graphQlFieldOf(pendingCall.request()));
+            pendingCall.respond(requireNonNull(answerGraphQl(pendingCall.request())));
+        }
+        return answeredFields;
+    }
+
+    /// Builds a response to `request` from the next answer that [#stubGraphQl] set for the GraphQL field that the query of `request` selects. Once a single
+    /// answer remains, every later request for that field receives that answer.
+    ///
+    /// @return the response; `null`, which leaves the call pending, when no answer is set for the field
+    private @Nullable Response answerGraphQl(Request request) {
+        List<GraphQlAnswer> answers = graphQlAnswersByField.get(graphQlFieldOf(request));
+        if (answers == null) {
+            return null;
+        }
+        GraphQlAnswer answer = answers.size() > 1 ? answers.removeFirst() : answers.getFirst();
+        return response(request, answer.status(), answer.body());
+    }
+
+    private List<Request> graphQlRequests(String field) {
+        return requestLog.stream().filter(request -> request.url().toString().equals(KrakenGraphQlCalls.GRAPHQL_URL))
+                         .filter(request -> graphQlFieldOf(request).equals(field))
+                         .toList();
+    }
+
+    private static String graphQlFieldOf(Request request) {
+        String query = Json.parse(bodyOf(request)).path("query").asText();
+        return GRAPHQL_FIELDS.stream().filter(field -> query.contains(field + '(')).findFirst().orElseThrow();
+    }
+
+    private static GraphQlAnswer createTokenAnswer(String jwt) {
+        return new GraphQlAnswer(OK_200, """
+                                         {"data": {"obtainKrakenToken": {"token": "%s"}}}
+                                         """.formatted(jwt));
+    }
+
+    /// Creates an answer with HTTP status `status` and a single error, whose message quotes [#ACCOUNT_ID] and whose `extensions.errorCode` is `errorCode`.
+    private static GraphQlAnswer createErrorsAnswer(int status, String errorCode) {
+        return new GraphQlAnswer(status, """
+                                         {"data": null,
+                                          "errors": [{"message": "Unable to read account %s", "extensions": {"errorCode": "%s"}}]}
+                                         """.formatted(ACCOUNT_ID, errorCode));
+    }
+
+    /// @param nextPageCursor     the `endCursor` of a page with a next page; `null` for the last page
+    /// @param previousPageCursor the `startCursor` of a page with a previous page; `null` for the first page
+    /// @param nodesJson          the JSON object of each reading on the page
+    private static GraphQlAnswer createReadingsAnswer(@Nullable String nextPageCursor, @Nullable String previousPageCursor, String... nodesJson) {
+        return new GraphQlAnswer(OK_200, """
+                                         {"data": {"account": {"properties": [{"measurements": {
+                                           "pageInfo": {"hasNextPage": %s, "endCursor": %s, "hasPreviousPage": %s, "startCursor": %s},
+                                           "edges": [%s]}}]}}}
+                                         """.formatted(nextPageCursor != null,
+                                                       createJsonString(nextPageCursor),
+                                                       previousPageCursor != null,
+                                                       createJsonString(previousPageCursor),
+                                                       Arrays.stream(nodesJson).map(node -> "{\"node\": " + node + '}').collect(joining(", "))));
+    }
+
+    /// @param text the string to write as a JSON string; `null` for a JSON `null`
+    private static String createJsonString(@Nullable String text) {
+        return text == null ? "null" : '"' + text + '"';
+    }
+
+    /// @param linesJson the JSON object of each cost line of the reading
+    private static String createReadingNode(String start, String kWh, String... linesJson) {
+        return """
+               {"value": "%s", "startAt": "%s", "endAt": "%s", "metaData": {"statistics": [%s]}}"""
+                .formatted(kWh, start, OffsetDateTime.parse(start).plusMinutes(30).format(OCTOPUS_DATE_TIME), String.join(", ", linesJson));
+    }
+
+    private static String createCostLine(String label, String kWh, String unitPrice) {
+        return """
+               {"type": "CONSUMPTION_COST", "label": "%s", "value": "%s", "costInclTax": {"pricePerUnit": {"amount": "%s"}}}"""
+                .formatted(label, kWh, unitPrice);
+    }
+
+    /// @return a JWT whose `exp` claim is `expiry`
+    private static String createJwt(Instant expiry) {
+        return KrakenJwts.createJwt("{\"sub\":\"kraken\",\"exp\":" + expiry.getEpochSecond() + '}');
+    }
+
+    private record GraphQlAnswer(int status, String body) {
+        private GraphQlAnswer {
+            checkArgument(status > 0, "status must be positive: %s", status);
+            checkNotNull(body);
+        }
+    }
+
     /// One of the [OctopusRegionService] methods that read a tariff's rates.
     private interface RatesCall {
         CompletableFuture<List<StandardUnitRate>> get(OctopusRegionService region, String productCode, String tariffCode, Instant from, Instant to);
+    }
+
+    /// One of the [OctopusAccountService] methods that read the costed readings of a meter point.
+    private interface CostedReadingsCall {
+        /// @param mpan the MPAN of the meter point; `null` for no meter point
+        // UnusedReturnValue: the one caller passes a meter point that the method rejects, so the method throws before it returns a future
+        @SuppressWarnings("UnusedReturnValue")
+        CompletableFuture<?> get(OctopusAccountService account, @Nullable String mpan);
     }
 }

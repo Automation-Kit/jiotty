@@ -13,6 +13,7 @@ import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.connector.octopusenergy.AccountProperty;
 import net.yudichev.jiotty.connector.octopusenergy.ConsumptionRow;
+import net.yudichev.jiotty.connector.octopusenergy.CostedReading;
 import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeter;
 import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeterPoint;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
@@ -1152,6 +1153,27 @@ class OctopusEnergyProviderServiceTest {
     }
 
     @Test
+    void queryCostedConsumption_passesTheRangeThrough() {
+        Instant from = Instant.parse("2026-12-03T00:00:00Z");
+        Instant lastSlotStart = Instant.parse("2026-12-03T23:30:00Z");
+        CompletableFuture<List<CostedReading>> readings = completedFuture(List.of());
+        when(accountService.getCostedConsumption(MPAN, from, lastSlotStart)).thenReturn(readings);
+        startWithAgileAPricesAndARefreshTime();
+
+        assertThat(service.queryCostedConsumption(MPAN, from, lastSlotStart)).isSameAs(readings);
+    }
+
+    @Test
+    void queryLatestCostedReading_searchesTheRecentReadingsWindowBackFromNow() {
+        CompletableFuture<Optional<CostedReading>> reading = completedFuture(Optional.empty());
+        startWithAgileAPricesAndARefreshTime();
+        Instant since = clock.currentInstant().minus(OctopusEnergyProviderService.RECENT_READINGS_SEARCH_WINDOW);
+        when(accountService.getLatestCostedReading(MPAN, since)).thenReturn(reading);
+
+        assertThat(service.queryLatestCostedReading(MPAN)).isSameAs(reading);
+    }
+
+    @Test
     void callBeforeTheFirstStart_throws() {
         assertThatThrownBy(() -> service.subscribeToPrices(_ -> {})).isInstanceOf(IllegalStateException.class).hasMessageEndingWith("is not started");
         assertThatThrownBy(() -> service.getPrices()).isInstanceOf(IllegalStateException.class).hasMessageEndingWith("is not started");
@@ -1177,6 +1199,8 @@ class OctopusEnergyProviderServiceTest {
                          arguments("queryStandingCharges", query(service -> service.queryStandingCharges(AGILE_PRODUCT, AGILE_TARIFF_A, day, day))),
                          arguments("queryProducts", query(service -> service.queryProducts(day))),
                          arguments("queryProductDetails", query(service -> service.queryProductDetails(AGILE_PRODUCT))),
+                         arguments("queryCostedConsumption", query(service -> service.queryCostedConsumption(MPAN, day, day))),
+                         arguments("queryLatestCostedReading", query(service -> service.queryLatestCostedReading(MPAN))),
                          arguments("latestConsumptionInstant", query(service -> service.latestConsumptionInstant(MPAN, METER_SERIAL))));
     }
 

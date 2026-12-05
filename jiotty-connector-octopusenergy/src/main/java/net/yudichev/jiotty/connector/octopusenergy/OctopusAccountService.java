@@ -5,6 +5,7 @@ import net.yudichev.jiotty.common.security.AuthState;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -27,4 +28,17 @@ public interface OctopusAccountService extends Closeable {
 
     /// Returns half-hourly consumption rows for the given `(mpan, meterSerial)` over `[from, to]`. Auth uses this handle's stored credentials.
     CompletableFuture<List<ConsumptionRow>> getConsumption(String mpan, String meterSerial, Instant from, Instant to);
+
+    /// Fetches the half-hourly readings of the meter point `mpan` that start in `[from, lastSlotStart]`, each with the prices that Octopus charged for its
+    /// energy. Octopus price readings only on some tariffs, such as Intelligent Octopus Go. The outcome leaves the state that [#subscribeToAuthState]
+    /// delivers unchanged.
+    ///
+    /// @return the readings in time order
+    CompletableFuture<List<CostedReading>> getCostedConsumption(String mpan, Instant from, Instant lastSlotStart);
+
+    /// Fetches the latest half-hourly reading of the meter point `mpan` that starts at or after `since` and that Octopus have priced. The outcome leaves the
+    /// state that [#subscribeToAuthState] delivers unchanged.
+    ///
+    /// @return the reading; empty when Octopus have priced no reading since `since`
+    CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since);
 }

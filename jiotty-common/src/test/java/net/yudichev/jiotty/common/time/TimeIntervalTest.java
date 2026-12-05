@@ -11,6 +11,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TimeIntervalTest {
     @Test
+    void anEmptyIntervalIsAllowed() {
+        assertThat(interval("01:00:00", "01:00:00").isEmpty()).isTrue();
+    }
+
+    @Test
+    void anIntervalEndingBeforeItStartsIsRejected() {
+        assertThatThrownBy(() -> interval("01:00:00", "00:59:59")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void isWhollyAfter() {
         var oneToTwoHours = interval("01:00:00", "02:00:00");
         assertThat(oneToTwoHours.isWhollyAfter(interval("00:00:00", "00:59:00"))).isTrue();

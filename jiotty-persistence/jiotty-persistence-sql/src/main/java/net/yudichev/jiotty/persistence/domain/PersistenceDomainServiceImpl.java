@@ -11,6 +11,7 @@ import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
+import net.yudichev.jiotty.persistence.db.SqlFailures;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -26,6 +27,7 @@ import java.util.Map;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOMAIN_PREFIX_PLACEHOLDER;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainModule.Dependency;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainModule.PoolName;
@@ -33,6 +35,10 @@ import static net.yudichev.jiotty.persistence.domain.PersistenceDomainModule.Poo
 /// A [PersistenceDomainService] that owns one connection pool and panics the application through [ApplicationLifecycleControl#panic(String, Throwable)]
 /// when creating the pool or a domain's schema step fails. Its executor, on which it runs every schema step, is the one that
 /// [PersistenceDomainModule.Builder#setExecutor(BindingSpec)] sets.
+///
+/// When a schema step fails with an [SQLException] in its causal chain, the cause passed to [ApplicationLifecycleControl#panic(String, Throwable)] is the
+/// result of [SqlFailures#withoutDatabaseMessage] for the first [SQLException] in the chain. Each later connection request on a [PersistenceDomainHandle]
+/// of the domain fails with that cause.
 // LoggingSimilarMessage — every SQL-execution helper logs the resolved statement with the same "Executing" debug line by convention
 @SuppressWarnings({"JDBCPrepareStatementWithNonConstantString", "LoggingSimilarMessage"})
 public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent implements PersistenceDomainService {
@@ -151,8 +157,9 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
             ensureDomainReadySync(readyPool, config, readyStep);
             return new DomainOutcome(config.schemaVersion(), null);
         } catch (RuntimeException e) {
-            applicationLifecycleControl.panic("Persistence domain " + config.domain().name() + " failed to initialise", e);
-            return new DomainOutcome(config.schemaVersion(), e);
+            RuntimeException failure = withoutDatabaseMessage(e);
+            applicationLifecycleControl.panic("Persistence domain " + config.domain().name() + " failed to initialise", failure);
+            return new DomainOutcome(config.schemaVersion(), failure);
         }
     }
 
@@ -267,6 +274,13 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
             int rows = stmt.executeUpdate();
             checkState(rows == expectedRowsUpdated, "rows updated expected %s but was %s in %s", expectedRowsUpdated, rows, sql);
         }
+    }
+
+    /// @return one of:
+    /// - `failure`, when its causal chain holds no [SQLException]
+    /// - otherwise, the result of [SqlFailures#withoutDatabaseMessage] for the first [SQLException] in the chain
+    private static RuntimeException withoutDatabaseMessage(RuntimeException failure) {
+        return findInCausalChain(failure, SQLException.class).map(SqlFailures::withoutDatabaseMessage).orElse(failure);
     }
 
     @FunctionalInterface

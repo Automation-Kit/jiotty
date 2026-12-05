@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOMAIN_PREFIX_PLACEHOLDER;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -34,6 +35,14 @@ class PersistenceDomainServiceImplTest {
     private static final String DELETE_META_ROW_SQL = "DELETE FROM " + PersistenceDomainServiceImpl.META_TABLE + " WHERE domain_name='%DOMAIN%';";
     private static final String SELECT_COLUMN_EXISTS_SQL =
             "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=? AND column_name=?";
+    /// A stored value that the message of a database error quotes.
+    private static final String ROW_VALUE = "u-row-7f3a";
+    /// Statements that create a table, insert two rows holding [#ROW_VALUE], and then create a unique index on the table's column. The last statement fails
+    /// on a unique violation, and the detail of the error quotes [#ROW_VALUE].
+    private static final List<String> DUPLICATE_ROWS_UNIQUE_INDEX_SQL =
+            List.of("CREATE TABLE " + DOMAIN_PREFIX_PLACEHOLDER + "sample (name text);",
+                    "INSERT INTO " + DOMAIN_PREFIX_PLACEHOLDER + "sample VALUES ('" + ROW_VALUE + "'), ('" + ROW_VALUE + "');",
+                    "CREATE UNIQUE INDEX " + DOMAIN_PREFIX_PLACEHOLDER + "sample_name ON " + DOMAIN_PREFIX_PLACEHOLDER + "sample (name);");
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
 
@@ -151,12 +160,12 @@ class PersistenceDomainServiceImplTest {
         var config = new PersistenceDomainConfig(domain, 1, List.of(CREATE_SAMPLE_TABLE_SQL), PersistenceDomainMigrator.FAIL_ON_MIGRATION);
 
         PersistenceDomainHandle handle = service.ensureDomainReady(config, (_, _) -> {
-            throw new SQLException("step failed");
+            throw new SQLException("step failed", "42P07");
         });
         clock.tick();
 
-        assertRefuses(handle, SQLException.class);
-        assertThat(panicCauses).singleElement().satisfies(cause -> assertThat(cause).hasRootCauseMessage("step failed"));
+        assertRefuses(handle, RuntimeException.class);
+        assertThat(panicCauses).singleElement().satisfies(cause -> assertThat(cause).hasMessage("SQLState 42P07"));
         assertThat(postgres.schemaVersionStored(domain.name())).isFalse();
         assertThat(postgres.tableExists(domain.prefix() + "sample")).isFalse();
     }
@@ -208,9 +217,33 @@ class PersistenceDomainServiceImplTest {
         PersistenceDomainHandle secondHandle = service.ensureDomainReady(config, this::recordReadyStep);
         clock.tick();
 
-        assertRefuses(secondHandle, SQLException.class);
+        assertRefuses(secondHandle, RuntimeException.class);
         assertThat(readyStepRuns).isEmpty();
         assertThat(panicCauses).hasSize(1);
+    }
+
+    /// The detail of a Postgres error can quote the values of a row that the failing schema statement reads. The cause with which the application panics has
+    /// `SQLState` followed by the SQL state as its message, and the stack trace of the database error. The message of the failure of a connection request
+    /// on the domain's handle contains the SQL state and not [#ROW_VALUE].
+    @Test
+    void schemaStatementFailureQuotingARow_isReportedByItsSqlStateAlone() {
+        var config = new PersistenceDomainConfig(new PersistenceDomain("quoting_failure_domain"),
+                                                 1,
+                                                 DUPLICATE_ROWS_UNIQUE_INDEX_SQL,
+                                                 PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+
+        PersistenceDomainHandle handle = service.ensureDomainReady(config);
+        clock.tick();
+
+        assertThat(panicCauses).singleElement().satisfies(cause -> {
+            assertThat(cause).hasMessage("SQLState 23505").hasNoCause();
+            assertThat(cause.getStackTrace()).as("the stack trace of the database error").isNotEmpty();
+        });
+        CompletableFuture<Connection> attempt = executor.submit(handle::getConnection);
+        clock.tick();
+        assertThat(attempt).failsWithin(Duration.ZERO)
+                           .withThrowableOfType(Exception.class)
+                           .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains("SQLState 23505").doesNotContain(ROW_VALUE));
     }
 
     @Test

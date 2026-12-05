@@ -1,6 +1,8 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.reflect.TypeToken;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.inject.BindingAnnotation;
@@ -14,6 +16,7 @@ import net.yudichev.jiotty.common.lang.Append;
 import net.yudichev.jiotty.common.lang.BaseIdempotentCloseable;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.ConcurrentDeduplicatingConsumer;
+import net.yudichev.jiotty.common.lang.MutableReference;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.misc.UpstreamGoneException;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
@@ -22,10 +25,14 @@ import net.yudichev.jiotty.common.observer.ObservableValue;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.security.AuthState;
+import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
+import net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.KrakenToken;
+import net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ReadingsPageCursors;
 import okhttp3.Call;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -42,6 +49,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -49,6 +57,7 @@ import java.util.function.Supplier;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.io.BaseEncoding.base64;
+import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static java.lang.Math.toIntExact;
 import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
@@ -57,6 +66,7 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.util.concurrent.CompletableFuture.failedFuture;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
 import static net.yudichev.jiotty.common.misc.SharedUpstreamOutage.indicatesTransientSharedOutage;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
@@ -64,9 +74,27 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.rest.RestClients.DEFAULT_CALL_RETRY_COUNT;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
 import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
+import static net.yudichev.jiotty.common.rest.RestClients.forEachPage;
 import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.paginate;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ACCOUNT_NUMBER_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.AFTER_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.API_KEY_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.BEFORE_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.END_AT_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ERROR_CODE_EXTRACTOR;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.GRAPHQL_URL;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.LATEST_READINGS_QUERY;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.MPAN_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.OBTAIN_TOKEN_MUTATION;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.READINGS_LOGGABLE_URL;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.READINGS_QUERY;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.START_AT_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.TOKEN_LOGGABLE_URL;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.createRequestBody;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.readReadingsPage;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.toKrakenGraphQlFailure;
 
 /// [Guide 1](https://octopus.energy/blog/agile-smart-home-diy/), [Guide 2](https://www.guylipman.com/octopus/api_guide.html)
 // WeakerAccess: public outer surface; see java-style "internal APIs on non-public types" rule (applies even though this class is public).
@@ -83,6 +111,12 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     static final int MAX_PAGE_SIZE = 25_000;
     @VisibleForTesting
     static final String STANDARD_UNIT_RATES_PATH = "standard-unit-rates/";
+    @VisibleForTesting
+    static final String TOKEN_OPERATION_NAME = "obtain Octopus Kraken token";
+    @VisibleForTesting
+    static final String COSTED_CONSUMPTION_OPERATION_NAME = "get Octopus costed consumption";
+    @VisibleForTesting
+    static final String LATEST_COSTED_READING_OPERATION_NAME = "get Octopus latest costed reading";
     private static final HttpUrl API_URL = HttpUrl.get(BASE_URL);
     /// The number of products that [RestClients#paginate] sizes its list for on a `/products/` fetch; a larger number costs only unused capacity.
     private static final int EXPECTED_PRODUCT_COUNT = 265;
@@ -102,6 +136,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     private final RetryableOperationExecutor retryableOperationExecutor;
     private final TaskFailureReporter taskFailureReporter;
     private final ExecutorFactory executorFactory;
+    private final CurrentDateTimeProvider timeProvider;
     /// The names of the operations that failed with an [UpstreamGoneException] and have not succeeded since.
     @GuardedBy("executor")
     private final Set<String> activeGoneOperationNames = new HashSet<>();
@@ -113,11 +148,13 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     public OctopusEnergyImpl(@Dependency UpstreamHealthHandler healthHandler,
                              @Dependency RetryableOperationExecutor retryableOperationExecutor,
                              TaskFailureReporter taskFailureReporter,
-                             ExecutorFactory executorFactory) {
+                             ExecutorFactory executorFactory,
+                             CurrentDateTimeProvider timeProvider) {
         this.healthHandler = checkNotNull(healthHandler);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
         this.executorFactory = checkNotNull(executorFactory);
+        this.timeProvider = checkNotNull(timeProvider);
     }
 
     @Override
@@ -397,11 +434,16 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                 (previous, next) -> previous.getClass() == next.getClass(), authState);
         private final String accountUrl;
         private final StringFormattable loggableAccountUrl;
+        private final RequestBody tokenRequestBody;
+        /// The token request that is running, or whose token is in use; `null` before the first request and once Octopus have rejected its token.
+        @GuardedBy("OctopusEnergyImpl.this.executor")
+        private @Nullable CompletableFuture<KrakenToken> tokenRequest;
 
         AccountServiceImpl(AccountKey key) {
             this.key = key;
             accountUrl = accountUrl(key.accountId());
             loggableAccountUrl = maskPersonalValues(accountUrl, key.accountId());
+            tokenRequestBody = createRequestBody(OBTAIN_TOKEN_MUTATION, ImmutableMap.of(API_KEY_VARIABLE, key.apiKey()));
         }
 
         @Override
@@ -429,7 +471,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
         @Override
         public CompletableFuture<List<ConsumptionRow>> getConsumption(String mpan, String meterSerial, Instant from, Instant to) {
-            checkArgument(mpan != null && !mpan.isBlank(), "mpan must be non-blank");
+            checkMpan(mpan);
             checkArgument(meterSerial != null && !meterSerial.isBlank(), "meterSerial must be non-blank");
             String url = consumptionUrl(mpan, meterSerial, from, to);
             // Half-hour slots — one row per slot.
@@ -476,11 +518,172 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         private Call authedGetCall(String url, StringFormattable loggableUrl) {
             return loggedCall(new Request.Builder()
                                       .url(url)
-                                      .header("Authorization",
+                                      .header(AUTHORIZATION,
                                               "Basic " + base64().encode(key.apiKey().getBytes(StandardCharsets.US_ASCII)))
                                       .get()
                                       .build(),
                               loggableUrl);
+        }
+
+        @Override
+        public CompletableFuture<List<CostedReading>> getCostedConsumption(String mpan, Instant from, Instant lastSlotStart) {
+            checkMpan(mpan);
+            checkArgument(!lastSlotStart.isBefore(from), "lastSlotStart must not be before from");
+            // Octopus list the readings that start before endAt, so endAt is the end of the last slot.
+            ImmutableMap<String, String> rangeValuesByVariableName = createReadingsVariables(mpan, from, lastSlotStart.plus(HALF_HOUR));
+            var readings = ImmutableList.<CostedReading>builderWithExpectedSize(expectedHalfHourCount(from, lastSlotStart));
+            return forEachPage((RequestBody body) -> queryReadings(COSTED_CONSUMPTION_OPERATION_NAME, body, readings::add),
+                               createRequestBody(READINGS_QUERY, rangeValuesByVariableName),
+                               _ -> {},
+                               cursors -> cursors.nextPageCursor()
+                                                 .map(cursor -> createRequestBody(READINGS_QUERY,
+                                                                                  withVariable(rangeValuesByVariableName, AFTER_VARIABLE, cursor))))
+                    .thenApply(_ -> readings.build());
+        }
+
+        /// Reads the pages from the latest back, and stops after the first page that holds a priced reading. A page lists its readings in time order, so the
+        /// last priced reading of that page is the latest.
+        @Override
+        public CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since) {
+            checkMpan(mpan);
+            ImmutableMap<String, String> rangeValuesByVariableName = createReadingsVariables(mpan, since, timeProvider.currentInstant());
+            // Written and read by one page's call at a time, as forEachPage reads each page after the previous one.
+            var latestCostedReading = new MutableReference<@Nullable CostedReading>();
+            return forEachPage((RequestBody body) -> queryReadings(LATEST_COSTED_READING_OPERATION_NAME,
+                                                                   body,
+                                                                   reading -> {
+                                                                       if (!reading.lines().isEmpty()) {
+                                                                           latestCostedReading.set(reading);
+                                                                       }
+                                                                   }),
+                               createRequestBody(LATEST_READINGS_QUERY, rangeValuesByVariableName),
+                               _ -> {},
+                               cursors -> latestCostedReading.get() != null
+                                          ? Optional.empty()
+                                          : cursors.previousPageCursor()
+                                                   .map(cursor -> createRequestBody(LATEST_READINGS_QUERY,
+                                                                                    withVariable(rangeValuesByVariableName, BEFORE_VARIABLE, cursor))))
+                    .thenApply(_ -> Optional.ofNullable(latestCostedReading.get()));
+        }
+
+        private static void checkMpan(String mpan) {
+            checkArgument(mpan != null && !mpan.isBlank(), "mpan must be non-blank");
+        }
+
+        /// @return the variables of a readings query for the meter point `mpan` and the readings that start in `[startAt, endAt)`
+        private ImmutableMap<String, String> createReadingsVariables(String mpan, Instant startAt, Instant endAt) {
+            return ImmutableMap.of(ACCOUNT_NUMBER_VARIABLE, key.accountId(),
+                                   MPAN_VARIABLE, mpan,
+                                   START_AT_VARIABLE, startAt.toString(),
+                                   END_AT_VARIABLE, endAt.toString());
+        }
+
+        private static ImmutableMap<String, String> withVariable(ImmutableMap<String, String> valuesByVariableName, String name, String value) {
+            return ImmutableMap.<String, String>builderWithExpectedSize(valuesByVariableName.size() + 1)
+                               .putAll(valuesByVariableName)
+                               .put(name, value)
+                               .buildOrThrow();
+        }
+
+        /// Sends the readings request `body` with this account's token. When Octopus reject the token, this method obtains a new token and sends the request
+        /// once more.
+        ///
+        /// @param readingSink receives each reading of the page that the answer holds, in time order
+        /// @return the cursors of the pages either side of the page that the answer holds
+        private CompletableFuture<ReadingsPageCursors> queryReadings(String operationName, RequestBody body, Consumer<? super CostedReading> readingSink) {
+            return currentToken().thenCompose(token -> postReadings(operationName, body, token, readingSink).exceptionallyCompose(
+                    failure -> isTokenRejection(failure)
+                               ? renewToken(token).thenCompose(renewedToken -> postReadings(operationName, body, renewedToken, readingSink))
+                               : failedFuture(failure)));
+        }
+
+        private CompletableFuture<KrakenToken> currentToken() {
+            return executor.submitOrFail(this::reuseOrRequestToken).thenCompose(request -> request);
+        }
+
+        private CompletableFuture<ReadingsPageCursors> postReadings(String operationName,
+                                                                    RequestBody body,
+                                                                    KrakenToken token,
+                                                                    Consumer<? super CostedReading> readingSink) {
+            return post(operationName,
+                        READINGS_LOGGABLE_URL,
+                        body,
+                        token,
+                        (readingsOperationName, answer) -> readReadingsPage(readingsOperationName, answer, readingSink));
+        }
+
+        private static boolean isTokenRejection(Throwable failure) {
+            return findInCausalChain(failure, KrakenGraphQlException.class).filter(KrakenGraphQlException::isTokenRejection).isPresent();
+        }
+
+        /// Discards the token request whose token is `rejectedToken`, so that later requests obtain a new token.
+        ///
+        /// @return a new token request, or the token request that has already replaced the request whose token is `rejectedToken`
+        private CompletableFuture<KrakenToken> renewToken(KrakenToken rejectedToken) {
+            return executor.submitOrFail(() -> {
+                CompletableFuture<KrakenToken> request = tokenRequest;
+                assert request != null : "a token request is in use once a query has been sent with its token";
+                if (obtainedToken(request) == rejectedToken) {
+                    tokenRequest = null;
+                }
+                return reuseOrRequestToken();
+            }).thenCompose(request -> request);
+        }
+
+        /// @return the latest token request, if that request is running or the current time is before its token's [KrakenToken#renewalTime()]; otherwise a
+        ///         new token request, which becomes the latest token request
+        private CompletableFuture<KrakenToken> reuseOrRequestToken() {
+            CompletableFuture<KrakenToken> request = tokenRequest;
+            if (request != null) {
+                KrakenToken token = obtainedToken(request);
+                if (!request.isDone() || token != null && timeProvider.currentInstant().isBefore(token.renewalTime())) {
+                    return request;
+                }
+            }
+            CompletableFuture<KrakenToken> newRequest = post(TOKEN_OPERATION_NAME,
+                                                             TOKEN_LOGGABLE_URL,
+                                                             tokenRequestBody,
+                                                             null,
+                                                             KrakenGraphQlCalls::readToken);
+            tokenRequest = newRequest;
+            return newRequest;
+        }
+
+        /// @return the token that `request` obtained; `null` while `request` runs, and once it has failed or been cancelled
+        private static @Nullable KrakenToken obtainedToken(CompletableFuture<KrakenToken> request) {
+            return switch (request.state()) {
+                case SUCCESS -> request.resultNow();
+                case RUNNING, FAILED, CANCELLED -> null;
+            };
+        }
+
+        /// Sends the GraphQL request `body` through [OctopusEnergyImpl#reportingHealth(String, Supplier)], skipping [#updateAuthStateFromOutcome].
+        ///
+        /// @param <T>          the type of the value that `answerReader` reads
+        /// @param token        authenticates the request; `null` for the request that obtains a token
+        /// @param answerReader reads the call's value from `operationName` and the text of the answer that Octopus send
+        private <T> CompletableFuture<T> post(String operationName,
+                                              StringFormattable loggableUrl,
+                                              RequestBody body,
+                                              @Nullable KrakenToken token,
+                                              BiFunction<String, String, T> answerReader) {
+            return reportingHealth(operationName,
+                                   () -> callSuppressingResponseBody(createGraphQlCall(body, token, loggableUrl),
+                                                                     Function.identity(),
+                                                                     DEFAULT_CALL_RETRY_COUNT,
+                                                                     loggableUrl,
+                                                                     ERROR_CODE_EXTRACTOR)
+                                           .exceptionallyCompose(failure -> failedFuture(toKrakenGraphQlFailure(operationName, failure)))
+                                           .thenApply(answer -> answerReader.apply(operationName, answer)));
+        }
+
+        /// @param token authenticates the request; `null` for the request that obtains a token
+        private Call createGraphQlCall(RequestBody body, @Nullable KrakenToken token, StringFormattable loggableUrl) {
+            Request.Builder requestBuilder = new Request.Builder().url(GRAPHQL_URL).post(body);
+            if (token != null) {
+                requestBuilder.header(AUTHORIZATION, token.value());
+            }
+            return loggedCall(requestBuilder.build(), loggableUrl);
         }
 
         @Override

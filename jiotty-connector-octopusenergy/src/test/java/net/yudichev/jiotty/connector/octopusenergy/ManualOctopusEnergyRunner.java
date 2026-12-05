@@ -4,6 +4,7 @@ import net.yudichev.jiotty.common.async.ExecutorFactoryImpl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.time.TimeProvider;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -19,7 +20,8 @@ final class ManualOctopusEnergyRunner {
     static final OctopusEnergyImpl oe = new OctopusEnergyImpl(UpstreamHealthHandler.NO_OP,
                                                               RetryableOperationExecutor.noRetries(),
                                                               new ListenerBackedTaskExceptionHandlerRegistry(),
-                                                              new ExecutorFactoryImpl());
+                                                              new ExecutorFactoryImpl(),
+                                                              new TimeProvider());
 
     static void main(String[] args) {
         // args: [0]=accountId, [1]=apiKey, [2]=productCode, [3]=tariffCode (e.g. "E-1R-AGILE-23-12-06-A")
@@ -47,6 +49,7 @@ final class ManualOctopusEnergyRunner {
                     rows.forEach(row -> System.out.println("  mpan=" + row.mpan() + " serial=" + row.meterSerial()));
                     // Exercise the consumption endpoint against the first meter (if any).
                     rows.forEach(row -> getConsumption(account, row));
+                    rows.forEach(row -> getCostedConsumption(account, row.mpan()));
                 } else {
                     throwable.printStackTrace();
                 }
@@ -110,6 +113,32 @@ final class ManualOctopusEnergyRunner {
                        throwable.printStackTrace();
                    }
                });
+    }
+
+    /// Prints the start, the kWh and the cost lines of each reading of the last two days, and the start of the latest reading of the last 14 days that
+    /// Octopus have priced. It prints the fields directly, because the string of a [CostedReading] holds only its number of lines.
+    private static void getCostedConsumption(OctopusAccountService account, String mpan) {
+        Instant lastSlotStart = Instant.now().truncatedTo(ChronoUnit.DAYS).minus(30, ChronoUnit.MINUTES);
+        account.getCostedConsumption(mpan, lastSlotStart.minus(2, ChronoUnit.DAYS), lastSlotStart).whenComplete((readings, throwable) -> {
+            if (readings != null) {
+                System.out.println("COSTED READINGS (" + readings.size() + "):");
+                readings.forEach(reading -> System.out.println("  " + reading.start() + ' ' + reading.kWh() + " kWh "
+                                                               + reading.lines().stream().map(ManualOctopusEnergyRunner::describe).toList()));
+            } else {
+                throwable.printStackTrace();
+            }
+        });
+        account.getLatestCostedReading(mpan, Instant.now().minus(14, ChronoUnit.DAYS)).whenComplete((reading, throwable) -> {
+            if (throwable == null) {
+                System.out.println("LATEST COSTED READING: " + reading.map(CostedReading::start));
+            } else {
+                throwable.printStackTrace();
+            }
+        });
+    }
+
+    private static String describe(CostLine line) {
+        return line.consumer() + " " + line.kWh() + " kWh at " + line.unitPricePence() + 'p';
     }
 
     private static void getProductDetails(String productCode) {

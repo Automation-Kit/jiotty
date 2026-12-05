@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.MoreThrowables;
+import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
@@ -16,6 +17,7 @@ import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainUnavailableException;
 import net.yudichev.jiotty.persistence.recording.PostgresqlDestination.Column;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +33,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -42,6 +45,9 @@ import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
+import static net.yudichev.jiotty.persistence.recording.PostgresqlDestinationImpl.INSERT_FAILURE_TITLE_PREFIX;
+import static net.yudichev.jiotty.persistence.recording.PostgresqlDestinationImpl.QUERY_FAILURE_TITLE_PREFIX;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isA;
@@ -59,9 +65,12 @@ class PostgresqlDestinationImplTest {
             "SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname=?";
     private static final String SAMPLE_TABLE_NAME = PostgresqlDestination.PsqlConfig.tableName(new PersistenceDomain("sample"));
     private static final String SAMPLE_AUX_TABLE_NAME = SAMPLE_TABLE_NAME + "_init";
+    /// A value that the message of a database error quotes, as a row's value or a query parameter.
+    private static final String ROW_VALUE = "u-row-7f3a";
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
     private final TestAdminAlertService alertService = new TestAdminAlertService();
+    private LogCapture logCapture;
     @Mock
     private ApplicationLifecycleControl lifecycleControl;
     private DataSource dataSource;
@@ -73,6 +82,7 @@ class PostgresqlDestinationImplTest {
 
     @BeforeEach
     void setUp() {
+        logCapture = LogCapture.capture(PostgresqlDestinationImpl.class, Level.DEBUG);
         dataSource = postgres.dataSource();
         dataSourceFactory = postgres.dataSourceFactory();
         executor = new SingleThreadedSchedulingExecutor("recording-test");
@@ -81,7 +91,7 @@ class PostgresqlDestinationImplTest {
 
     @AfterEach
     void tearDown() {
-        Closeable.closeIfNotNull(destination, domainService == null ? null : domainService::stop, executor);
+        Closeable.closeIfNotNull(destination, domainService == null ? null : domainService::stop, executor, logCapture);
     }
 
     static Stream<Optional<String>> recordsAndReadsRows() {
@@ -383,20 +393,119 @@ class PostgresqlDestinationImplTest {
         recorder.record(Instant.EPOCH.plusSeconds(1), new SampleRecord("second", 2));
         flushExecutor();
 
-        assertThat(alertService.activeAlertsById()).hasSize(1);
-        String alertId = alertService.activeAlertsById().keySet().iterator().next();
-        assertThat(alertService.eventsByAlertId(alertId)).as("one event per failure, so a changing SQLState reaches an operator").hasSize(2);
-        // The recordable and the SQL stay out of the retained alert store (see workspace/GDPR.md §4.3); the SQLState is what an operator acts on.
-        assertThat(alertService.eventsByAlertId(alertId)).allSatisfy(event -> {
-            assertThat(event.description()).contains("08006");
-            assertThat(event.description()).doesNotContain("first", "second", "INSERT");
-        });
+        // Each event's description is `SQLState ` followed by the SQLState, and no log line contains the value that the database error's message quotes
+        // (see workspace/GDPR.md §4.3). An operator acts on the SQLState.
+        assertThat(alertService.activeAlertsById().values()).singleElement()
+                                                            .satisfies(alert -> assertThat(alertService.eventsByAlertId(alert.id()))
+                                                                    .as("one event per failure, so a changing SQLState reaches an operator")
+                                                                    .hasSize(2)
+                                                                    .allSatisfy(event -> assertThat(event.description()).isEqualTo("SQLState 08006")));
+        assertThat(logCapture.lines()).flatMap(line -> line.text().toList()).isNotEmpty().noneMatch(text -> text.contains(ROW_VALUE));
 
         connections.failing = false;
         recorder.record(Instant.EPOCH.plusSeconds(2), new SampleRecord("third", 3));
         flushExecutor();
 
         assertThat(alertService.activeAlertsById()).as("the successful insert proves the condition cleared").isEmpty();
+    }
+
+    /// An insert that the database rejects raises the insert-failure alert. The detail of the Postgres error quotes the rejected row, and the row holds the
+    /// user's data. The alert and its log line carry the SQLState and the error's stack trace, and neither carries the error's message.
+    @Test
+    void insertRejectedByTheDatabase_raisesAnAlertCarryingTheSqlStateAlone() {
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            "insertrejected",
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            List.of(new Column<SampleRecord, String>("label",
+                                                                                                     "text",
+                                                                                                     false,
+                                                                                                     "?",
+                                                                                                     input -> input.stmt()
+                                                                                                                   .setString(input.colIdx(),
+                                                                                                                              input.record().label())),
+                                                                    new Column<SampleRecord, Integer>("amount",
+                                                                                                      "integer",
+                                                                                                      false,
+                                                                                                      "?",
+                                                                                                      input -> input.stmt()
+                                                                                                                    .setNull(input.colIdx(),
+                                                                                                                             Types.INTEGER))));
+        Recorder<SampleRecord> recorder = destination.createRecorder(config, Optional.empty());
+
+        recorder.record(Instant.EPOCH, new SampleRecord(ROW_VALUE, 1));
+        flushExecutor();
+
+        assertThat(alertService.activeAlertsById().values()).singleElement().satisfies(alert -> {
+            assertThat(alert.title()).isEqualTo(INSERT_FAILURE_TITLE_PREFIX + config.typeId());
+            assertThat(alertService.eventsByAlertId(alert.id())).singleElement()
+                                                                .satisfies(event -> assertThat(event.description()).isEqualTo("SQLState 23502"));
+        });
+        assertThat(logCapture.lines()).flatMap(line -> line.text().toList()).isNotEmpty().noneMatch(text -> text.contains(ROW_VALUE));
+    }
+
+    /// A query whose connection fails raises the query-failure alert and fails its future. The description of the alert's event is `SQLState` followed by
+    /// the error's SQLState. Neither the future's failure nor any log line contains the row value that the message of the database error quotes.
+    @Test
+    void queryWhoseConnectionFails_failsAndRaisesAnAlert_bothCarryingTheSqlStateAlone() {
+        var connections = new FailableDataSourceFactory(dataSourceFactory);
+        Closeable.closeIfNotNull(destination, domainService::stop);
+        startDestination(connections);
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            "sample",
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            sampleColumns());
+        Reader reader = destination.createReader(config, Optional.of("userId"));
+
+        connections.failing = true;
+        CompletableFuture<Void> query = reader.query(QUERY_TEMPLATE, _ -> {}, _ -> {});
+
+        assertThat(query).failsWithin(Duration.ofSeconds(5))
+                         .withThrowableOfType(Exception.class)
+                         .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains(QUERY_FAILURE_TITLE_PREFIX + config.typeId())
+                                                                                        .contains("SQLState 08006")
+                                                                                        .doesNotContain(ROW_VALUE));
+        assertThat(alertService.activeAlertsById().values()).singleElement().satisfies(alert -> {
+            assertThat(alert.title()).isEqualTo(QUERY_FAILURE_TITLE_PREFIX + config.typeId());
+            assertThat(alertService.eventsByAlertId(alert.id())).singleElement()
+                                                                .satisfies(event -> assertThat(event.description()).isEqualTo("SQLState 08006"));
+        });
+        assertThat(logCapture.lines()).flatMap(line -> line.text().toList()).isNotEmpty().noneMatch(text -> text.contains(ROW_VALUE));
+    }
+
+    /// A query whose statement the database rejects raises the query-failure alert and fails its future, as a failed connection does. The database
+    /// error's message quotes the parameter value, and neither the future's failure nor any log line contains the parameter value.
+    @Test
+    void queryRejectedByTheDatabase_failsAndRaisesAnAlert_bothCarryingTheSqlStateAlone() {
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            "queryrejected",
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            sampleColumns());
+        // The recorder creates the table.
+        destination.createRecorder(config, Optional.of("userId"));
+        Reader reader = destination.createReader(config, Optional.of("userId"));
+        flushExecutor();
+
+        CompletableFuture<Void> query = reader.query("SELECT %TIMESTAMP%, label, amount FROM %TABLE_NAME% WHERE amount = CAST(? AS integer)",
+                                                     input -> input.stmt().setString(1, ROW_VALUE),
+                                                     _ -> {});
+
+        assertThat(query).failsWithin(Duration.ofSeconds(5))
+                         .withThrowableOfType(Exception.class)
+                         .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains(QUERY_FAILURE_TITLE_PREFIX + config.typeId())
+                                                                                        .contains("SQLState 22P02")
+                                                                                        .doesNotContain(ROW_VALUE));
+        assertThat(alertService.activeAlertsById().values()).singleElement().satisfies(alert -> {
+            assertThat(alert.title()).isEqualTo(QUERY_FAILURE_TITLE_PREFIX + config.typeId());
+            assertThat(alertService.eventsByAlertId(alert.id())).singleElement()
+                                                                .satisfies(event -> assertThat(event.description()).isEqualTo("SQLState 22P02"));
+        });
+        assertThat(logCapture.lines()).flatMap(line -> line.text().toList()).isNotEmpty().noneMatch(text -> text.contains(ROW_VALUE));
     }
 
     private void startDestination(DataSourceFactory poolFactory) {
@@ -489,7 +598,7 @@ class PostgresqlDestinationImplTest {
                 @Override
                 public Connection getConnection() throws SQLException {
                     if (failing) {
-                        throw new SQLException("pool is down", "08006");
+                        throw new SQLException("connection lost. Detail: Failing row contains (" + ROW_VALUE + ", 1).", "08006");
                     }
                     return delegateDataSource.getConnection();
                 }

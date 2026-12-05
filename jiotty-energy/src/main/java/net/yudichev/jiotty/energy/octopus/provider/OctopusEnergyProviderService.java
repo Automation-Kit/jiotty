@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.energy.octopus.provider;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.inject.BindingAnnotation;
@@ -18,6 +19,7 @@ import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.connector.octopusenergy.AccountProperty;
 import net.yudichev.jiotty.connector.octopusenergy.ConsumptionRow;
+import net.yudichev.jiotty.connector.octopusenergy.CostedReading;
 import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeter;
 import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeterPoint;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
@@ -98,9 +100,11 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
 
     /// What a panic of the graph is reported to the [TaskFailureReporter] as.
     static final String GRAPH_TASK_NAME = "Running the Octopus provider graph";
-    /// How far back [#latestConsumptionInstant] looks for the most recent published consumption slot. This bounds the search, not a lag assumption: it
-    /// comfortably exceeds Octopus' worst-case publication delay (hours to ~48 h), so the true frontier is found whenever the meter has reported at all.
-    private static final Duration CONSUMPTION_FRONTIER_PROBE_WINDOW = Duration.ofDays(14);
+    /// How far back [#latestConsumptionInstant] looks for the latest published consumption slot, and [#queryLatestCostedReading] for the latest priced
+    /// reading. This period is longer than Octopus' worst-case delay in publishing or pricing a reading (hours to ~48 h), so a meter that is still reporting
+    /// always has a published and priced reading inside it.
+    @VisibleForTesting
+    static final Duration RECENT_READINGS_SEARCH_WINDOW = Duration.ofDays(14);
 
     private final OctopusEnergy octopusEnergy;
     private final Provider<OctopusAccountService> accountServiceProvider;
@@ -284,13 +288,23 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     }
 
     @Override
+    public CompletableFuture<List<CostedReading>> queryCostedConsumption(String mpan, Instant from, Instant lastSlotStart) {
+        return whenStartedOr(() -> accountService.getCostedConsumption(mpan, from, lastSlotStart), CompletableFuture::new, "queryCostedConsumption");
+    }
+
+    @Override
+    public CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan) {
+        return whenStartedOr(() -> accountService.getLatestCostedReading(mpan, timeProvider.currentInstant().minus(RECENT_READINGS_SEARCH_WINDOW)),
+                             CompletableFuture::new,
+                             "queryLatestCostedReading");
+    }
+
+    @Override
     public CompletableFuture<Optional<Instant>> latestConsumptionInstant(String mpan, String meterSerial) {
-        // Direct, uncached connector call (NOT OctopusStreams): this determines the publication frontier, the precondition on which the slot cache relies, so
-        // routing it through the cache would tombstone the very not-yet-published slots we're checking for. The probe window comfortably exceeds Octopus'
-        // worst-case publication delay; it bounds the search for the latest slot, it is not a lag assumption.
+        // Calls the connector directly, as EnergyProviderService#latestConsumptionInstant requires.
         return whenStartedOr(() -> {
             Instant now = timeProvider.currentInstant();
-            return accountService.getConsumption(mpan, meterSerial, now.minus(CONSUMPTION_FRONTIER_PROBE_WINDOW), now)
+            return accountService.getConsumption(mpan, meterSerial, now.minus(RECENT_READINGS_SEARCH_WINDOW), now)
                                  .thenApply(rows -> rows.stream().map(ConsumptionRow::intervalStart).max(Comparator.naturalOrder()));
         }, CompletableFuture::new, "latestConsumptionInstant");
     }

@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.util.concurrent.CompletionException;
 
 import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.withoutCause;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -42,5 +43,15 @@ class MoreThrowablesTest {
     @Test
     void aChainWithoutTheTypeFindsNothing() {
         assertThat(findInCausalChain(new RuntimeException(new IOException("reset")), IllegalStateException.class)).isEmpty();
+    }
+
+    @Test
+    void withoutCause_hasTheMessageAndTheStackTraceOfTheSource_andNoCause() {
+        var source = new IOException("quotes u-row-7f3a", new IllegalStateException("u-row-7f3a"));
+
+        RuntimeException replacement = withoutCause(source, "Reading failed");
+
+        assertThat(replacement).hasMessage("Reading failed").hasNoCause();
+        assertThat(replacement.getStackTrace()).containsExactly(source.getStackTrace());
     }
 }

@@ -4,6 +4,7 @@ import com.google.common.collect.ImmutableMap;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.connector.octopusenergy.ConsumptionRow;
+import net.yudichev.jiotty.connector.octopusenergy.CostedReading;
 import net.yudichev.jiotty.connector.octopusenergy.Product;
 import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
 import net.yudichev.jiotty.connector.octopusenergy.StandingCharge;
@@ -21,8 +22,8 @@ import java.util.function.Consumer;
 ///
 /// Beyond the shutdown contract of [EnergyPriceService], from the moment its shutdown begins:
 /// - [#subscribeToAuthState] and [#subscribeToAccountDetails] deliver nothing to their consumer and return a [Closeable] that does nothing;
-/// - [#queryConsumption], [#queryUnitPrices], [#queryStandingCharges], [#queryProducts], [#queryProductDetails] and [#latestConsumptionInstant] return a
-///   future that never completes.
+/// - [#queryConsumption], [#queryUnitPrices], [#queryStandingCharges], [#queryProducts], [#queryProductDetails], [#queryCostedConsumption],
+///   [#queryLatestCostedReading] and [#latestConsumptionInstant] return a future that never completes.
 ///
 /// A caller that may hold the service while its shutdown begins must bound each wait on such a future, for example with a timeout. That caller must not
 /// share such a future with a later call, whether by caching the future or by letting a later call join a query that is still in flight.
@@ -32,7 +33,8 @@ import java.util.function.Consumer;
 /// cached. Implementations MUST NOT expose any path that fetches this data bypassing that cache, with one exception: the retrieval of the forward
 /// [PriceProfile] delivered through [EnergyPriceService#subscribeToPrices] for a tariff with published rates fetches its few rate rows directly, because a
 /// rate with no end date covers future slots that the cache must never hold as final. That retrieval returns prices for the slots ahead, never rows for a
-/// slot that the cache holds as settled.
+/// slot that the cache holds as settled. [#queryCostedConsumption] and [#queryLatestCostedReading] MUST NOT be served from a cache. The provider prices a
+/// reading some hours after the reading arrives. A cache would hold an unpriced reading as settled.
 public interface EnergyProviderService extends EnergyPriceService {
     /// Subscribes to authentication-state changes for the account's credentials. The current state is delivered to the new subscriber immediately. The
     /// returned [Closeable] cancels the subscription.
@@ -74,13 +76,27 @@ public interface EnergyProviderService extends EnergyPriceService {
     /// Returns the full per-region tariff details for the product with the given code.
     CompletableFuture<ProductDetails> queryProductDetails(String code);
 
-    /// Returns the start instant of the latest half-hourly consumption slot the provider has *published* for one meter, or empty if none in the recent probe
-    /// window. This is the provider's consumption "publication frontier": smart-meter consumption is published with a variable, undocumented delay (hours to
-    /// 48 h+), so a calendar day being over does not mean its consumption is available yet. Callers use the frontier to decide which days are settled (fully
-    /// published) and therefore safe to compute, cache, and negative-cache — never finalising a day the provider may still be filling in.
+    /// Reads the half-hourly readings of the meter point `mpan` whose slots start in `[from, lastSlotStart]`, each with the prices that the provider charged
+    /// for its energy.
     ///
-    /// @implSpec Unlike the `query*` methods, this MUST be served by a direct, **uncached** provider call: it determines *whether* a slot is final, which is
-    /// the very precondition the slot cache relies on (caching the probe would tombstone not-yet-published slots — the bug this exists to prevent). It returns
-    /// only the frontier instant, never consumption values, so it does not violate the "all consumption reads go through the cache" invariant for actual data.
+    /// @return the readings in time order. [CostedReading#lines()] is empty for a reading that the provider has not priced, and for a reading whose cost the
+    ///         provider lists with no price per kWh.
+    CompletableFuture<List<CostedReading>> queryCostedConsumption(String mpan, Instant from, Instant lastSlotStart);
+
+    /// Reads the latest half-hourly reading of the meter point `mpan` that the provider has priced, among the readings that start within a period ending
+    /// now. The implementation sets the length of that period, and [#latestConsumptionInstant] searches the same period.
+    ///
+    /// @return the reading; empty when the provider has priced none of the readings in that period
+    CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan);
+
+    /// Finds the latest half-hourly consumption slot that the provider has *published* for the meter `meterSerial` of the meter point `mpan`, among the
+    /// slots that start within a period ending now. The implementation sets the length of that period, and [#queryLatestCostedReading] searches the same
+    /// period. The provider publishes smart-meter consumption from a few hours to more than 48 hours after the slot ends, and does not document the delay. A
+    /// day that has ended can therefore still lack some of its slots.
+    ///
+    /// @return the start instant of that slot; empty when the provider has published no slot in that period
+    /// @implSpec Unlike [#queryConsumption], [#queryUnitPrices] and [#queryStandingCharges], this MUST be served by a direct, **uncached** provider call. The
+    /// result decides *whether* a slot is final, which is the condition for the slot cache to hold the slot as settled. With a cached result, the cache would
+    /// hold as settled a slot that the provider has not yet published. The method returns a slot start and none of the consumption rows that it reads.
     CompletableFuture<Optional<Instant>> latestConsumptionInstant(String mpan, String meterSerial);
 }
