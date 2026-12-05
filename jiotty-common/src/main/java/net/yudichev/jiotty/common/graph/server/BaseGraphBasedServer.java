@@ -123,7 +123,14 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
         return EvenMoreObjects.mapIfNotNull(graphRunner, r -> r.graph().lastWaveTime());
     }
 
-    protected void handlePanic(@Nullable String message, @Nullable Throwable cause) {
+    /// Decides whether this server builds a new graph after a panic. Runs once per panic, before the graph is closed; a throw counts as `true`.
+    ///
+    /// @param message the panic's description; `null` when `cause` alone describes it
+    /// @param cause   the failure behind the panic; `null` when `message` alone describes it
+    /// @return `true` to build a new graph after the re-init delay; `false` to leave this server without a graph until it stops
+    /// @implSpec Return `false` when building the graph again is too expensive to repeat after each panic, and report the panic from the override.
+    protected boolean handlePanic(@Nullable String message, @Nullable Throwable cause) {
+        return true;
     }
 
     private void createGraph() {
@@ -208,10 +215,11 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
         if (panicReason != null) {
             logger.info("Additional panic  while in panic state [{}], ignoring new panic [{}]", panicReason, composedReason);
         } else {
+            boolean graphRecreationWanted = true;
             try {
                 logger.info("Panic: {}, resetting", composedReason);
                 panicReason = composedReason;
-                handlePanic(message, cause);
+                graphRecreationWanted = handlePanic(message, cause);
                 if (++panicCount == PANIC_COUNT_BEFORE_ALERT) {
                     closeIfNotNull(panicResetSchedule);
                     panicResetSchedule = executor.schedule(Duration.ofHours(1), () -> {
@@ -232,15 +240,19 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
                     panicReason = "Panic handling failed: " + humanReadableMessage(e);
                 }
             }
-            reset();
+            reset(graphRecreationWanted);
         }
     }
 
-    private void reset() {
+    private void reset(boolean graphRecreationWanted) {
         logger.debug("Closing graph");
         closeGraphRunner();
         nodes.clear();
 
+        if (!graphRecreationWanted) {
+            logger.info("Not re-creating the graph, as handlePanic returned false; panic: {}", panicReason);
+            return;
+        }
         long delayMillis = reinitBackoff.nextBackOffMillis();
         if (delayMillis == BackOff.STOP) {
             logger.info("Panicked for over {} without staying up for {} - giving up re-initialising, last panic: {}",

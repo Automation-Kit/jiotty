@@ -393,9 +393,10 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     }
 
     @Override
-    protected void handlePanic(@Nullable String message, @Nullable Throwable cause) {
+    protected boolean handlePanic(@Nullable String message, @Nullable Throwable cause) {
         publishedNodes = null;
         taskFailureReporter.onTaskException(GRAPH_TASK_NAME, new IllegalStateException(message, cause));
+        return true;
     }
 
     /// Qualifies the [OctopusAccountService] provider. [#doStart0()] obtains a new instance from it on each start, since [#doStop0()] closes the previous one.

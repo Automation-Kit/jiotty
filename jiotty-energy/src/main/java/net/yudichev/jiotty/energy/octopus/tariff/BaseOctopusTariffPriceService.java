@@ -107,9 +107,10 @@ abstract class BaseOctopusTariffPriceService extends BaseGraphBasedServer implem
     }
 
     @Override
-    protected final void handlePanic(@Nullable String message, @Nullable Throwable cause) {
+    protected final boolean handlePanic(@Nullable String message, @Nullable Throwable cause) {
         publishedNodes = null;
         taskFailureReporter.onTaskException(GRAPH_TASK_NAME_PREFIX + tariffCode, new IllegalStateException(message, cause));
+        return true;
     }
 
     protected final String tariffCode() {

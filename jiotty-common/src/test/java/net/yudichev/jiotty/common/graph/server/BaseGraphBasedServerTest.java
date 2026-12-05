@@ -227,6 +227,45 @@ class BaseGraphBasedServerTest {
         assertThat(server.panicReason).contains("store unavailable");
     }
 
+    @Test
+    void handlePanicReturningFalse_closesTheGraphAndCreatesNoNewOne() {
+        server.graphRecreatedOnPanic = false;
+        int recordStateCallsBeforePanic = server.recordStateCalls;
+
+        server.runner().panic("passed on", null);
+        clock.advanceTimeAndTick(HEALTHY_PERIOD_BEFORE_BACKOFF_RESET);
+
+        assertThat(server.graphIsActive()).isFalse();
+        assertThat(server.createNodesTimes).hasSize(1);
+        assertThat(server.recordStateCalls).as("only the record of the panic itself").isEqualTo(recordStateCallsBeforePanic + 1);
+        assertThat(server.panicReason).isEqualTo("passed on");
+    }
+
+    @Test
+    void handlePanicThrowing_isRebuiltAsIfItReturnedTrue() {
+        server.graphRecreatedOnPanic = false;
+        server.handlePanicFailure = new IllegalStateException("handler failed");
+
+        server.runner().panic("trigger", null);
+        clock.advanceTimeAndTick(INITIAL_REINIT_DELAY);
+
+        assertThat(server.createNodesTimes).hasSize(2);
+        assertThat(server.graphIsActive()).isTrue();
+    }
+
+    @Test
+    void recordStateThrowingAfterHandlePanicReturnedFalse_createsNoNewGraph() {
+        server.graphRecreatedOnPanic = false;
+        server.recordStateFailure = new IllegalStateException("store unavailable");
+
+        // outside a wave, so the panic records the state itself, after handlePanic has returned
+        server.runner().panic("passed on", null);
+        clock.advanceTimeAndTick(HEALTHY_PERIOD_BEFORE_BACKOFF_RESET);
+
+        assertThat(server.createNodesTimes).hasSize(1);
+        assertThat(server.graphIsActive()).isFalse();
+    }
+
     private final class TestServer extends BaseGraphBasedServer {
         final List<HandlePanicCall> handlePanicCalls = new ArrayList<>();
         final List<Instant> createNodesTimes = new ArrayList<>();
@@ -235,6 +274,10 @@ class BaseGraphBasedServerTest {
         @Nullable RuntimeException nextNodeCreationFailure;
         /// Thrown by every [#recordState()] call while set, which panics every wave; `null` lets state recording succeed.
         @Nullable RuntimeException recordStateFailure;
+        /// `false` makes [#handlePanic] return `false`; `true` makes it return what [BaseGraphBasedServer#handlePanic] returns.
+        boolean graphRecreatedOnPanic = true;
+        /// Thrown by every [#handlePanic] call while set; while `null`, [#handlePanic] returns the value that [#graphRecreatedOnPanic] selects.
+        @Nullable RuntimeException handlePanicFailure;
         private @Nullable GraphRunner capturedRunner;
 
         TestServer() {
@@ -269,8 +312,12 @@ class BaseGraphBasedServerTest {
         }
 
         @Override
-        protected void handlePanic(@Nullable String message, @Nullable Throwable cause) {
+        protected boolean handlePanic(@Nullable String message, @Nullable Throwable cause) {
             handlePanicCalls.add(new HandlePanicCall(message, cause));
+            if (handlePanicFailure != null) {
+                throw handlePanicFailure;
+            }
+            return graphRecreatedOnPanic && super.handlePanic(message, cause);
         }
 
         private GraphRunner checkRunner() {
