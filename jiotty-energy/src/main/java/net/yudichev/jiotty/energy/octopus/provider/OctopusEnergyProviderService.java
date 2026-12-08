@@ -74,6 +74,7 @@ import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
+import static java.util.concurrent.CompletableFuture.completedFuture;
 import static net.yudichev.jiotty.common.inject.Bindings.Rng;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.FilteringConsumer.filtering;
@@ -100,11 +101,15 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
 
     /// What a panic of the graph is reported to the [TaskFailureReporter] as.
     static final String GRAPH_TASK_NAME = "Running the Octopus provider graph";
-    /// How far back [#latestConsumptionInstant] looks for the latest published consumption slot, and [#queryLatestCostedReading] for the latest priced
-    /// reading. This period is longer than Octopus' worst-case delay in publishing or pricing a reading (hours to ~48 h), so a meter that is still reporting
-    /// always has a published and priced reading inside it.
+    /// How far back [#latestConsumptionInstant] looks for the latest published consumption slot. This period is longer than Octopus' worst-case delay in
+    /// publishing a reading (hours to ~48 h), so a meter that is still reporting always has a published reading inside it.
     @VisibleForTesting
     static final Duration RECENT_READINGS_SEARCH_WINDOW = Duration.ofDays(14);
+    /// The length of the tail of the range, the part that ends where the range ends, that [#queryLatestCostedReading] reads first. Octopus take longer to
+    /// answer a longer readings query, and they price a reading within about 48 hours of its slot. A range that ends at the meter's latest published reading
+    /// therefore has its latest priced reading in its tail.
+    @VisibleForTesting
+    static final Duration COSTED_READING_TAIL_LENGTH = Duration.ofDays(3);
 
     private final OctopusEnergy octopusEnergy;
     private final Provider<OctopusAccountService> accountServiceProvider;
@@ -293,10 +298,22 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     }
 
     @Override
-    public CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan) {
-        return whenStartedOr(() -> accountService.getLatestCostedReading(mpan, timeProvider.currentInstant().minus(RECENT_READINGS_SEARCH_WINDOW)),
-                             CompletableFuture::new,
-                             "queryLatestCostedReading");
+    public CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan, Instant since, Instant until) {
+        checkArgument(since.isBefore(until), "since must be before until");
+        return whenStartedOr(() -> {
+            // The second read goes to the OctopusAccountService that served the first, even if a restart has since replaced the accountService field.
+            OctopusAccountService accountService = this.accountService;
+            Instant tailStart = until.minus(COSTED_READING_TAIL_LENGTH);
+            if (!since.isBefore(tailStart)) {
+                return accountService.getLatestCostedReading(mpan, since, until);
+            }
+            // A priced reading in the tail is later than any before it, so the rest of the range is read only when the tail holds none.
+            return accountService.getLatestCostedReading(mpan, tailStart, until)
+                                 .thenComposeAsync(tailReading -> tailReading.isPresent()
+                                                                  ? completedFuture(tailReading)
+                                                                  : accountService.getLatestCostedReading(mpan, since, tailStart),
+                                                   executor());
+        }, CompletableFuture::new, "queryLatestCostedReading");
     }
 
     @Override

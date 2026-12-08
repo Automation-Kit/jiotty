@@ -3,12 +3,17 @@ package net.yudichev.jiotty.connector.mqtt;
 import io.moquette.broker.Server;
 import io.moquette.broker.config.IConfig;
 import io.moquette.broker.config.MemoryConfig;
+import io.moquette.interception.AbstractInterceptHandler;
+import io.moquette.interception.messages.InterceptDisconnectMessage;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.extension.AfterAllCallback;
 import org.junit.jupiter.api.extension.BeforeAllCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 
+import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static com.google.common.base.Preconditions.checkState;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
@@ -27,6 +32,8 @@ public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, Aft
     /// The running broker; `null` before it is started and after it is stopped.
     private @Nullable Server broker;
     private int port;
+    /// The futures that [#disconnectProcessed] handed out, keyed by client id, each removed once the broker has processed that client's DISCONNECT.
+    private final Map<String, CompletableFuture<Void>> disconnectsByClientId = new ConcurrentHashMap<>();
 
     @Override
     public void beforeAll(ExtensionContext context) {
@@ -48,7 +55,8 @@ public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, Aft
     /// reconnects automatically has no subscriptions until it subscribes again. The broker's retained messages are left in place.
     ///
     /// Call [#disconnectAllClients()] only once the broker has processed every request that the clients have sent. Otherwise a client may never complete
-    /// its reconnect.
+    /// its reconnect, and a client whose DISCONNECT the broker is still processing fails this call with a [NullPointerException]; [#disconnectProcessed]
+    /// tells when the broker has processed one.
     ///
     /// @implNote a real restart takes over 2 s, because [Server#stopServer()] waits out the quiet period of Netty's graceful shutdown. A purge that removes
     /// a session while Moquette is still processing one of that session's subscriptions fails the subscription with a [NullPointerException]. Moquette
@@ -57,6 +65,14 @@ public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, Aft
         Server server = broker;
         checkState(server != null, "Embedded MQTT broker is not started");
         server.listConnectedClients().forEach(client -> server.disconnectAndPurgeClientState(client.getClientID()));
+    }
+
+    /// Call this before the client sends its DISCONNECT: the future completes for a DISCONNECT that the broker processes after the call.
+    ///
+    /// @return a future that completes once the broker has processed the next DISCONNECT from `clientId`. The broker then lists the client as
+    ///         disconnected. The future fails with the error of any session that the broker fails to process meanwhile.
+    public CompletableFuture<Void> disconnectProcessed(String clientId) {
+        return disconnectsByClientId.computeIfAbsent(clientId, _ -> new CompletableFuture<>());
     }
 
     public String serverUri() {
@@ -72,7 +88,34 @@ public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, Aft
         var server = new Server();
         var config = new MemoryConfig(properties);
         asUnchecked(() -> server.startServer(config));
+        server.addInterceptHandler(new DisconnectListener());
         broker = server;
+    }
+
+    /// Completes the futures of [#disconnectsByClientId]. The broker notifies it of a DISCONNECT only once it has closed that client's session.
+    private final class DisconnectListener extends AbstractInterceptHandler {
+        @Override
+        public String getID() {
+            return "embedded-broker-disconnect-listener";
+        }
+
+        @Override
+        public Class<?>[] getInterceptedMessageTypes() {
+            return new Class<?>[]{InterceptDisconnectMessage.class};
+        }
+
+        @Override
+        public void onDisconnect(InterceptDisconnectMessage msg) {
+            CompletableFuture<Void> disconnect = disconnectsByClientId.remove(msg.getClientID());
+            if (disconnect != null) {
+                disconnect.complete(null);
+            }
+        }
+
+        @Override
+        public void onSessionLoopError(Throwable error) {
+            disconnectsByClientId.values().forEach(disconnect -> disconnect.completeExceptionally(error));
+        }
     }
 
 }

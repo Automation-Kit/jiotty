@@ -301,7 +301,10 @@ class MqttImplIntegrationTest {
     private void closePublisher() throws MqttException {
         if (publisher != null) {
             if (publisher.isConnected()) {
+                // Paho completes the disconnect once it has sent DISCONNECT, which the broker may not have processed yet.
+                CompletableFuture<Void> disconnectProcessed = broker.disconnectProcessed(publisher.getClientId());
                 publisher.disconnect().waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
+                assertThat(disconnectProcessed).succeedsWithin(AWAIT_TIMEOUT);
             }
             publisher.close();
             publisher = null;

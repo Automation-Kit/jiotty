@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.backoff.RecordingRetryableOperationExecutor;
@@ -14,6 +15,7 @@ import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import okhttp3.Call;
 import okhttp3.Callback;
+import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -21,6 +23,7 @@ import okhttp3.Response;
 import org.apache.logging.log4j.Level;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.assertj.core.api.ListAssert;
+import org.assertj.core.groups.Tuple;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -104,6 +107,7 @@ class OctopusEnergyImplTest {
     private static final List<String> GRAPHQL_FIELDS = List.of(TOKEN_FIELD, READINGS_FIELD);
     private static final Instant READINGS_FROM = Instant.parse("2026-12-03T22:00:00Z");
     private static final Instant READINGS_LAST_SLOT_START = Instant.parse("2026-12-03T22:30:00Z");
+    private static final Instant READINGS_END = Instant.parse("2026-12-03T23:00:00Z");
     private static final String NEXT_PAGE_CURSOR = "YXJyYXljb25uZWN0aW9uOjQ5OQ==";
     private static final String PREVIOUS_PAGE_CURSOR = "YXJyYXljb25uZWN0aW9uOjA=";
     private static final GraphQlAnswer READINGS_ANSWER =
@@ -131,8 +135,11 @@ class OctopusEnergyImplTest {
     private final RecordingUpstreamHealthHandler healthHandler = new RecordingUpstreamHealthHandler();
     private final RecordingRetryableOperationExecutor retryExecutor = new RecordingRetryableOperationExecutor();
     private final ProgrammableClock clock = new ProgrammableClock();
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private OkHttpClient httpClient;
     private OctopusEnergyImpl octopusEnergy;
+    /// The real client that a test obtained from [OctopusEnergyImpl#createHttpClient]; `null` in a test that obtained none.
+    private @Nullable OkHttpClient createdClient;
 
     @BeforeEach
     void setUp() {
@@ -155,9 +162,10 @@ class OctopusEnergyImplTest {
                                               retryExecutor,
                                               new ListenerBackedTaskExceptionHandlerRegistry(),
                                               clock,
-                                              clock) {
+                                              clock,
+                                              meterRegistry) {
             @Override
-            OkHttpClient createHttpClient() {
+            OkHttpClient createHttpClient(EventListener.Factory requestListenerFactory) {
                 return httpClient;
             }
         };
@@ -209,6 +217,9 @@ class OctopusEnergyImplTest {
     @AfterEach
     void tearDown() {
         octopusEnergy.stop();
+        if (createdClient != null) {
+            RestClients.shutdown(createdClient);
+        }
     }
 
     @Test
@@ -1265,7 +1276,8 @@ class OctopusEnergyImplTest {
     static Stream<Arguments> costedReadingsCall_blankMpan_throws() {
         return Stream.of(named("getCostedConsumption",
                                (CostedReadingsCall) (account, mpan) -> account.getCostedConsumption(mpan, READINGS_FROM, READINGS_LAST_SLOT_START)),
-                         named("getLatestCostedReading", (CostedReadingsCall) (account, mpan) -> account.getLatestCostedReading(mpan, NOW)))
+                         named("getLatestCostedReading",
+                               (CostedReadingsCall) (account, mpan) -> account.getLatestCostedReading(mpan, READINGS_FROM, READINGS_END)))
                      .flatMap(call -> Stream.of(null, "", " ").map(mpan -> arguments(call, mpan)));
     }
 
@@ -1275,6 +1287,15 @@ class OctopusEnergyImplTest {
             assertThatThrownBy(() -> account.getCostedConsumption(MPAN, READINGS_LAST_SLOT_START, READINGS_FROM))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("lastSlotStart must not be before from");
+        }
+    }
+
+    @Test
+    void getLatestCostedReading_sinceNotBeforeUntil_throws() {
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            assertThatThrownBy(() -> account.getLatestCostedReading(MPAN, READINGS_END, READINGS_END))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("since must be before until");
         }
     }
 
@@ -1292,10 +1313,11 @@ class OctopusEnergyImplTest {
                                          null,
                                          createReadingNode("2026-12-03T23:00:00+00:00", "0.445", createCostLine("Home Standard Rate", "0.445", "34.4638")),
                                          createReadingNode("2026-12-03T23:30:00+00:00", "0.407", createCostLine("Home Low Rate", "0.407", "9.9"))));
-        Instant since = NOW.minus(Duration.ofDays(14));
+        Instant since = NOW.minus(Duration.ofDays(7));
+        Instant until = NOW.minus(Duration.ofDays(1));
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
-            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, since);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, since, until);
             clock.tick();
 
             assertThat(latestReading).succeedsWithin(Duration.ZERO)
@@ -1307,7 +1329,7 @@ class OctopusEnergyImplTest {
                                                                          JsonNode variables = body.path("variables");
                                                                          assertThat(variables.path(MPAN_VARIABLE).asText()).isEqualTo(MPAN);
                                                                          assertThat(variables.path(START_AT_VARIABLE).asText()).isEqualTo(since.toString());
-                                                                         assertThat(variables.path(END_AT_VARIABLE).asText()).isEqualTo(NOW.toString());
+                                                                         assertThat(variables.path(END_AT_VARIABLE).asText()).isEqualTo(until.toString());
                                                                          assertThat(variables.has(BEFORE_VARIABLE)).isFalse();
                                                                          assertThat(body.path("query").asText()).contains("last:")
                                                                                                                 .doesNotContain(ACCOUNT_ID, MPAN);
@@ -1324,12 +1346,150 @@ class OctopusEnergyImplTest {
         stubGraphQl(READINGS_FIELD, createReadingsAnswer(null, null, createReadingNode("2026-12-04T00:00:00+00:00", "0.4")));
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
-            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, NOW.minus(Duration.ofDays(14)));
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, NOW.minus(Duration.ofDays(3)), NOW);
             clock.tick();
 
             assertThat(latestReading).succeedsWithin(Duration.ZERO).asInstanceOf(InstanceOfAssertFactories.optional(CostedReading.class)).isEmpty();
         }
         assertThat(graphQlRequests(READINGS_FIELD)).hasSize(1);
+    }
+
+    @Test
+    void getLatestCostedReading_recordsOneCall_taggedWithTheCallAndWindow() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, NOW.minus(Duration.ofDays(3)), NOW);
+            clock.tick();
+
+            assertThat(latestReading).succeedsWithin(Duration.ZERO);
+        }
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.LATEST_COSTED_READING.tagValue(),
+                                                          RangeBucket.THREE_DAYS.tagValue(),
+                                                          OctopusApiMetrics.SUCCESS_OUTCOME,
+                                                          1L));
+    }
+
+    @Test
+    void getConsumption_twoPages_recordsOneCall() {
+        Instant from = Instant.parse("2024-01-15T00:00:00Z");
+        Instant to = Instant.parse("2024-01-15T01:00:00Z");
+        String page1 = OctopusEnergyImpl.consumptionUrl(MPAN, "99XXX99999", from, to);
+        String page2 = OctopusEnergyImpl.BASE_URL + "/.../consumption/?page=2";
+        stubGet(page1, """
+                       {"count": 2, "next": "%s", "previous": null,
+                        "results": [{"consumption": 0.1, "interval_start": "2024-01-15T00:00:00Z", "interval_end": "2024-01-15T00:30:00Z"}]}
+                       """.formatted(page2));
+        stubGet(page2, """
+                       {"count": 2, "next": null, "previous": "%s",
+                        "results": [{"consumption": 0.2, "interval_start": "2024-01-15T00:30:00Z", "interval_end": "2024-01-15T01:00:00Z"}]}
+                       """.formatted(page1));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_test_consumption")) {
+            assertThat(account.getConsumption(MPAN, "99XXX99999", from, to)).succeedsWithin(Duration.ZERO);
+        }
+
+        assertThat(requestLog).hasSize(2);
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.CONSUMPTION.tagValue(),
+                                                          RangeBucket.ONE_DAY.tagValue(),
+                                                          OctopusApiMetrics.SUCCESS_OUTCOME,
+                                                          1L));
+    }
+
+    @Test
+    void getAccount_answered503_recordsAFailedCall() {
+        stubError(ACCOUNT_URL, SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            assertThat(account.getAccount()).isCompletedExceptionally();
+        }
+
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.ACCOUNT.tagValue(),
+                                                          RangeBucket.NONE.tagValue(),
+                                                          OctopusApiMetrics.FAILURE_OUTCOME,
+                                                          1L));
+    }
+
+    /// @return one tuple per {@value OctopusApiMetrics#CALL_TIMER_NAME} timer: its {@value OctopusApiMetrics#CALL_TAG},
+    ///         {@value OctopusApiMetrics#WINDOW_TAG} and {@value OctopusApiMetrics#OUTCOME_TAG} tags and its count
+    private List<Tuple> recordedCalls() {
+        return meterRegistry.find(OctopusApiMetrics.CALL_TIMER_NAME)
+                            .timers()
+                            .stream()
+                            .map(timer -> tuple(timer.getId().getTag(OctopusApiMetrics.CALL_TAG),
+                                                timer.getId().getTag(OctopusApiMetrics.WINDOW_TAG),
+                                                timer.getId().getTag(OctopusApiMetrics.OUTCOME_TAG),
+                                                timer.count()))
+                            .toList();
+    }
+
+    @Test
+    void everyRequest_carriesTheCallAndWindowOfTheCallThatSentIt() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        Instant from = Instant.parse("2024-01-01T00:00:00Z");
+        Instant to = Instant.parse("2024-01-04T00:00:00Z");
+
+        octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT);
+        octopusEnergy.getProductDetails("AGILE-23-12-06");
+        try (OctopusRegionService region = octopusEnergy.region('A')) {
+            region.getStandardUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to);
+            region.getDayUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to);
+            region.getNightUnitRates("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to);
+            region.getStandingCharges("AGILE-23-12-06", "E-1R-AGILE-23-12-06-A", from, to);
+        }
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            account.getAccount();
+            account.getConsumption(MPAN, "99XXX99999", from, to);
+            account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            account.getLatestCostedReading(MPAN, NOW.minus(Duration.ofDays(7)), NOW);
+            clock.tick();
+        }
+
+        assertThat(requestLog).extracting(request -> request.tag(OctopusRequestTag.class))
+                              .containsExactlyInAnyOrder(new OctopusRequestTag(OctopusCall.PRODUCTS, RangeBucket.NONE),
+                                                         new OctopusRequestTag(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE),
+                                                         new OctopusRequestTag(OctopusCall.UNIT_RATES, RangeBucket.THREE_DAYS),
+                                                         new OctopusRequestTag(OctopusCall.DAY_UNIT_RATES, RangeBucket.THREE_DAYS),
+                                                         new OctopusRequestTag(OctopusCall.NIGHT_UNIT_RATES, RangeBucket.THREE_DAYS),
+                                                         new OctopusRequestTag(OctopusCall.STANDING_CHARGES, RangeBucket.THREE_DAYS),
+                                                         new OctopusRequestTag(OctopusCall.ACCOUNT, RangeBucket.NONE),
+                                                         new OctopusRequestTag(OctopusCall.CONSUMPTION, RangeBucket.THREE_DAYS),
+                                                         new OctopusRequestTag(OctopusCall.KRAKEN_TOKEN, RangeBucket.NONE),
+                                                         new OctopusRequestTag(OctopusCall.COSTED_CONSUMPTION, RangeBucket.ONE_DAY),
+                                                         new OctopusRequestTag(OctopusCall.LATEST_COSTED_READING, RangeBucket.SEVEN_DAYS));
+    }
+
+    @Test
+    void meters_carryOnlyTheCallWindowAndOutcomeTags() {
+        stubError(ACCOUNT_URL, SERVICE_UNAVAILABLE_503, "{\"detail\":\"service unavailable\"}");
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(READINGS_FIELD, READINGS_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            account.getAccount();
+            account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+        }
+
+        // The tags of a meter are exported with every sample, so an account number, an MPAN or a meter serial must never be one of them.
+        OctopusApiMetricsTest.assertMetersCarryOnlyTheCallWindowAndOutcomeTags(meterRegistry, 2);
+    }
+
+    @Test
+    void createHttpClient_installsTheRequestListenerFactory() {
+        EventListener.Factory requestListenerFactory = _ -> EventListener.NONE;
+        var unstubbedOctopusEnergy = new OctopusEnergyImpl(healthHandler,
+                                                           retryExecutor,
+                                                           new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                           clock,
+                                                           clock,
+                                                           meterRegistry);
+
+        OkHttpClient client = unstubbedOctopusEnergy.createHttpClient(requestListenerFactory);
+        createdClient = client;
+
+        assertThat(client.eventListenerFactory()).isSameAs(requestListenerFactory);
     }
 
     @Test
@@ -1367,7 +1527,7 @@ class OctopusEnergyImplTest {
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
             CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
-            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM, READINGS_END);
             clock.tick();
 
             assertThat(answerPendingGraphQlCalls(pendingCalls)).containsExactlyInAnyOrder(TOKEN_FIELD, READINGS_FIELD, READINGS_FIELD);
@@ -1384,7 +1544,7 @@ class OctopusEnergyImplTest {
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
             CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
-            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM, READINGS_END);
             clock.tick();
             assertThat(answerPendingGraphQlCalls(pendingCalls)).containsExactlyInAnyOrder(TOKEN_FIELD, READINGS_FIELD, READINGS_FIELD);
 
@@ -1546,7 +1706,7 @@ class OctopusEnergyImplTest {
             clock.tick();
             assertThat(readings).succeedsWithin(Duration.ZERO);
             lenient().doAnswer(invocation -> createFailingCall(invocation.getArgument(0))).when(httpClient).newCall(any());
-            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM, READINGS_END);
             clock.tick();
 
             assertThat(latestReading).failsWithin(Duration.ZERO)
@@ -1603,7 +1763,7 @@ class OctopusEnergyImplTest {
              OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
             CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
             clock.tick();
-            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM);
+            CompletableFuture<Optional<CostedReading>> latestReading = account.getLatestCostedReading(MPAN, READINGS_FROM, READINGS_END);
             clock.tick();
             assertThat(readings).succeedsWithin(Duration.ZERO);
             assertThat(latestReading).succeedsWithin(Duration.ZERO);
@@ -1626,7 +1786,7 @@ class OctopusEnergyImplTest {
 
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
             account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
-            account.getLatestCostedReading(MPAN, READINGS_FROM);
+            account.getLatestCostedReading(MPAN, READINGS_FROM, READINGS_END);
             clock.tick();
         }
 

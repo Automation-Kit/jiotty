@@ -1,12 +1,14 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
 import com.google.inject.Singleton;
+import io.micrometer.core.instrument.MeterRegistry;
 import net.yudichev.jiotty.common.async.backoff.BackOffConfig;
 import net.yudichev.jiotty.common.inject.BaseExposedKeyModule;
 import net.yudichev.jiotty.common.inject.BaseModuleBuilder;
 import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.misc.LoggingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
 
@@ -18,10 +20,14 @@ import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 
 public final class OctopusEnergyModule extends BaseExposedKeyModule<OctopusEnergy> {
     private final BindingSpec<UpstreamHealthHandler> healthHandlerSpec;
+    private final BindingSpec<MeterRegistry> meterRegistrySpec;
 
-    private OctopusEnergyModule(SpecifiedAnnotation specifiedAnnotation, BindingSpec<UpstreamHealthHandler> healthHandlerSpec) {
+    private OctopusEnergyModule(SpecifiedAnnotation specifiedAnnotation,
+                                BindingSpec<UpstreamHealthHandler> healthHandlerSpec,
+                                BindingSpec<MeterRegistry> meterRegistrySpec) {
         super(specifiedAnnotation);
         this.healthHandlerSpec = checkNotNull(healthHandlerSpec);
+        this.meterRegistrySpec = checkNotNull(meterRegistrySpec);
     }
 
     public static Builder builder() {
@@ -34,6 +40,9 @@ public final class OctopusEnergyModule extends BaseExposedKeyModule<OctopusEnerg
         healthHandlerSpec.bind(UpstreamHealthHandler.class)
                          .annotatedWith(OctopusEnergyImpl.Dependency.class)
                          .in(Singleton.class)
+                         .installedBy(this::installLifecycleComponentModule);
+        meterRegistrySpec.bind(MeterRegistry.class)
+                         .annotatedWith(OctopusEnergyImpl.Dependency.class)
                          .installedBy(this::installLifecycleComponentModule);
         installLifecycleComponentModule(sharedOutageRetryExecutorModule("octopus-api-retry",
                                                                         OctopusEnergyImpl.Dependency.class,
@@ -48,6 +57,7 @@ public final class OctopusEnergyModule extends BaseExposedKeyModule<OctopusEnerg
 
     public static final class Builder extends BaseModuleBuilder<OctopusEnergy, Builder> {
         private BindingSpec<UpstreamHealthHandler> healthHandlerSpec = literally(new LoggingUpstreamHealthHandler("Octopus API"));
+        private BindingSpec<MeterRegistry> meterRegistrySpec = literally(new NoopMeterRegistry());
 
         /// Supplies the handler notified when Octopus API calls start failing and when they recover; defaults to a [LoggingUpstreamHealthHandler].
         public Builder withHealthHandler(BindingSpec<UpstreamHealthHandler> healthHandlerSpec) {
@@ -55,9 +65,15 @@ public final class OctopusEnergyModule extends BaseExposedKeyModule<OctopusEnerg
             return this;
         }
 
+        /// Sets the [MeterRegistry] that times each Octopus API call and each HTTP request it sends. Defaults to a [NoopMeterRegistry] (unmetered).
+        public Builder withMeterRegistry(BindingSpec<MeterRegistry> meterRegistrySpec) {
+            this.meterRegistrySpec = checkNotNull(meterRegistrySpec);
+            return this;
+        }
+
         @Override
         public ExposedKeyModule<OctopusEnergy> build() {
-            return new OctopusEnergyModule(specifiedAnnotation(), healthHandlerSpec);
+            return new OctopusEnergyModule(specifiedAnnotation(), healthHandlerSpec, meterRegistrySpec);
         }
     }
 }

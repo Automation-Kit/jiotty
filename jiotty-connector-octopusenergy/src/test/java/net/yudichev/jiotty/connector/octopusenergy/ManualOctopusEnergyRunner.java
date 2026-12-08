@@ -3,6 +3,7 @@ package net.yudichev.jiotty.connector.octopusenergy;
 import net.yudichev.jiotty.common.async.ExecutorFactoryImpl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
 import net.yudichev.jiotty.common.time.TimeProvider;
 
@@ -21,7 +22,8 @@ final class ManualOctopusEnergyRunner {
                                                               RetryableOperationExecutor.noRetries(),
                                                               new ListenerBackedTaskExceptionHandlerRegistry(),
                                                               new ExecutorFactoryImpl(),
-                                                              new TimeProvider());
+                                                              new TimeProvider(),
+                                                              new NoopMeterRegistry());
 
     static void main(String[] args) {
         // args: [0]=accountId, [1]=apiKey, [2]=productCode, [3]=tariffCode (e.g. "E-1R-AGILE-23-12-06-A")
@@ -115,7 +117,7 @@ final class ManualOctopusEnergyRunner {
                });
     }
 
-    /// Prints the start, the kWh and the cost lines of each reading of the last two days, and the start of the latest reading of the last 14 days that
+    /// Prints the start, the kWh and the cost lines of each reading of the last two days, and the start of the latest reading of the last 3 days that
     /// Octopus have priced. It prints the fields directly, because the string of a [CostedReading] holds only its number of lines.
     private static void getCostedConsumption(OctopusAccountService account, String mpan) {
         Instant lastSlotStart = Instant.now().truncatedTo(ChronoUnit.DAYS).minus(30, ChronoUnit.MINUTES);
@@ -128,7 +130,8 @@ final class ManualOctopusEnergyRunner {
                 throwable.printStackTrace();
             }
         });
-        account.getLatestCostedReading(mpan, Instant.now().minus(14, ChronoUnit.DAYS)).whenComplete((reading, throwable) -> {
+        Instant now = Instant.now();
+        account.getLatestCostedReading(mpan, now.minus(3, ChronoUnit.DAYS), now).whenComplete((reading, throwable) -> {
             if (throwable == null) {
                 System.out.println("LATEST COSTED READING: " + reading.map(CostedReading::start));
             } else {

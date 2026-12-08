@@ -13,6 +13,8 @@ import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.connector.octopusenergy.AccountProperty;
 import net.yudichev.jiotty.connector.octopusenergy.ConsumptionRow;
+import net.yudichev.jiotty.connector.octopusenergy.CostLine;
+import net.yudichev.jiotty.connector.octopusenergy.CostLineConsumer;
 import net.yudichev.jiotty.connector.octopusenergy.CostedReading;
 import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeter;
 import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeterPoint;
@@ -98,6 +100,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -109,6 +112,8 @@ class OctopusEnergyProviderServiceTest {
     private static final String API_KEY = "sk_test_xxxxxxxxxxxx";
     private static final String MPAN = "9999999999999";
     private static final String METER_SERIAL = "99XXX99999";
+    private static final Instant COSTED_READING_SINCE = Instant.parse("2024-01-01T00:00:00Z");
+    private static final Instant COSTED_READING_UNTIL = Instant.parse("2024-01-08T00:00:00Z");
     private static final String AGILE_TARIFF_A = "E-1R-AGILE-23-12-06-A";
     private static final String AGILE_PRODUCT = productCode(AGILE_TARIFF_A);
     private static final String AGILE_TARIFF_B = "E-1R-AGILE-23-12-06-B";
@@ -1164,13 +1169,102 @@ class OctopusEnergyProviderServiceTest {
     }
 
     @Test
-    void queryLatestCostedReading_searchesTheRecentReadingsWindowBackFromNow() {
-        CompletableFuture<Optional<CostedReading>> reading = completedFuture(Optional.empty());
+    void queryLatestCostedReading_pricedReadingInTheTail_readsOnlyTheTail() {
         startWithAgileAPricesAndARefreshTime();
-        Instant since = clock.currentInstant().minus(OctopusEnergyProviderService.RECENT_READINGS_SEARCH_WINDOW);
-        when(accountService.getLatestCostedReading(MPAN, since)).thenReturn(reading);
+        CostedReading reading = createCostedReading(COSTED_READING_UNTIL.minus(Duration.ofHours(1)));
+        when(accountService.getLatestCostedReading(MPAN, costedReadingTailStart(), COSTED_READING_UNTIL)).thenReturn(completedFuture(Optional.of(reading)));
 
-        assertThat(service.queryLatestCostedReading(MPAN)).isSameAs(reading);
+        CompletableFuture<Optional<CostedReading>> result = service.queryLatestCostedReading(MPAN, COSTED_READING_SINCE, COSTED_READING_UNTIL);
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(Optional.of(reading));
+        verify(accountService, never()).getLatestCostedReading(MPAN, COSTED_READING_SINCE, costedReadingTailStart());
+    }
+
+    @Test
+    void queryLatestCostedReading_nothingPricedInTheTail_readsTheRestOfTheRange() {
+        startWithAgileAPricesAndARefreshTime();
+        CostedReading reading = createCostedReading(COSTED_READING_SINCE.plus(Duration.ofHours(1)));
+        when(accountService.getLatestCostedReading(MPAN, costedReadingTailStart(), COSTED_READING_UNTIL)).thenReturn(completedFuture(Optional.empty()));
+        when(accountService.getLatestCostedReading(MPAN, COSTED_READING_SINCE, costedReadingTailStart())).thenReturn(completedFuture(Optional.of(reading)));
+
+        CompletableFuture<Optional<CostedReading>> result = service.queryLatestCostedReading(MPAN, COSTED_READING_SINCE, COSTED_READING_UNTIL);
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(Optional.of(reading));
+    }
+
+    @Test
+    void queryLatestCostedReading_restartedWhileTheTailIsRead_readsTheRestFromTheAccountServiceThatReadTheTail(
+            @Mock OctopusAccountService laterAccountService) {
+        when(octopusEnergy.account(ACCOUNT_ID, API_KEY)).thenReturn(accountService, laterAccountService);
+        var tailReading = new CompletableFuture<Optional<CostedReading>>();
+        when(accountService.getLatestCostedReading(MPAN, costedReadingTailStart(), COSTED_READING_UNTIL)).thenReturn(tailReading);
+        CostedReading reading = createCostedReading(COSTED_READING_SINCE.plus(Duration.ofHours(1)));
+        when(accountService.getLatestCostedReading(MPAN, COSTED_READING_SINCE, costedReadingTailStart())).thenReturn(completedFuture(Optional.of(reading)));
+        startWithAgileAPricesAndARefreshTime();
+
+        CompletableFuture<Optional<CostedReading>> result = service.queryLatestCostedReading(MPAN, COSTED_READING_SINCE, COSTED_READING_UNTIL);
+        service.stop();
+        clock.tick();
+        service.start();
+        clock.tick();
+        tailReading.complete(Optional.empty());
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(Optional.of(reading));
+        verify(octopusEnergy, times(2)).account(ACCOUNT_ID, API_KEY);
+        verify(laterAccountService, never()).getLatestCostedReading(any(), any(), any());
+    }
+
+    @Test
+    void queryLatestCostedReading_rangeShorterThanTheTail_readsTheRangeOnce() {
+        startWithAgileAPricesAndARefreshTime();
+        Instant since = COSTED_READING_UNTIL.minus(OctopusEnergyProviderService.COSTED_READING_TAIL_LENGTH.dividedBy(2));
+        CompletableFuture<Optional<CostedReading>> reading = completedFuture(Optional.empty());
+        when(accountService.getLatestCostedReading(MPAN, since, COSTED_READING_UNTIL)).thenReturn(reading);
+
+        assertThat(service.queryLatestCostedReading(MPAN, since, COSTED_READING_UNTIL)).isSameAs(reading);
+        verify(accountService, times(1)).getLatestCostedReading(eq(MPAN), any(), any());
+    }
+
+    @Test
+    void queryLatestCostedReading_tailFails_failsWithoutReadingTheRestOfTheRange() {
+        startWithAgileAPricesAndARefreshTime();
+        RuntimeException failure = new RuntimeException("Octopus failed");
+        when(accountService.getLatestCostedReading(MPAN, costedReadingTailStart(), COSTED_READING_UNTIL)).thenReturn(failedFuture(failure));
+
+        CompletableFuture<Optional<CostedReading>> result = service.queryLatestCostedReading(MPAN, COSTED_READING_SINCE, COSTED_READING_UNTIL);
+        clock.tick();
+
+        assertThat(result).failsWithin(Duration.ZERO).withThrowableThat().havingRootCause().isSameAs(failure);
+        verify(accountService, never()).getLatestCostedReading(MPAN, COSTED_READING_SINCE, costedReadingTailStart());
+    }
+
+    @Test
+    void queryLatestCostedReading_sinceNotBeforeUntil_throws() {
+        startWithAgileAPricesAndARefreshTime();
+
+        assertThatThrownBy(() -> service.queryLatestCostedReading(MPAN, COSTED_READING_UNTIL, COSTED_READING_UNTIL))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static Instant costedReadingTailStart() {
+        return COSTED_READING_UNTIL.minus(OctopusEnergyProviderService.COSTED_READING_TAIL_LENGTH);
+    }
+
+    private static CostedReading createCostedReading(Instant start) {
+        return CostedReading.builder()
+                            .setStart(start)
+                            .setEnd(start.plus(Duration.ofMinutes(30)))
+                            .setKWh(1.0)
+                            .addLines(CostLine.builder()
+                                              .setConsumer(CostLineConsumer.EV)
+                                              .setLabel("EV Low Rate")
+                                              .setKWh(1.0)
+                                              .setUnitPricePence(9.9)
+                                              .build())
+                            .build();
     }
 
     @Test
@@ -1200,7 +1294,7 @@ class OctopusEnergyProviderServiceTest {
                          arguments("queryProducts", query(service -> service.queryProducts(day))),
                          arguments("queryProductDetails", query(service -> service.queryProductDetails(AGILE_PRODUCT))),
                          arguments("queryCostedConsumption", query(service -> service.queryCostedConsumption(MPAN, day, day))),
-                         arguments("queryLatestCostedReading", query(service -> service.queryLatestCostedReading(MPAN))),
+                         arguments("queryLatestCostedReading", query(service -> service.queryLatestCostedReading(MPAN, day, day.plus(Duration.ofDays(1))))),
                          arguments("latestConsumptionInstant", query(service -> service.latestConsumptionInstant(MPAN, METER_SERIAL))));
     }
 

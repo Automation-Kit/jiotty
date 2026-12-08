@@ -6,6 +6,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.reflect.TypeToken;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.google.inject.BindingAnnotation;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.async.ExecutorFactory;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -29,6 +30,7 @@ import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.KrakenToken;
 import net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ReadingsPageCursors;
 import okhttp3.Call;
+import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -117,6 +119,10 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     static final String COSTED_CONSUMPTION_OPERATION_NAME = "get Octopus costed consumption";
     @VisibleForTesting
     static final String LATEST_COSTED_READING_OPERATION_NAME = "get Octopus latest costed reading";
+    private static final OctopusRequestTag PRODUCTS_TAG = new OctopusRequestTag(OctopusCall.PRODUCTS, RangeBucket.NONE);
+    private static final OctopusRequestTag PRODUCT_DETAILS_TAG = new OctopusRequestTag(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE);
+    private static final OctopusRequestTag ACCOUNT_TAG = new OctopusRequestTag(OctopusCall.ACCOUNT, RangeBucket.NONE);
+    private static final OctopusRequestTag KRAKEN_TOKEN_TAG = new OctopusRequestTag(OctopusCall.KRAKEN_TOKEN, RangeBucket.NONE);
     private static final HttpUrl API_URL = HttpUrl.get(BASE_URL);
     /// The number of products that [RestClients#paginate] sizes its list for on a `/products/` fetch; a larger number costs only unused capacity.
     private static final int EXPECTED_PRODUCT_COUNT = 265;
@@ -137,6 +143,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     private final TaskFailureReporter taskFailureReporter;
     private final ExecutorFactory executorFactory;
     private final CurrentDateTimeProvider timeProvider;
+    private final OctopusApiMetrics apiMetrics;
     /// The names of the operations that failed with an [UpstreamGoneException] and have not succeeded since.
     @GuardedBy("executor")
     private final Set<String> activeGoneOperationNames = new HashSet<>();
@@ -149,23 +156,26 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                              @Dependency RetryableOperationExecutor retryableOperationExecutor,
                              TaskFailureReporter taskFailureReporter,
                              ExecutorFactory executorFactory,
-                             CurrentDateTimeProvider timeProvider) {
+                             CurrentDateTimeProvider timeProvider,
+                             @Dependency MeterRegistry meterRegistry) {
         this.healthHandler = checkNotNull(healthHandler);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
         this.executorFactory = checkNotNull(executorFactory);
         this.timeProvider = checkNotNull(timeProvider);
+        apiMetrics = new OctopusApiMetrics(meterRegistry, taskFailureReporter);
     }
 
     @Override
     protected void doStart() {
         executor = executorFactory.createSingleThreadedSchedulingExecutor("OctopusEnergy");
-        client = createHttpClient();
+        client = createHttpClient(apiMetrics);
     }
 
+    /// @param requestListenerFactory creates the listener of each request that the client sends
     @VisibleForTesting
-    OkHttpClient createHttpClient() {
-        return newClient();
+    OkHttpClient createHttpClient(EventListener.Factory requestListenerFactory) {
+        return newClient(builder -> builder.eventListenerFactory(requestListenerFactory));
     }
 
     @Override
@@ -188,18 +198,29 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
     @Override
     public CompletableFuture<List<Product>> listProducts(Instant availableAt) {
-        return reportingHealth("list Octopus products",
-                               () -> paginate(this::openGetCall,
-                                              productsUrl(availableAt),
-                                              EXPECTED_PRODUCT_COUNT,
-                                              new TypeToken<>() {},
-                                              ProductsPage::results,
-                                              createApiHostNextUrlReader(ProductsPage::nextUrl)));
+        return timedReportingHealth("list Octopus products",
+                                    PRODUCTS_TAG,
+                                    () -> paginate(url -> openGetCall(url, PRODUCTS_TAG),
+                                                   productsUrl(availableAt),
+                                                   EXPECTED_PRODUCT_COUNT,
+                                                   new TypeToken<>() {},
+                                                   ProductsPage::results,
+                                                   createApiHostNextUrlReader(ProductsPage::nextUrl)));
     }
 
     @Override
     public CompletableFuture<ProductDetails> getProductDetails(String code) {
-        return reportingHealth("get Octopus product details", () -> call(openGetCall(BASE_URL + "/products/" + code + "/"), new TypeToken<>() {}));
+        return timedReportingHealth("get Octopus product details",
+                                    PRODUCT_DETAILS_TAG,
+                                    () -> call(openGetCall(BASE_URL + "/products/" + code + "/", PRODUCT_DETAILS_TAG), new TypeToken<>() {}));
+    }
+
+    /// [#reportingHealth(String, Supplier)], timed as one call of the connector's API.
+    ///
+    /// @param <T> the type of the operation's result
+    /// @param tag the API that `operation` calls, and the length of the time range that it requests
+    private <T> CompletableFuture<T> timedReportingHealth(String operationName, OctopusRequestTag tag, Supplier<CompletableFuture<T>> operation) {
+        return apiMetrics.timeCall(() -> reportingHealth(operationName, operation), tag);
     }
 
     /// [UpstreamHealthReporting#reportingHealth] with this connector's fixed failure message; every call path in this connector goes through it.
@@ -239,14 +260,17 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
     /// Builds a GET [Call] for an open (no-auth) Octopus endpoint. Suitable as the call-factory parameter for [RestClients#paginate] and for ad-hoc single-shot
     /// fetches that don't need auth headers.
-    private Call openGetCall(String url) {
-        return loggedCall(new Request.Builder().url(url).get().build(), null);
+    private Call openGetCall(String url, OctopusRequestTag tag) {
+        return loggedCall(new Request.Builder().url(url).get(), tag, null);
     }
 
-    /// Turns `request` into a [Call] on this connector's HTTP client after one DEBUG log line, so every code path that builds a [Call] logs the same shape.
+    /// Turns the request that `requestBuilder` builds into a [Call] on this connector's HTTP client after one DEBUG log line, so every code path that builds a
+    /// [Call] logs the same shape.
     ///
+    /// @param tag         the [OctopusCall] and [RangeBucket] that the request's metrics are tagged with
     /// @param loggableUrl what the log line shows in place of the request URL, or `null` to show the URL itself
-    private Call loggedCall(Request request, @Nullable StringFormattable loggableUrl) {
+    private Call loggedCall(Request.Builder requestBuilder, OctopusRequestTag tag, @Nullable StringFormattable loggableUrl) {
+        Request request = requestBuilder.tag(OctopusRequestTag.class, tag).build();
         logger.debug("Calling {}", loggableUrl == null ? request.url() : loggableUrl);
         return client.newCall(request);
     }
@@ -355,21 +379,43 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         @Override
         public CompletableFuture<List<StandardUnitRate>> getStandardUnitRates(String productCode, String tariffCode, Instant from, Instant to) {
             // At most one row per half hour, Agile's slot length; a banded or flat tariff returns fewer. One slot of headroom is cheap.
-            return getUnitRates(STANDARD_UNIT_RATES_PATH, "get Octopus unit rates", productCode, tariffCode, from, to, expectedHalfHourCount(from, to));
+            return getUnitRates(STANDARD_UNIT_RATES_PATH,
+                                "get Octopus unit rates",
+                                OctopusCall.UNIT_RATES,
+                                productCode,
+                                tariffCode,
+                                from,
+                                to,
+                                expectedHalfHourCount(from, to));
         }
 
         @Override
         public CompletableFuture<List<StandardUnitRate>> getDayUnitRates(String productCode, String tariffCode, Instant from, Instant to) {
-            return getUnitRates("day-unit-rates/", "get Octopus day unit rates", productCode, tariffCode, from, to, DAY_OR_NIGHT_RATE_COUNT_HINT);
+            return getUnitRates("day-unit-rates/",
+                                "get Octopus day unit rates",
+                                OctopusCall.DAY_UNIT_RATES,
+                                productCode,
+                                tariffCode,
+                                from,
+                                to,
+                                DAY_OR_NIGHT_RATE_COUNT_HINT);
         }
 
         @Override
         public CompletableFuture<List<StandardUnitRate>> getNightUnitRates(String productCode, String tariffCode, Instant from, Instant to) {
-            return getUnitRates("night-unit-rates/", "get Octopus night unit rates", productCode, tariffCode, from, to, DAY_OR_NIGHT_RATE_COUNT_HINT);
+            return getUnitRates("night-unit-rates/",
+                                "get Octopus night unit rates",
+                                OctopusCall.NIGHT_UNIT_RATES,
+                                productCode,
+                                tariffCode,
+                                from,
+                                to,
+                                DAY_OR_NIGHT_RATE_COUNT_HINT);
         }
 
         private CompletableFuture<List<StandardUnitRate>> getUnitRates(String chargesPath,
                                                                        String operationName,
+                                                                       OctopusCall call,
                                                                        String productCode,
                                                                        String tariffCode,
                                                                        Instant from,
@@ -379,13 +425,15 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                 return failedFuture(tariffRegionMismatchError(tariffCode));
             }
             String url = tariffChargesUrl(productCode, tariffCode, chargesPath, from, to);
-            return reportingHealth(operationName,
-                                   () -> paginate(OctopusEnergyImpl.this::openGetCall,
-                                                  url,
-                                                  expectedRateCount,
-                                                  new TypeToken<>() {},
-                                                  StandardUnitRates::rates,
-                                                  createApiHostNextUrlReader(StandardUnitRates::nextUrl)));
+            var tag = new OctopusRequestTag(call, RangeBucket.of(from, to));
+            return timedReportingHealth(operationName,
+                                        tag,
+                                        () -> paginate(pageUrl -> openGetCall(pageUrl, tag),
+                                                       url,
+                                                       expectedRateCount,
+                                                       new TypeToken<>() {},
+                                                       StandardUnitRates::rates,
+                                                       createApiHostNextUrlReader(StandardUnitRates::nextUrl)));
         }
 
         @Override
@@ -394,15 +442,17 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                 return failedFuture(tariffRegionMismatchError(tariffCode));
             }
             String url = tariffChargesUrl(productCode, tariffCode, "standing-charges/", from, to);
+            var tag = new OctopusRequestTag(OctopusCall.STANDING_CHARGES, RangeBucket.of(from, to));
 
             // Standing charges change at most a handful of times per tariff per year; a small size hint is enough — overshoot is cheap.
-            return reportingHealth("get Octopus standing charges",
-                                   () -> paginate(OctopusEnergyImpl.this::openGetCall,
-                                                  url,
-                                                  4,
-                                                  new TypeToken<>() {},
-                                                  StandingChargesPage::results,
-                                                  createApiHostNextUrlReader(StandingChargesPage::nextUrl)));
+            return timedReportingHealth("get Octopus standing charges",
+                                        tag,
+                                        () -> paginate(pageUrl -> openGetCall(pageUrl, tag),
+                                                       url,
+                                                       4,
+                                                       new TypeToken<>() {},
+                                                       StandingChargesPage::results,
+                                                       createApiHostNextUrlReader(StandingChargesPage::nextUrl)));
         }
 
         /// The trailing letter of `tariffCode` MUST match this service's region — otherwise the caller is asking the wrong service, and the rates / standing
@@ -455,11 +505,13 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         public CompletableFuture<OctopusAccountData> getAccount() {
             // The account carries the customer's address and supply identifiers, so callSuppressingResponseBody omits the response body from every log line
             // and failure message.
-            CompletableFuture<OctopusAccountData> future = reportingHealth("get Octopus account",
-                                                                           () -> callSuppressingResponseBody(authedGetCall(accountUrl, loggableAccountUrl),
-                                                                                                             ACCOUNT_TYPE,
-                                                                                                             DEFAULT_CALL_RETRY_COUNT,
-                                                                                                             loggableAccountUrl));
+            CompletableFuture<OctopusAccountData> future = timedReportingHealth(
+                    "get Octopus account",
+                    ACCOUNT_TAG,
+                    () -> callSuppressingResponseBody(authedGetCall(accountUrl, ACCOUNT_TAG, loggableAccountUrl),
+                                                      ACCOUNT_TYPE,
+                                                      DEFAULT_CALL_RETRY_COUNT,
+                                                      loggableAccountUrl));
             future.whenComplete(this::updateAuthStateFromOutcome);
             return future;
         }
@@ -476,20 +528,26 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
             String url = consumptionUrl(mpan, meterSerial, from, to);
             // Half-hour slots — one row per slot.
             int expectedSlotCount = expectedHalfHourCount(from, to);
+            var tag = new OctopusRequestTag(OctopusCall.CONSUMPTION, RangeBucket.of(from, to));
             // Consumption rows are personal data and the page URLs carry the MPAN and meter serial, so neither reaches a log line or a failure message.
-            CompletableFuture<List<ConsumptionRow>> future = reportingHealth("get Octopus consumption",
-                                                                             () -> paginate(pageUrl -> fetchConsumptionPage(pageUrl, mpan, meterSerial),
-                                                                                            url,
-                                                                                            expectedSlotCount,
-                                                                                            ConsumptionPage::results,
-                                                                                            createApiHostNextUrlReader(ConsumptionPage::nextUrl)));
+            CompletableFuture<List<ConsumptionRow>> future = timedReportingHealth(
+                    "get Octopus consumption",
+                    tag,
+                    () -> paginate(pageUrl -> fetchConsumptionPage(pageUrl, tag, mpan, meterSerial),
+                                   url,
+                                   expectedSlotCount,
+                                   ConsumptionPage::results,
+                                   createApiHostNextUrlReader(ConsumptionPage::nextUrl)));
             future.whenComplete(this::updateAuthStateFromOutcome);
             return future;
         }
 
-        private CompletableFuture<ConsumptionPage> fetchConsumptionPage(String pageUrl, String mpan, String meterSerial) {
+        private CompletableFuture<ConsumptionPage> fetchConsumptionPage(String pageUrl, OctopusRequestTag tag, String mpan, String meterSerial) {
             StringFormattable loggablePageUrl = maskPersonalValues(pageUrl, mpan, meterSerial);
-            return callSuppressingResponseBody(authedGetCall(pageUrl, loggablePageUrl), CONSUMPTION_PAGE_TYPE, DEFAULT_CALL_RETRY_COUNT, loggablePageUrl);
+            return callSuppressingResponseBody(authedGetCall(pageUrl, tag, loggablePageUrl),
+                                               CONSUMPTION_PAGE_TYPE,
+                                               DEFAULT_CALL_RETRY_COUNT,
+                                               loggablePageUrl);
         }
 
         /// Subscribed to every authenticated call's outcome. On a 401 or 403 anywhere in the cause chain (the bound api key is no longer valid), transitions
@@ -515,13 +573,13 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         /// `Authorization: Basic …` header.
         ///
         /// @param loggableUrl what the log line shows in place of `url`
-        private Call authedGetCall(String url, StringFormattable loggableUrl) {
+        private Call authedGetCall(String url, OctopusRequestTag tag, StringFormattable loggableUrl) {
             return loggedCall(new Request.Builder()
                                       .url(url)
                                       .header(AUTHORIZATION,
                                               "Basic " + base64().encode(key.apiKey().getBytes(StandardCharsets.US_ASCII)))
-                                      .get()
-                                      .build(),
+                                      .get(),
+                              tag,
                               loggableUrl);
         }
 
@@ -532,38 +590,46 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
             // Octopus list the readings that start before endAt, so endAt is the end of the last slot.
             ImmutableMap<String, String> rangeValuesByVariableName = createReadingsVariables(mpan, from, lastSlotStart.plus(HALF_HOUR));
             var readings = ImmutableList.<CostedReading>builderWithExpectedSize(expectedHalfHourCount(from, lastSlotStart));
-            return forEachPage((RequestBody body) -> queryReadings(COSTED_CONSUMPTION_OPERATION_NAME, body, readings::add),
-                               createRequestBody(READINGS_QUERY, rangeValuesByVariableName),
-                               _ -> {},
-                               cursors -> cursors.nextPageCursor()
-                                                 .map(cursor -> createRequestBody(READINGS_QUERY,
-                                                                                  withVariable(rangeValuesByVariableName, AFTER_VARIABLE, cursor))))
-                    .thenApply(_ -> readings.build());
+            var tag = new OctopusRequestTag(OctopusCall.COSTED_CONSUMPTION, RangeBucket.of(from, lastSlotStart.plus(HALF_HOUR)));
+            return apiMetrics.timeCall(
+                    () -> forEachPage((RequestBody body) -> queryReadings(COSTED_CONSUMPTION_OPERATION_NAME, tag, body, readings::add),
+                                      createRequestBody(READINGS_QUERY, rangeValuesByVariableName),
+                                      _ -> {},
+                                      cursors -> cursors.nextPageCursor()
+                                                        .map(cursor -> createRequestBody(READINGS_QUERY,
+                                                                                         withVariable(rangeValuesByVariableName, AFTER_VARIABLE, cursor))))
+                            .thenApply(_ -> readings.build()),
+                    tag);
         }
 
         /// Reads the pages from the latest back, and stops after the first page that holds a priced reading. A page lists its readings in time order, so the
         /// last priced reading of that page is the latest.
         @Override
-        public CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since) {
+        public CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since, Instant until) {
             checkMpan(mpan);
-            ImmutableMap<String, String> rangeValuesByVariableName = createReadingsVariables(mpan, since, timeProvider.currentInstant());
+            checkArgument(since.isBefore(until), "since must be before until");
+            ImmutableMap<String, String> rangeValuesByVariableName = createReadingsVariables(mpan, since, until);
             // Written and read by one page's call at a time, as forEachPage reads each page after the previous one.
             var latestCostedReading = new MutableReference<@Nullable CostedReading>();
-            return forEachPage((RequestBody body) -> queryReadings(LATEST_COSTED_READING_OPERATION_NAME,
-                                                                   body,
-                                                                   reading -> {
-                                                                       if (!reading.lines().isEmpty()) {
-                                                                           latestCostedReading.set(reading);
-                                                                       }
-                                                                   }),
-                               createRequestBody(LATEST_READINGS_QUERY, rangeValuesByVariableName),
-                               _ -> {},
-                               cursors -> latestCostedReading.get() != null
-                                          ? Optional.empty()
-                                          : cursors.previousPageCursor()
-                                                   .map(cursor -> createRequestBody(LATEST_READINGS_QUERY,
-                                                                                    withVariable(rangeValuesByVariableName, BEFORE_VARIABLE, cursor))))
-                    .thenApply(_ -> Optional.ofNullable(latestCostedReading.get()));
+            var tag = new OctopusRequestTag(OctopusCall.LATEST_COSTED_READING, RangeBucket.of(since, until));
+            return apiMetrics.timeCall(
+                    () -> forEachPage((RequestBody body) -> queryReadings(LATEST_COSTED_READING_OPERATION_NAME,
+                                                                          tag,
+                                                                          body,
+                                                                          reading -> {
+                                                                              if (!reading.lines().isEmpty()) {
+                                                                                  latestCostedReading.set(reading);
+                                                                              }
+                                                                          }),
+                                      createRequestBody(LATEST_READINGS_QUERY, rangeValuesByVariableName),
+                                      _ -> {},
+                                      cursors -> latestCostedReading.get() != null
+                                                 ? Optional.empty()
+                                                 : cursors.previousPageCursor()
+                                                          .map(cursor -> createRequestBody(LATEST_READINGS_QUERY,
+                                                                                           withVariable(rangeValuesByVariableName, BEFORE_VARIABLE, cursor))))
+                            .thenApply(_ -> Optional.ofNullable(latestCostedReading.get())),
+                    tag);
         }
 
         private static void checkMpan(String mpan) {
@@ -590,10 +656,13 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         ///
         /// @param readingSink receives each reading of the page that the answer holds, in time order
         /// @return the cursors of the pages either side of the page that the answer holds
-        private CompletableFuture<ReadingsPageCursors> queryReadings(String operationName, RequestBody body, Consumer<? super CostedReading> readingSink) {
-            return currentToken().thenCompose(token -> postReadings(operationName, body, token, readingSink).exceptionallyCompose(
+        private CompletableFuture<ReadingsPageCursors> queryReadings(String operationName,
+                                                                     OctopusRequestTag tag,
+                                                                     RequestBody body,
+                                                                     Consumer<? super CostedReading> readingSink) {
+            return currentToken().thenCompose(token -> postReadings(operationName, tag, body, token, readingSink).exceptionallyCompose(
                     failure -> isTokenRejection(failure)
-                               ? renewToken(token).thenCompose(renewedToken -> postReadings(operationName, body, renewedToken, readingSink))
+                               ? renewToken(token).thenCompose(renewedToken -> postReadings(operationName, tag, body, renewedToken, readingSink))
                                : failedFuture(failure)));
         }
 
@@ -602,10 +671,12 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         }
 
         private CompletableFuture<ReadingsPageCursors> postReadings(String operationName,
+                                                                    OctopusRequestTag tag,
                                                                     RequestBody body,
                                                                     KrakenToken token,
                                                                     Consumer<? super CostedReading> readingSink) {
             return post(operationName,
+                        tag,
                         READINGS_LOGGABLE_URL,
                         body,
                         token,
@@ -641,6 +712,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                 }
             }
             CompletableFuture<KrakenToken> newRequest = post(TOKEN_OPERATION_NAME,
+                                                             KRAKEN_TOKEN_TAG,
                                                              TOKEN_LOGGABLE_URL,
                                                              tokenRequestBody,
                                                              null,
@@ -663,12 +735,13 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         /// @param token        authenticates the request; `null` for the request that obtains a token
         /// @param answerReader reads the call's value from `operationName` and the text of the answer that Octopus send
         private <T> CompletableFuture<T> post(String operationName,
+                                              OctopusRequestTag tag,
                                               StringFormattable loggableUrl,
                                               RequestBody body,
                                               @Nullable KrakenToken token,
                                               BiFunction<String, String, T> answerReader) {
             return reportingHealth(operationName,
-                                   () -> callSuppressingResponseBody(createGraphQlCall(body, token, loggableUrl),
+                                   () -> callSuppressingResponseBody(createGraphQlCall(body, tag, token, loggableUrl),
                                                                      Function.identity(),
                                                                      DEFAULT_CALL_RETRY_COUNT,
                                                                      loggableUrl,
@@ -678,12 +751,12 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         }
 
         /// @param token authenticates the request; `null` for the request that obtains a token
-        private Call createGraphQlCall(RequestBody body, @Nullable KrakenToken token, StringFormattable loggableUrl) {
+        private Call createGraphQlCall(RequestBody body, OctopusRequestTag tag, @Nullable KrakenToken token, StringFormattable loggableUrl) {
             Request.Builder requestBuilder = new Request.Builder().url(GRAPHQL_URL).post(body);
             if (token != null) {
                 requestBuilder.header(AUTHORIZATION, token.value());
             }
-            return loggedCall(requestBuilder.build(), loggableUrl);
+            return loggedCall(requestBuilder, tag, loggableUrl);
         }
 
         @Override

@@ -83,16 +83,16 @@ public interface EnergyProviderService extends EnergyPriceService {
     ///         provider lists with no price per kWh.
     CompletableFuture<List<CostedReading>> queryCostedConsumption(String mpan, Instant from, Instant lastSlotStart);
 
-    /// Reads the latest half-hourly reading of the meter point `mpan` that the provider has priced, among the readings that start within a period ending
-    /// now. The implementation sets the length of that period, and [#latestConsumptionInstant] searches the same period.
+    /// Reads the latest half-hourly reading of the meter point `mpan` that the provider has priced, among the readings that start in `[since, until)`. The
+    /// provider takes longer to answer the longer the range is.
     ///
-    /// @return the reading; empty when the provider has priced none of the readings in that period
-    CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan);
+    /// @return the reading; empty when the provider has priced none of the readings in that range
+    /// @throws IllegalArgumentException if `since` is not before `until`
+    CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan, Instant since, Instant until);
 
     /// Finds the latest half-hourly consumption slot that the provider has *published* for the meter `meterSerial` of the meter point `mpan`, among the
-    /// slots that start within a period ending now. The implementation sets the length of that period, and [#queryLatestCostedReading] searches the same
-    /// period. The provider publishes smart-meter consumption from a few hours to more than 48 hours after the slot ends, and does not document the delay. A
-    /// day that has ended can therefore still lack some of its slots.
+    /// slots that start within a period ending now. The implementation sets the length of that period. The provider publishes smart-meter consumption from a
+    /// few hours to more than 48 hours after the slot ends, and does not document the delay. A day that has ended can therefore still lack some of its slots.
     ///
     /// @return the start instant of that slot; empty when the provider has published no slot in that period
     /// @implSpec Unlike [#queryConsumption], [#queryUnitPrices] and [#queryStandingCharges], this MUST be served by a direct, **uncached** provider call. The

@@ -36,9 +36,10 @@ public interface OctopusAccountService extends Closeable {
     /// @return the readings in time order
     CompletableFuture<List<CostedReading>> getCostedConsumption(String mpan, Instant from, Instant lastSlotStart);
 
-    /// Fetches the latest half-hourly reading of the meter point `mpan` that starts at or after `since` and that Octopus have priced. The outcome leaves the
-    /// state that [#subscribeToAuthState] delivers unchanged.
+    /// Fetches the latest half-hourly reading of the meter point `mpan` that starts in `[since, until)` and that Octopus have priced. The outcome leaves the
+    /// state that [#subscribeToAuthState] delivers unchanged. Octopus take longer to answer the longer the range is.
     ///
-    /// @return the reading; empty when Octopus have priced no reading since `since`
-    CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since);
+    /// @return the reading; empty when Octopus have priced no reading that starts in the range
+    /// @throws IllegalArgumentException if `since` is not before `until`
+    CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since, Instant until);
 }
