@@ -167,6 +167,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     private final String updateActivityHistoryDisabledSql;
     private final String deleteActivityDaysByUserSql;
     private final String deleteActivityDaysBeforeSql;
+    private final String selectOldestActivityDaySql;
     private final String upsertAttachmentSql;
     private final String deleteAttachmentsByUserSql;
     private final String selectActivityDaysByUserSql;
@@ -264,6 +265,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
         updateActivityHistoryDisabledSql = "UPDATE " + userTable + " SET " + ACTIVITY_HISTORY_DISABLED_COLUMN + "=? WHERE id=?";
         deleteActivityDaysByUserSql = "DELETE FROM " + activityDayTable + " WHERE user_id=?";
         deleteActivityDaysBeforeSql = "DELETE FROM " + activityDayTable + " WHERE day<?";
+        selectOldestActivityDaySql = "SELECT MIN(day) FROM " + activityDayTable;
         // The statement writes no row when the stored `value` equals the new one. Its row count is therefore 1 when the attachment is inserted or changed, and
         // 0 when the attachment is unchanged.
         upsertAttachmentSql = "INSERT INTO " + attachmentTable +
@@ -369,6 +371,15 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     public CompletableFuture<Integer> purgeActivityDaysBefore(LocalDate day) {
         checkNotNull(day, "day");
         return whenStartedAndNotLifecycling(() -> executor.submitOrFail(() -> doPurgeActivityDaysBefore(day)));
+    }
+
+    /// Never completes once this component has stopped. A task still running on this component's executor during shutdown can call
+    /// this method, and a throw would report the clean shutdown as that task's failure.
+    @Override
+    public CompletableFuture<Optional<LocalDate>> findOldestActivityDay() {
+        return whenNotLifecycling(() -> isStartedPlain()
+                                        ? executor.submitOrFail(() -> Optional.ofNullable(doFindOldestActivityDay()))
+                                        : new CompletableFuture<>());
     }
 
     @Override
@@ -704,6 +715,18 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
                 publisher.publishDaysPurged(day);
             }
             return dayRows;
+        });
+    }
+
+    /// @return `null` when no user has an activity day
+    private @Nullable LocalDate doFindOldestActivityDay() {
+        return withConnection("Failed to read the oldest activity day", connection -> {
+            try (PreparedStatement stmt = connection.prepareStatement(selectOldestActivityDaySql);
+                 ResultSet rs = stmt.executeQuery()) {
+                boolean hasRow = rs.next();
+                assert hasRow : "an aggregate without GROUP BY returns one row";
+                return rs.getObject(1, LocalDate.class);
+            }
         });
     }
 

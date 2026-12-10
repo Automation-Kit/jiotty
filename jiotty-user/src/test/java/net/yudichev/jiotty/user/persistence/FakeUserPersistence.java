@@ -270,6 +270,15 @@ public final class FakeUserPersistence implements UserPersistence {
     }
 
     @Override
+    public CompletableFuture<Optional<LocalDate>> findOldestActivityDay() {
+        synchronized (lock) {
+            return completedFuture(usersById.values().stream()
+                                            .flatMap(storedUser -> storedUser.activityDaysByKind.values().stream())
+                                            .min(LocalDate::compareTo));
+        }
+    }
+
+    @Override
     public CompletableFuture<Optional<UserRecord>> readRecord(String userId) {
         synchronized (lock) {
             checkNotNull(userId, "userId");

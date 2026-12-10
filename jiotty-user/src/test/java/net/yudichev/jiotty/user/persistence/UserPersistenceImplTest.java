@@ -130,6 +130,14 @@ class UserPersistenceImplTest {
     }
 
     @Test
+    void aReadOfTheOldestActivityDayOnAStoppedStoreNeverCompletes() {
+        startUserPersistence(dataSourceFactory, List.of());
+        userPersistence.stop();
+
+        assertThat(userPersistence.findOldestActivityDay()).isNotDone();
+    }
+
+    @Test
     void aSubscriptionTheExecutorRejectsThrowsTheRejection() {
         startUserPersistence(dataSourceFactory, List.of());
         rejectingExecutor.fillQueue();

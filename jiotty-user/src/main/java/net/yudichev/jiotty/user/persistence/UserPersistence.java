@@ -120,6 +120,11 @@ public interface UserPersistence {
     /// @return the number of days deleted
     CompletableFuture<Integer> purgeActivityDaysBefore(LocalDate day);
 
+    /// Reads the earliest activity day held for any user.
+    ///
+    /// @return a future of the earliest day, or of empty when no user has an activity day. Once this persistence has stopped, the future never completes.
+    CompletableFuture<Optional<LocalDate>> findOldestActivityDay();
+
     /// Reads the user's [UserRecord], including every activity day recorded for the user.
     ///
     /// @param userId internal user id

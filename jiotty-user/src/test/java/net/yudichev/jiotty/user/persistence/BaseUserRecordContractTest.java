@@ -293,6 +293,28 @@ public abstract class BaseUserRecordContractTest extends BaseUserPersistenceCont
     }
 
     @Test
+    void findsNoOldestActivityDayWhenNoneIsHeld() {
+        createUser(IDENTITY, "Alex");
+
+        assertThatOldestActivityDay().isEmpty();
+    }
+
+    @Test
+    void findsTheOldestActivityDayAcrossUsersAndKinds() {
+        String userId = createUser(IDENTITY, "Alex").id();
+        String otherUserId = createUser(OTHER_IDENTITY, "Sam", "sam@example.com").id();
+        recordActivity(userId, KIND, DAY);
+        recordActivity(userId, OTHER_KIND, DAY.minusDays(1));
+        recordActivity(otherUserId, KIND, DAY.minusDays(3));
+
+        assertThatOldestActivityDay().contains(DAY.minusDays(3));
+
+        await(userPersistence().purgeActivityDaysBefore(DAY.minusDays(2)));
+
+        assertThatOldestActivityDay().contains(DAY.minusDays(1));
+    }
+
+    @Test
     void aHardDeleteRemovesTheRecordAndAnnouncesTheRemoval() {
         String userId = createUser(IDENTITY, "Alex").id();
         recordActivity(userId, KIND, DAY);
@@ -399,6 +421,11 @@ public abstract class BaseUserRecordContractTest extends BaseUserPersistenceCont
         return assertThat(userPersistence().readRecord(userId)).as("the record of user %s", userId)
                                                                .succeedsWithin(DELIVERY_TIMEOUT)
                                                                .asInstanceOf(optional(UserRecord.class));
+    }
+
+    /// @return an assertion on the day that [UserPersistence#findOldestActivityDay] reads when this method is called
+    private OptionalAssert<LocalDate> assertThatOldestActivityDay() {
+        return assertThat(userPersistence().findOldestActivityDay()).succeedsWithin(DELIVERY_TIMEOUT).asInstanceOf(optional(LocalDate.class));
     }
 
     private AbstractListAssert<?, List<? extends String>, String, ObjectAssert<String>> assertThatIdsOfUsersInactiveSince(Instant cutoff) {
