@@ -21,7 +21,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static net.yudichev.jiotty.energy.octopus.TestProductDetails.IOG_TARIFF_CODE;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -65,7 +64,7 @@ class TariffTimelineNodeImplTest {
 
     @Test
     void untilEveryTariffIsResolved_theTimelineIsUnknown() {
-        registerNode(Optional.empty());
+        registerNode();
         agreementWindowNode.set(List.of(IOG, TRACKER));
         graph.runWave();
         assertThat(node.timeline()).isNull();
@@ -77,7 +76,7 @@ class TariffTimelineNodeImplTest {
 
     @Test
     void everyTariffResolved_makesOnePeriodPerAgreement_pricedAndNamedAsItsTariff() {
-        registerNode(Optional.empty());
+        registerNode();
         agreementWindowNode.set(List.of(IOG, TRACKER));
         tariffSourcesNode.set(Map.of(IOG.tariffCode(),
                                      createPricedResolution(),
@@ -97,7 +96,7 @@ class TariffTimelineNodeImplTest {
 
     @Test
     void agreementWithAnUnresolvedTariffEnteringTheWindow_keepsTheLatestTimeline() {
-        registerNode(Optional.empty());
+        registerNode();
         agreementWindowNode.set(List.of(IOG));
         tariffSourcesNode.set(Map.of(IOG.tariffCode(), createPricedResolution()));
         graph.runWave();
@@ -110,18 +109,8 @@ class TariffTimelineNodeImplTest {
         assertThat(node.timeline()).isEqualTo(IOG_TIMELINE);
     }
 
-    @Test
-    void startsFromTheTimelineThatSubscribersHold_untilEveryTariffIsResolved() {
-        registerNode(Optional.of(IOG_TIMELINE));
-        agreementWindowNode.set(List.of(IOG, TRACKER));
-        tariffSourcesNode.set(Map.of(IOG.tariffCode(), createPricedResolution(), TRACKER.tariffCode(), Resolving.INSTANCE));
-        graph.runWave();
-
-        assertThat(node.timeline()).isEqualTo(IOG_TIMELINE);
-    }
-
-    private void registerNode(Optional<TariffTimeline> timeline) {
-        node = new TariffTimelineNodeImpl(graph.runner(), agreementWindowNode, tariffSourcesNode, timeline);
+    private void registerNode() {
+        node = new TariffTimelineNodeImpl(graph.runner(), agreementWindowNode, tariffSourcesNode);
         node.registerInGraph();
     }
 

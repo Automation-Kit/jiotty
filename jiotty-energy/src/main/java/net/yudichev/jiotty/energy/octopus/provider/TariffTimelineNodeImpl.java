@@ -13,7 +13,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -24,15 +23,10 @@ final class TariffTimelineNodeImpl extends BaseServerNode implements TariffTimel
 
     private @Nullable TariffTimeline timeline;
 
-    /// @param timeline the initial value of [#timeline()]; empty to start with no timeline
-    public TariffTimelineNodeImpl(GraphRunner runner,
-                                  AgreementWindowNode agreementWindowNode,
-                                  TariffSourcesNode tariffSourcesNode,
-                                  Optional<TariffTimeline> timeline) {
+    public TariffTimelineNodeImpl(GraphRunner runner, AgreementWindowNode agreementWindowNode, TariffSourcesNode tariffSourcesNode) {
         super(runner);
         this.agreementWindowNode = subscribeTo(checkNotNull(agreementWindowNode));
         this.tariffSourcesNode = subscribeTo(checkNotNull(tariffSourcesNode));
-        this.timeline = timeline.orElse(null);
     }
 
     @Override

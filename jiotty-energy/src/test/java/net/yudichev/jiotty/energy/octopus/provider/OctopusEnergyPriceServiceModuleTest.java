@@ -3,22 +3,24 @@ package net.yudichev.jiotty.energy.octopus.provider;
 import com.google.inject.AbstractModule;
 import com.google.inject.Guice;
 import com.google.inject.Injector;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ExecutorFactory;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
-import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.inject.Bindings.Rng;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.testutil.StartedLifecycleComponents;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
+import net.yudichev.jiotty.connector.octopusenergy.AccountProperty;
+import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeter;
+import net.yudichev.jiotty.connector.octopusenergy.ElectricityMeterPoint;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountService;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusEnergy;
+import net.yudichev.jiotty.connector.octopusenergy.Tariff;
 import net.yudichev.jiotty.energy.octopus.EnergyProviderService;
-import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceServiceFactory;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceServiceRegistry;
-import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceServiceRegistryImpl;
 import net.yudichev.jiotty.energy.octopus.PriceForecastServiceRegistry;
 import net.yudichev.jiotty.energy.octopus.TestPrices;
 import net.yudichev.jiotty.timeseriescache.TimeSeriesCache;
@@ -41,10 +43,13 @@ import java.util.stream.Stream;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
+import static net.yudichev.jiotty.energy.octopus.provider.ProviderTestFixtures.createAgreement;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -54,6 +59,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class OctopusEnergyPriceServiceModuleTest {
     private static final Duration ACCOUNT_POLL_INTERVAL = Duration.ofHours(1);
+    private static final String TARIFF = "E-1R-AGILE-23-12-06-A";
 
     private final StartedLifecycleComponents startedComponents = new StartedLifecycleComponents();
     private final ProgrammableClock clock = new ProgrammableClock();
@@ -62,11 +68,13 @@ class OctopusEnergyPriceServiceModuleTest {
     @Mock
     private OctopusAccountService accountService;
     @Mock
-    private OctopusTariffPriceServiceFactory tariffPriceServiceFactory;
+    private OctopusTariffPriceServiceRegistry tariffRegistry;
     @Mock
     private PriceForecastServiceRegistry priceForecastRegistry;
     @Mock
     private TimeSeriesCache cache;
+    @Mock
+    private ApplicationLifecycleControl ownerLifecycleControl;
 
     /// Stubs [OctopusAccountService#getAccount()] with a future that never completes, so the poll of [AccountNodeImpl] delivers no account.
     @BeforeEach
@@ -158,10 +166,15 @@ class OctopusEnergyPriceServiceModuleTest {
     }
 
     static Stream<Arguments> build_refusesAMissingRequiredSetting() {
-        return Stream.of(arguments(setting(builder -> builder.setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))),
+        return Stream.of(arguments(setting(builder -> builder.setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))
+                                                             .setOwnerLifecycleControl(literally(ApplicationLifecycleControl.NOOP))),
                                    "setForwardWindow was not called"),
-                         arguments(setting(builder -> builder.setForwardWindow(literally(TestPrices.FORWARD_WINDOW))),
-                                   "setAccountPollInterval was not called"));
+                         arguments(setting(builder -> builder.setForwardWindow(literally(TestPrices.FORWARD_WINDOW))
+                                                             .setOwnerLifecycleControl(literally(ApplicationLifecycleControl.NOOP))),
+                                   "setAccountPollInterval was not called"),
+                         arguments(setting(builder -> builder.setForwardWindow(literally(TestPrices.FORWARD_WINDOW))
+                                                             .setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))),
+                                   "setOwnerLifecycleControl was not called"));
     }
 
     private static UnaryOperator<OctopusEnergyPriceServiceModule.Builder> setting(UnaryOperator<OctopusEnergyPriceServiceModule.Builder> setting) {
@@ -174,16 +187,42 @@ class OctopusEnergyPriceServiceModuleTest {
                                                                                         .setAccountService(literally(accountService))
                                                                                         .setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))
                                                                                         .setForwardWindow(literally(Duration.ZERO))
+                                                                                        .setOwnerLifecycleControl(literally(ApplicationLifecycleControl.NOOP))
                                                                                         .build();
 
         assertThatThrownBy(() -> startAndSubscribeToAuthState(module)).hasRootCauseInstanceOf(IllegalArgumentException.class)
                                                                       .hasRootCauseMessage("forwardWindow must be positive: PT0S");
     }
 
+    @Test
+    void aPanicOfTheExposedService_panicsTheOwnerLifecycleControl() {
+        var routingBug = new IllegalStateException("routing bug");
+        when(tariffRegistry.forTariff(TARIFF)).thenThrow(routingBug);
+        Tariff agreement = createAgreement(TARIFF, clock.currentInstant().minus(Duration.ofDays(1)), null);
+        var meterPoint = ElectricityMeterPoint.builder()
+                                              .setMpan("9999999999999")
+                                              .addMeters(ElectricityMeter.builder().setSerialNumber("99XXX99999").build())
+                                              .addTariffs(agreement)
+                                              .build();
+        OctopusAccountData account = OctopusAccountData.builder()
+                                                       .addProperties(AccountProperty.builder().addElectricityMeterPoints(meterPoint).build())
+                                                       .build();
+        when(accountService.getAccount()).thenReturn(completedFuture(account));
+
+        startAndSubscribeToAuthState(builder()
+                                             .setAccountService(literally(accountService))
+                                             .setOwnerLifecycleControl(literally(ownerLifecycleControl))
+                                             .build());
+        clock.tick();
+
+        verify(ownerLifecycleControl).panic(anyString(), same(routingBug));
+    }
+
     private static OctopusEnergyPriceServiceModule.Builder builder() {
         return OctopusEnergyPriceServiceModule.builder()
                                               .setForwardWindow(literally(TestPrices.FORWARD_WINDOW))
-                                              .setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL));
+                                              .setAccountPollInterval(literally(ACCOUNT_POLL_INTERVAL))
+                                              .setOwnerLifecycleControl(literally(ApplicationLifecycleControl.NOOP));
     }
 
     private static OctopusEnergyPriceServiceModule.Builder withOneCredential(OctopusEnergyPriceServiceModule.Builder builder, boolean apiKey) {
@@ -199,10 +238,7 @@ class OctopusEnergyPriceServiceModuleTest {
                 bind(TaskFailureReporter.class).toInstance(new ListenerBackedTaskExceptionHandlerRegistry());
                 bind(DoubleSupplier.class).annotatedWith(Rng.class).toInstance(() -> 0.5);
                 bind(OctopusEnergy.class).toInstance(octopusEnergy);
-                SchedulingExecutor registryExecutor = clock.createSingleThreadedSchedulingExecutor("registry");
-                bind(OctopusTariffPriceServiceRegistry.class).toInstance(new OctopusTariffPriceServiceRegistryImpl(() -> registryExecutor,
-                                                                                                                   octopusEnergy,
-                                                                                                                   tariffPriceServiceFactory));
+                bind(OctopusTariffPriceServiceRegistry.class).toInstance(tariffRegistry);
                 bind(PriceForecastServiceRegistry.class).toInstance(priceForecastRegistry);
                 bind(TimeSeriesCache.class).toInstance(cache);
             }

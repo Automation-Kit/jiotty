@@ -7,9 +7,11 @@ import com.google.common.collect.ImmutableMap;
 import com.google.inject.BindingAnnotation;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.graph.server.BaseGraphBasedServer;
+import net.yudichev.jiotty.common.graph.server.BasePanicPassingGraphBasedServer;
 import net.yudichev.jiotty.common.graph.server.GraphRunner;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage;
@@ -34,11 +36,8 @@ import net.yudichev.jiotty.energy.Prices;
 import net.yudichev.jiotty.energy.TariffTimeline;
 import net.yudichev.jiotty.energy.octopus.AccountFetchResult;
 import net.yudichev.jiotty.energy.octopus.EnergyProviderService;
-import net.yudichev.jiotty.energy.octopus.FetchHistory;
-import net.yudichev.jiotty.energy.octopus.ForecastEnergyPriceService;
 import net.yudichev.jiotty.energy.octopus.MeterPoint;
 import net.yudichev.jiotty.energy.octopus.OctopusAccountDetails;
-import net.yudichev.jiotty.energy.octopus.OctopusPriceSlots;
 import net.yudichev.jiotty.energy.octopus.OctopusStreams;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffCode;
 import net.yudichev.jiotty.energy.octopus.PriceResults;
@@ -94,13 +93,11 @@ import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 /// so a run of identical failures produces a single notification regardless of how many retries or polls it spanned. Once a fetch has succeeded, a failed
 /// one publishes nothing and is logged.
 ///
-/// A panic of the graph is reported to the [TaskFailureReporter], and the rebuilt graph starts from the results that subscribers hold: it keeps the loaded
-/// account and the [LatestForecasts], and calls Octopus at most as often as the poll and retry intervals allow, counting the calls of the graph before it.
-final class OctopusEnergyProviderService extends BaseGraphBasedServer implements EnergyProviderService {
+/// A panic of the graph panics the application that owns this service, and no new graph is built. A new graph calls Octopus with the account's API key at
+/// once, so a graph that kept panicking would call Octopus at the pace of the rebuilds.
+final class OctopusEnergyProviderService extends BasePanicPassingGraphBasedServer implements EnergyProviderService {
     private static final Logger logger = LogManager.getLogger(OctopusEnergyProviderService.class);
 
-    /// What a panic of the graph is reported to the [TaskFailureReporter] as.
-    static final String GRAPH_TASK_NAME = "Running the Octopus provider graph";
     /// How far back [#latestConsumptionInstant] looks for the latest published consumption slot. This period is longer than Octopus' worst-case delay in
     /// publishing a reading (hours to ~48 h), so a meter that is still reporting always has a published reading inside it.
     @VisibleForTesting
@@ -113,7 +110,6 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
 
     private final OctopusEnergy octopusEnergy;
     private final Provider<OctopusAccountService> accountServiceProvider;
-    private final TaskFailureReporter taskFailureReporter;
     /// Slot cache backing the `query*` methods, shared with every other reader of the same streams. Each query defines (idempotently) its [OctopusStreams]
     /// stream and reads the requested range, so a past slot is fetched from Octopus at most once across every caller and process restart.
     private final TimeSeriesCache cache;
@@ -130,21 +126,11 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     private final ObservableValue<@Nullable TariffTimeline> tariffTimeline = ObservableValue.simple(null);
     /// The latest account-fetch outcome, `null` until the first one is produced.
     private final ObservableValue<@Nullable AccountFetchResult> accountResult = ObservableValue.simple(null);
-    /// Kept across the graphs that this server builds, so that the [AccountNode] of a graph rebuilt after a panic spaces its first poll from the latest one.
-    private final FetchHistory accountFetchHistory = new FetchHistory();
-    /// Kept across the graphs that this server builds, so that a graph rebuilt after a panic resolves a failed tariff again, and calls Octopus for it, at
-    /// the earliest [OctopusPriceSlots#FAILURE_RETRY_DELAY] after the failure.
-    private final ResolutionHistory resolutionHistory = new ResolutionHistory();
-    /// Kept across the graphs that this server builds, so that the first prices of a graph rebuilt after a panic carry the forecast, which
-    /// [ForecastEnergyPriceService] delivers only later.
-    private final LatestForecasts latestForecasts = new LatestForecasts();
 
     private OctopusAccountService accountService;
     /// The [AccountState] of the account details last published to the subscribers of [#subscribeToAccountDetails]; `null` until the first are published.
-    /// A graph rebuilt after a panic starts from it.
     private @Nullable AccountState publishedAccountState;
-    /// The timeline last published to the subscribers of [#subscribeToTariffTimeline]; `null` until the first is published. A graph rebuilt after a panic
-    /// starts from it.
+    /// The timeline last published to the subscribers of [#subscribeToTariffTimeline]; `null` until the first is published.
     private @Nullable TariffTimeline publishedTimeline;
     /// The result last published to the subscribers of [#subscribeToPrices]; `null` until the first is published.
     private @Nullable PriceResult publishedResult;
@@ -153,8 +139,9 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     /// Created in [#createNodes]; `null` until then, and from a panic until the graph is next created.
     private @Nullable PublishedNodes publishedNodes;
 
-    /// @param forwardWindow       how far ahead of now the agreements are joined; a non-positive value fails the construction
-    /// @param accountPollInterval the interval between account fetches; a non-positive value fails the construction
+    /// @param forwardWindow         how far ahead of now the agreements are joined; a non-positive value fails the construction
+    /// @param accountPollInterval   the interval between account fetches; a non-positive value fails the construction
+    /// @param ownerLifecycleControl the control of the application that owns this service
     @Inject
     public OctopusEnergyProviderService(@ExecutorProvider Provider<SchedulingExecutor> executorProvider,
                                         CurrentDateTimeProvider timeProvider,
@@ -165,18 +152,19 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
                                         @AccountNodeImpl.AccountPollInterval Duration accountPollInterval,
                                         TimeSeriesCache cache,
                                         TaskFailureReporter taskFailureReporter,
+                                        @Dependency ApplicationLifecycleControl ownerLifecycleControl,
                                         AccountNodeImpl.Factory accountNodeFactory,
                                         AgreementWindowNodeImpl.Factory agreementWindowNodeFactory,
                                         TariffSourcesNodeImpl.Factory tariffSourcesNodeFactory,
                                         ForecastNodeImpl.Factory forecastNodeFactory,
                                         JoinedPricesNodeImpl.Factory joinedPricesNodeFactory) {
-        super(executorProvider, timeProvider, backoffRng);
+        super(executorProvider, timeProvider, backoffRng, ownerLifecycleControl);
         checkArgument(forwardWindow.isPositive(), "forwardWindow must be positive: %s", forwardWindow);
         checkArgument(accountPollInterval.isPositive(), "accountPollInterval must be positive: %s", accountPollInterval);
         this.octopusEnergy = checkNotNull(octopusEnergy);
         this.accountServiceProvider = checkNotNull(accountServiceProvider);
         this.cache = checkNotNull(cache);
-        this.taskFailureReporter = checkNotNull(taskFailureReporter);
+        checkNotNull(taskFailureReporter);
         this.accountNodeFactory = checkNotNull(accountNodeFactory);
         this.agreementWindowNodeFactory = checkNotNull(agreementWindowNodeFactory);
         this.tariffSourcesNodeFactory = checkNotNull(tariffSourcesNodeFactory);
@@ -349,16 +337,12 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
 
     @Override
     protected void createNodes(GraphRunner graphRunner, NodeRegistrator registrator) {
-        AccountNode accountNode = registrator.register(
-                accountNodeFactory.create(graphRunner, accountService, accountFetchHistory, Optional.ofNullable(publishedAccountState)));
+        AccountNode accountNode = registrator.register(accountNodeFactory.create(graphRunner, accountService));
         AgreementWindowNode agreementWindowNode = registrator.register(agreementWindowNodeFactory.create(graphRunner, accountNode));
-        TariffSourcesNode tariffSourcesNode = registrator.register(tariffSourcesNodeFactory.create(graphRunner, agreementWindowNode, resolutionHistory));
+        TariffSourcesNode tariffSourcesNode = registrator.register(tariffSourcesNodeFactory.create(graphRunner, agreementWindowNode));
         TariffPricesNode tariffPricesNode = registrator.register(new TariffPricesNodeImpl(graphRunner, tariffSourcesNode));
-        ForecastNode forecastNode = registrator.register(forecastNodeFactory.create(graphRunner, agreementWindowNode, tariffSourcesNode, latestForecasts));
-        TariffTimelineNode tariffTimelineNode = registrator.register(new TariffTimelineNodeImpl(graphRunner,
-                                                                                                agreementWindowNode,
-                                                                                                tariffSourcesNode,
-                                                                                                Optional.ofNullable(publishedTimeline)));
+        ForecastNode forecastNode = registrator.register(forecastNodeFactory.create(graphRunner, agreementWindowNode, tariffSourcesNode));
+        TariffTimelineNode tariffTimelineNode = registrator.register(new TariffTimelineNodeImpl(graphRunner, agreementWindowNode, tariffSourcesNode));
         JoinedPricesNode joinedPricesNode = registrator.register(joinedPricesNodeFactory.create(graphRunner,
                                                                                                 accountNode,
                                                                                                 agreementWindowNode,
@@ -426,11 +410,11 @@ final class OctopusEnergyProviderService extends BaseGraphBasedServer implements
     @Override
     protected boolean handlePanic(@Nullable String message, @Nullable Throwable cause) {
         publishedNodes = null;
-        taskFailureReporter.onTaskException(GRAPH_TASK_NAME, new IllegalStateException(message, cause));
-        return true;
+        return super.handlePanic(message, cause);
     }
 
-    /// Qualifies the [OctopusAccountService] provider. [#doStart0()] obtains a new instance from it on each start, since [#doStop0()] closes the previous one.
+    /// Qualifies the dependencies that the installer of [OctopusEnergyPriceServiceModule] supplies. [#doStart0()] obtains a new [OctopusAccountService] from
+    /// its provider on each start, since [#doStop0()] closes the previous one.
     @BindingAnnotation
     @Target({FIELD, PARAMETER, METHOD})
     @Retention(RUNTIME)

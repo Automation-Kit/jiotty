@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.process;
 
 import com.google.inject.AbstractModule;
+import com.google.inject.Module;
 import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.process.Bindings.ProcessApplication;
@@ -13,7 +14,9 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.IntConsumer;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -26,6 +29,7 @@ class AppStarterTest {
     private final CompletableFuture<Integer> exitStatus = new CompletableFuture<>();
     /// Whether logging had been shut down by the time the exit status was given.
     private final CompletableFuture<Boolean> loggingShutDownBeforeExit = new CompletableFuture<>();
+    private final CompletableFuture<ReportedPanic> reportedPanic = new CompletableFuture<>();
     @TempDir
     private Path tempDir;
     private FilePanicRecord panicRecord;
@@ -58,7 +62,19 @@ class AppStarterTest {
     }
 
     @Test
-    void aShutdownStopsTheProcessWithoutAnExitStatusOrARecord() {
+    void aPanicIsReportedWithItsCause_beforeLoggingShutsDown() {
+        startProcess();
+        var cause = new RuntimeException("full");
+
+        awaitProcessStart().panic("executor UserManagement has a full queue", cause);
+
+        awaitProcessEnd();
+        assertThat(reportedPanic).succeedsWithin(TIMEOUT)
+                                 .isEqualTo(new ReportedPanic("executor UserManagement has a full queue", cause, false));
+    }
+
+    @Test
+    void aShutdownStopsTheProcessWithoutAnExitStatusARecordOrAReport() {
         startProcess();
 
         awaitProcessStart().initiateShutdown();
@@ -67,6 +83,7 @@ class AppStarterTest {
         assertThat(loggingShutdownSignal).isCompleted();
         assertThat(exitStatus).isNotDone();
         assertThat(panicRecord.read()).isEmpty();
+        assertThat(reportedPanic).isNotDone();
     }
 
     @Test
@@ -79,7 +96,24 @@ class AppStarterTest {
 
     /// Runs the process on its own thread over a module that hands this test the process's lifecycle control and the bound [PanicRecord].
     private void startProcess() {
-        var thread = new Thread(() -> AppStarter.start(() -> new AbstractModule() {
+        Module initModule = capturingModule();
+        PanicReporter panicReporter = (reason, cause) -> reportedPanic.complete(new ReportedPanic(reason, cause, loggingShutdownSignal.isDone()));
+        IntConsumer exitAction = status -> {
+            loggingShutDownBeforeExit.complete(loggingShutdownSignal.isDone());
+            exitStatus.complete(status);
+        };
+        var thread = new Thread(() -> AppStarter.start(() -> initModule,
+                                                       panicRecord,
+                                                       panicReporter,
+                                                       () -> loggingShutdownSignal.complete(null),
+                                                       exitAction),
+                                "process");
+        processThread = thread;
+        thread.start();
+    }
+
+    private Module capturingModule() {
+        return new AbstractModule() {
             @Override
             protected void configure() {
                 requestInjection(new Object() {
@@ -90,12 +124,7 @@ class AppStarterTest {
                     }
                 });
             }
-        }, panicRecord, () -> loggingShutdownSignal.complete(null), status -> {
-            loggingShutDownBeforeExit.complete(loggingShutdownSignal.isDone());
-            exitStatus.complete(status);
-        }), "process");
-        processThread = thread;
-        thread.start();
+        };
     }
 
     private ApplicationLifecycleControl awaitProcessStart() {
@@ -108,5 +137,15 @@ class AppStarterTest {
         assert thread != null : "the process has not been started";
         asUnchecked(() -> thread.join(TIMEOUT));
         assertThat(thread.isAlive()).as("the process stopped").isFalse();
+    }
+
+    /// @param reason          the reason with which the panic was reported
+    /// @param cause           the cause with which the panic was reported
+    /// @param loggingShutDown whether logging had been shut down by the time the panic was reported
+    private record ReportedPanic(String reason, Throwable cause, boolean loggingShutDown) {
+        ReportedPanic {
+            checkNotNull(reason);
+            checkNotNull(cause);
+        }
     }
 }

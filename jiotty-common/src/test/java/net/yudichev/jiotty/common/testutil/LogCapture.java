@@ -41,7 +41,8 @@ public final class LogCapture implements AutoCloseable {
     /// Starts capturing what the logger named after `loggerOwner` logs at `level` or above. A class that names its logger after [Object#getClass()] logs
     /// under its runtime class, so a test subclassing it captures with `instance.getClass()`; an empty capture is the symptom.
     public static LogCapture capture(Class<?> loggerOwner, Level level) {
-        return new LogCapture(loggerOwner.getName(), level);
+        // A nested class's logger is named with its canonical name, which Class.getName() does not give, so a capture under getName() would be empty.
+        return new LogCapture(LogManager.getLogger(loggerOwner).getName(), level);
     }
 
     /// Starts capturing what the logger named `loggerName`, and every logger below it in the name hierarchy, logs at `level` or above. A package name

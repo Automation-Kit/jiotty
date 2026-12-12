@@ -1,7 +1,6 @@
 package net.yudichev.jiotty.energy.octopus.tariff;
 
 import net.yudichev.jiotty.energy.Prices;
-import net.yudichev.jiotty.energy.octopus.FetchHistory;
 import net.yudichev.jiotty.energy.octopus.TestGraph;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Failed;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Retrieved;
@@ -18,7 +17,6 @@ import java.util.concurrent.CompletableFuture;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
-import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.createFlatPrices;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -31,7 +29,6 @@ class PriceRetrievalNodeImplTest {
 
     private final TestGraph graph = TestGraph.startingAt(NOW);
     private final FakeTariffRetrieval retrieval = new FakeTariffRetrieval();
-    private final FetchHistory fetchHistory = new FetchHistory();
     private FakeDailyRetrievalNode dailyRetrievalNode;
     private PriceRetrievalNodeImpl node;
 
@@ -102,17 +99,6 @@ class PriceRetrievalNodeImplTest {
     }
 
     @Test
-    void recentRetrievalInTheHistory_delaysTheFirstRetrievalToTheRetryDelayAfterIt() {
-        fetchHistory.recordStart(NOW.minus(FAILURE_RETRY_DELAY.dividedBy(3)));
-        dailyRetrievalNode.set(DAILY_RETRIEVAL);
-        registerNode();
-        assertThat(retrieval.froms).isEmpty();
-
-        graph.clock().setTimeAndTick(NOW.minus(FAILURE_RETRY_DELAY.dividedBy(3)).plus(FAILURE_RETRY_DELAY));
-        assertThat(retrieval.froms).containsExactly(graph.clock().currentInstant());
-    }
-
-    @Test
     void retrievalEndingAfterTheGraphCloses_isDropped() {
         var heldResult = new CompletableFuture<Prices>();
         retrieval.fetchResult = heldResult;
@@ -127,7 +113,7 @@ class PriceRetrievalNodeImplTest {
     }
 
     private void registerNode() {
-        node = new PriceRetrievalNodeImpl(graph.runner(), retrieval, dailyRetrievalNode, fetchHistory);
+        node = new PriceRetrievalNodeImpl(graph.runner(), retrieval, dailyRetrievalNode);
         node.registerInGraph();
         graph.runWave();
     }

@@ -10,12 +10,11 @@ import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Retrieved;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
-import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-/// A [PricePublicationNode] that starts with a given [#publishedResult()] and with no deferred failure, and publishes or defers each failure against its
-/// latest [#publishedResult()].
+/// A [PricePublicationNode] that starts with no [#publishedResult()] and with no deferred failure, and publishes or defers each failure against its latest
+/// [#publishedResult()].
 final class PricePublicationNodeImpl extends BaseServerNode implements PricePublicationNode {
     private final TariffRetrieval retrieval;
     private final DailyRetrievalNode dailyRetrievalNode;
@@ -30,17 +29,14 @@ final class PricePublicationNodeImpl extends BaseServerNode implements PricePubl
     /// `null` until there is a result for subscribers to hold.
     private @Nullable PriceResult publishedResult;
 
-    /// @param publishedResult the initial value of [#publishedResult()]; empty to start with none
     public PricePublicationNodeImpl(GraphRunner runner,
                                     TariffRetrieval retrieval,
                                     DailyRetrievalNode dailyRetrievalNode,
-                                    PriceRetrievalNode priceRetrievalNode,
-                                    Optional<PriceResult> publishedResult) {
+                                    PriceRetrievalNode priceRetrievalNode) {
         super(runner);
         this.retrieval = checkNotNull(retrieval);
         this.dailyRetrievalNode = subscribeTo(checkNotNull(dailyRetrievalNode));
         this.priceRetrievalNode = subscribeTo(checkNotNull(priceRetrievalNode));
-        this.publishedResult = publishedResult.orElse(null);
     }
 
     @Override

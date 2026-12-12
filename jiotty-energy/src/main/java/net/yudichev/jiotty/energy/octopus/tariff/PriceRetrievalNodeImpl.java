@@ -3,8 +3,6 @@ package net.yudichev.jiotty.energy.octopus.tariff;
 import net.yudichev.jiotty.common.graph.server.BaseServerNode;
 import net.yudichev.jiotty.common.graph.server.GraphRunner;
 import net.yudichev.jiotty.common.lang.Closeable;
-import net.yudichev.jiotty.energy.octopus.FetchHistory;
-import net.yudichev.jiotty.energy.octopus.OctopusPriceSlots;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Failed;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Retrieved;
 import org.jspecify.annotations.Nullable;
@@ -14,15 +12,12 @@ import java.time.Instant;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
-import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
 
 /// A [PriceRetrievalNode] that calls a [TariffRetrieval] to fetch the prices and to plan what follows each retrieval. A retrieval that ends is stored until
-/// the next wave, which plans what follows it. The first retrieval starts at the earliest [OctopusPriceSlots#FAILURE_RETRY_DELAY] after the latest one that
-/// the [FetchHistory] records, so however often the graph panics, the rebuilt graphs call Octopus at most once per that delay.
+/// the next wave, which plans what follows it. The first retrieval starts in the first wave.
 final class PriceRetrievalNodeImpl extends BaseServerNode implements PriceRetrievalNode {
     private final TariffRetrieval retrieval;
     private final DailyRetrievalNode dailyRetrievalNode;
-    private final FetchHistory fetchHistory;
 
     /// The latest retrieval that has ended since the last wave; `null` when none has.
     private @Nullable RetrievalOutcome pendingOutcome;
@@ -35,11 +30,10 @@ final class PriceRetrievalNodeImpl extends BaseServerNode implements PriceRetrie
     /// The timer of the attempt that is armed; `null` while none is.
     private @Nullable Closeable attemptTimer;
 
-    public PriceRetrievalNodeImpl(GraphRunner runner, TariffRetrieval retrieval, DailyRetrievalNode dailyRetrievalNode, FetchHistory fetchHistory) {
+    public PriceRetrievalNodeImpl(GraphRunner runner, TariffRetrieval retrieval, DailyRetrievalNode dailyRetrievalNode) {
         super(runner);
         this.retrieval = checkNotNull(retrieval);
         this.dailyRetrievalNode = subscribeTo(checkNotNull(dailyRetrievalNode));
-        this.fetchHistory = checkNotNull(fetchHistory);
     }
 
     @Override
@@ -70,14 +64,13 @@ final class PriceRetrievalNodeImpl extends BaseServerNode implements PriceRetrie
         boolean changed = applyPendingOutcome(now);
         RetrievalAttempt pendingAttempt = this.pendingAttempt;
         this.pendingAttempt = null;
-        if (previousNextDailyRetrieval == null) {
-            startFirstRetrieval(now);
-        } else if (!previousNextDailyRetrieval.equals(newNextDailyRetrieval)) {
-            // The daily retrieval supersedes the attempt, whether it is armed or has fallen due in this wave.
+        if (!newNextDailyRetrieval.equals(previousNextDailyRetrieval)) {
+            // Starts the first retrieval, or a new daily retrieval. A daily retrieval supersedes the attempt, whether it is armed or has fallen due in
+            // this wave.
             cancelAttempt();
-            startRetrieval(now, now);
+            startRetrieval(now);
         } else if (pendingAttempt != null) {
-            startRetrieval(pendingAttempt.from().orElse(now), now);
+            startRetrieval(pendingAttempt.from().orElse(now));
         }
         return changed;
     }
@@ -99,15 +92,6 @@ final class PriceRetrievalNodeImpl extends BaseServerNode implements PriceRetrie
         return true;
     }
 
-    private void startFirstRetrieval(Instant now) {
-        Instant start = fetchHistory.earliestNextStart(now, FAILURE_RETRY_DELAY);
-        if (start.isAfter(now)) {
-            armAttempt(RetrievalAttempt.builder().setAt(start).build(), now);
-        } else {
-            startRetrieval(now, now);
-        }
-    }
-
     private void armAttempt(RetrievalAttempt attempt, Instant now) {
         attemptTimer = scheduleAndCancelOnClose(Duration.between(now, attempt.at()), () -> {
             attemptTimer = null;
@@ -122,8 +106,7 @@ final class PriceRetrievalNodeImpl extends BaseServerNode implements PriceRetrie
     }
 
     /// Starts a retrieval from `from`, and stores its outcome for the next wave when it ends.
-    private void startRetrieval(Instant from, Instant now) {
-        fetchHistory.recordStart(now);
+    private void startRetrieval(Instant from) {
         retrieval.fetch(from).whenComplete((prices, failure) -> runner.executor().tryExecute("onTariffPricesRetrieved", () -> {
             pendingOutcome = failure == null ? new Retrieved(prices, from) : new Failed(failure, from);
             triggerInNewWave("prices retrieved");

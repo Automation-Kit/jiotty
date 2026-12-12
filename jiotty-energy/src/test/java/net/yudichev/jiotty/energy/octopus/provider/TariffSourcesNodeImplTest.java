@@ -4,7 +4,6 @@ import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceServiceRegistry;
 import net.yudichev.jiotty.energy.octopus.TariffPriceSource;
 import net.yudichev.jiotty.energy.octopus.TestGraph;
 import net.yudichev.jiotty.energy.octopus.provider.FakeProviderNodes.FakeAgreementWindowNode;
-import net.yudichev.jiotty.energy.octopus.provider.ResolutionHistory.FailedResolution;
 import net.yudichev.jiotty.energy.octopus.provider.TariffResolution.Failed;
 import net.yudichev.jiotty.energy.octopus.provider.TariffResolution.Resolved;
 import net.yudichev.jiotty.energy.octopus.provider.TariffResolution.Resolving;
@@ -25,7 +24,6 @@ import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY
 import static net.yudichev.jiotty.energy.octopus.provider.ProviderTestFixtures.createAgreement;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -39,7 +37,6 @@ class TariffSourcesNodeImplTest {
     private static final TariffPriceSource UNSUPPORTED = new TariffPriceSource.Unsupported("Octopus Tracker");
 
     private final TestGraph graph = TestGraph.startingAt(START);
-    private final ResolutionHistory resolutionHistory = new ResolutionHistory();
     @Mock
     private OctopusTariffPriceServiceRegistry registry;
     private FakeAgreementWindowNode agreementWindowNode;
@@ -99,25 +96,6 @@ class TariffSourcesNodeImplTest {
     }
 
     @Test
-    void failureInTheHistory_isPublished_andResolvedAgainAtTheRetryDelayAfterIt() {
-        Instant failedAt = START.minus(FAILURE_RETRY_DELAY.dividedBy(3));
-        Instant retryTime = failedAt.plus(FAILURE_RETRY_DELAY);
-        resolutionHistory.recordFailure(TARIFF_A, new FailedResolution(failedAt, FAILURE));
-        when(registry.forTariff(TARIFF_A)).thenReturn(completedFuture(UNSUPPORTED));
-        agreementWindowNode.set(List.of(createAgreement(TARIFF_A, START, null)));
-        registerNode();
-        assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Failed(FAILURE));
-
-        graph.clock().setTimeAndTick(retryTime.minusNanos(1));
-        verify(registry, never()).forTariff(TARIFF_A);
-
-        graph.clock().setTimeAndTick(retryTime);
-
-        assertThat(node.resolutionsByTariffCode()).containsEntry(TARIFF_A, new Resolved(UNSUPPORTED));
-        assertThat(resolutionHistory.failedResolution(TARIFF_A)).isEmpty();
-    }
-
-    @Test
     void resolutionEndingAfterTheTariffLeftTheWindow_isIgnored() {
         var resolution = new CompletableFuture<TariffPriceSource>();
         when(registry.forTariff(TARIFF_A)).thenReturn(resolution);
@@ -134,7 +112,7 @@ class TariffSourcesNodeImplTest {
     }
 
     private void registerNode() {
-        node = new TariffSourcesNodeImpl(registry, graph.runner(), agreementWindowNode, resolutionHistory);
+        node = new TariffSourcesNodeImpl(registry, graph.runner(), agreementWindowNode);
         node.registerInGraph();
         graph.runWave();
     }

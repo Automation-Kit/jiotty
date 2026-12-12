@@ -22,4 +22,11 @@ class LatestForecastsTest {
         assertThat(latestForecasts.forRegion('A')).hasValue(latestForecast);
         assertThat(latestForecasts.forRegion('B')).isEmpty();
     }
+
+    @Test
+    void toString_writesTheRegionsWithoutThePrices() {
+        latestForecasts.record('A', createFlatPrices(START, 48, 20.0));
+
+        assertThat(latestForecasts.toString()).isEqualTo("{regions=[A]}");
+    }
 }

@@ -9,4 +9,10 @@ public final class GraphServerTestConstants {
 
     private GraphServerTestConstants() {
     }
+
+    /// @return the reason that [BasePanicPassingGraphBasedServer] gives the owning application for a panic of the server named `serverName` that has no
+    ///         message
+    public static String defaultPanicReason(String serverName) {
+        return BasePanicPassingGraphBasedServer.defaultPanicReason(serverName);
+    }
 }

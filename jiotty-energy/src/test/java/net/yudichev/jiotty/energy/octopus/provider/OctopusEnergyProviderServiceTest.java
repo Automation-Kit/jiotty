@@ -3,6 +3,7 @@ package net.yudichev.jiotty.energy.octopus.provider;
 import com.fasterxml.jackson.core.JsonParseException;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -91,14 +92,14 @@ import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createFlexib
 import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createProductDetails;
 import static net.yudichev.jiotty.energy.octopus.TestProductDetails.createVariants;
 import static net.yudichev.jiotty.energy.octopus.TestRates.createRate;
-import static net.yudichev.jiotty.energy.octopus.provider.OctopusEnergyProviderService.GRAPH_TASK_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -131,11 +132,6 @@ class OctopusEnergyProviderServiceTest {
     /// A switch between agreements inside [TestPrices#FORWARD_WINDOW] from [#START].
     private static final Instant SWITCH = Instant.parse("2024-01-03T00:00:00Z");
     private static final int SLOTS_TO_SWITCH = 76;
-    /// The poll interval of a service started by [#startShortPollingServiceWithAgileAPricesAndAForecast()], short enough that its second poll comes while
-    /// the prices of the first are still current.
-    private static final Duration SHORT_POLL_INTERVAL = Duration.ofMinutes(1);
-    /// Longer than the first delay before a panicked graph is rebuilt, and shorter than [#SHORT_POLL_INTERVAL].
-    private static final Duration REBUILD_WAIT = Duration.ofSeconds(1);
     /// The value of the [Rng] supplier given to the service and to its [AccountNodeImpl].
     private static final double RNG_VALUE = 0.5;
     private final InMemoryTimeSeriesCache cache = new InMemoryTimeSeriesCache();
@@ -151,6 +147,8 @@ class OctopusEnergyProviderServiceTest {
     private OctopusTariffPriceServiceRegistry tariffRegistry;
     @Mock
     private PriceForecastServiceRegistry priceForecastRegistry;
+    @Mock
+    private ApplicationLifecycleControl ownerLifecycleControl;
     private FakeTariffPriceService agileRegionA;
     private FakeTariffPriceService agileRegionB;
     private FakeTariffPriceService flexibleRegionA;
@@ -807,14 +805,13 @@ class OctopusEnergyProviderServiceTest {
         assertThat(deliveries.priceResults()).isEmpty();
     }
 
-    /// A bug while the fetched account is routed panics the graph: the panic is reported, and the failed wave publishes nothing. No account had loaded, so
-    /// the rebuilt graph fetches the account again only once [OctopusPriceSlots#FAILURE_RETRY_DELAY] has passed since the first fetch, and then routes it.
+    /// A bug while the fetched account is routed panics the graph: the failed wave publishes nothing, the panic panics the application that owns the
+    /// service, and no new graph fetches the account again.
     @Test
-    void bugWhileRoutingTheAccount_panicsReportsAndRebuilds() {
+    void bugWhileRoutingTheAccount_panicsTheOwnerAndBuildsNoNewGraph() {
         when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
-        when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenThrow(new IllegalStateException("routing bug"))
-                                                      .thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
-        List<String> reportedTasks = captureReportedTasks();
+        var routingBug = new IllegalStateException("routing bug");
+        when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenThrow(routingBug);
         List<PriceResult> priceResults = new ArrayList<>();
         List<AccountFetchResult> accountResults = new ArrayList<>();
         service.start();
@@ -822,74 +819,12 @@ class OctopusEnergyProviderServiceTest {
         service.subscribeToAccountDetails(accountResults::add);
         clock.tick();
 
-        assertThat(reportedTasks).containsExactly(GRAPH_TASK_NAME);
         assertThat(priceResults).isEmpty();
         assertThat(accountResults).isEmpty();
+        verify(ownerLifecycleControl).panic(anyString(), same(routingBug));
 
-        clock.advanceTimeAndTick(REBUILD_WAIT);
+        clock.advanceTimeAndTick(ACCOUNT_POLL_INTERVAL.multipliedBy(2));
         verify(accountService, times(1)).getAccount();
-
-        clock.setTimeAndTick(START.plus(FAILURE_RETRY_DELAY));
-        verify(accountService, times(2)).getAccount();
-        assertThat(agileRegionA.subscribers).hasSize(1);
-        assertThat(accountResults).containsExactly(createLoadedResult(AGILE_TARIFF_A));
-    }
-
-    @Test
-    void rebuildAfterAPanic_withUnchangedInputs_deliversNothing() {
-        List<String> reportedTasks = captureReportedTasks();
-        Deliveries deliveries = startShortPollingServiceWithAgileAPricesAndAForecast();
-        List<PriceResult> priceResultsBeforePanic = List.copyOf(deliveries.priceResults());
-        List<AccountFetchResult> accountResultsBeforePanic = List.copyOf(deliveries.accountResults());
-
-        panicAtTheSecondPollAndRebuild();
-
-        assertThat(reportedTasks).containsExactly(GRAPH_TASK_NAME);
-        assertThat(deliveries.priceResults()).isEqualTo(priceResultsBeforePanic);
-        assertThat(deliveries.accountResults()).isEqualTo(accountResultsBeforePanic);
-        assertThat(agileRegionA.subscribers).describedAs("the rebuilt graph's subscription alone").hasSize(1);
-        assertThat(forecastRegionA.subscribers()).describedAs("the rebuilt graph's subscription alone").hasSize(1);
-    }
-
-    @Test
-    void rebuildAfterAPanic_issuesNoAccountFetchBeforeThePollIsDue() {
-        startShortPollingServiceWithAgileAPricesAndAForecast();
-        panicAtTheSecondPollAndRebuild();
-
-        clock.setTimeAndTick(thirdShortPoll().minusNanos(1));
-        verify(accountService, times(1)).getAccount();
-
-        clock.setTimeAndTick(thirdShortPoll());
-        verify(accountService, times(2)).getAccount();
-    }
-
-    @Test
-    void rebuildAfterAPanic_keepsTheLoadedAccount_soAFailedFetchPublishesNothing() {
-        Deliveries deliveries = startShortPollingServiceWithAgileAPricesAndAForecast();
-        List<PriceResult> priceResultsBeforePanic = List.copyOf(deliveries.priceResults());
-        panicAtTheSecondPollAndRebuild();
-        doReturn(failure("octopus is down")).when(accountService).getAccount();
-
-        clock.setTimeAndTick(thirdShortPoll());
-
-        verify(accountService, times(2)).getAccount();
-        assertThat(deliveries.priceResults()).isEqualTo(priceResultsBeforePanic);
-        assertThat(deliveries.accountResults()).containsExactly(createLoadedResult(AGILE_TARIFF_A));
-    }
-
-    @Test
-    void rebuildAfterAPanic_resolvesAFailedTariffOnceTheRetryDelayHasPassed() {
-        when(tariffRegistry.forTariff(AGILE_TARIFF_A)).thenReturn(failedFuture(new RuntimeException("product details are down")))
-                                                      .thenReturn(createPricedSource(agileRegionA, TariffPricing.DYNAMIC, false, AGILE_NAME));
-        startShortPollingServiceWithAgileAPricesAndAForecast();
-        panicAtTheSecondPollAndRebuild();
-
-        clock.setTimeAndTick(START.plus(FAILURE_RETRY_DELAY).minusNanos(1));
-        verify(tariffRegistry, times(1)).forTariff(AGILE_TARIFF_A);
-
-        clock.setTimeAndTick(START.plus(FAILURE_RETRY_DELAY));
-        verify(tariffRegistry, times(2)).forTariff(AGILE_TARIFF_A);
-        assertThat(agileRegionA.subscribers).hasSize(1);
     }
 
     @Test
@@ -1198,6 +1133,8 @@ class OctopusEnergyProviderServiceTest {
     void queryLatestCostedReading_restartedWhileTheTailIsRead_readsTheRestFromTheAccountServiceThatReadTheTail(
             @Mock OctopusAccountService laterAccountService) {
         when(octopusEnergy.account(ACCOUNT_ID, API_KEY)).thenReturn(accountService, laterAccountService);
+        // The restarted service polls the account at once; a poll that never ends keeps the account out of this test.
+        when(laterAccountService.getAccount()).thenReturn(new CompletableFuture<>());
         var tailReading = new CompletableFuture<Optional<CostedReading>>();
         when(accountService.getLatestCostedReading(MPAN, costedReadingTailStart(), COSTED_READING_UNTIL)).thenReturn(tailReading);
         CostedReading reading = createCostedReading(COSTED_READING_SINCE.plus(Duration.ofHours(1)));
@@ -1557,20 +1494,11 @@ class OctopusEnergyProviderServiceTest {
                 accountPollInterval,
                 cache,
                 taskFailureRegistry,
-                (runner, service, fetchHistory, state) -> new AccountNodeImpl(retryExecutor,
-                                                                              accountPollInterval,
-                                                                              () -> RNG_VALUE,
-                                                                              runner,
-                                                                              service,
-                                                                              fetchHistory,
-                                                                              state),
+                ownerLifecycleControl,
+                (runner, service) -> new AccountNodeImpl(retryExecutor, accountPollInterval, () -> RNG_VALUE, runner, service),
                 (runner, accountNode) -> new AgreementWindowNodeImpl(forwardWindow, runner, accountNode),
-                (runner, agreementWindowNode, resolutionHistory) -> new TariffSourcesNodeImpl(tariffRegistry, runner, agreementWindowNode, resolutionHistory),
-                (runner, agreementWindowNode, tariffSourcesNode, latestForecasts) -> new ForecastNodeImpl(priceForecastRegistry,
-                                                                                                          runner,
-                                                                                                          agreementWindowNode,
-                                                                                                          tariffSourcesNode,
-                                                                                                          latestForecasts),
+                (runner, agreementWindowNode) -> new TariffSourcesNodeImpl(tariffRegistry, runner, agreementWindowNode),
+                (runner, agreementWindowNode, tariffSourcesNode) -> new ForecastNodeImpl(priceForecastRegistry, runner, agreementWindowNode, tariffSourcesNode),
                 (runner, accountNode, agreementWindowNode, tariffPricesNode, forecastNode, tariffTimelineNode) -> new JoinedPricesNodeImpl(forwardWindow,
                                                                                                                                            runner,
                                                                                                                                            accountNode,
@@ -1720,38 +1648,6 @@ class OctopusEnergyProviderServiceTest {
         return deliveries;
     }
 
-    /// Starts a service that polls every [#SHORT_POLL_INTERVAL] through a [ThrowingAtTheSecondCallExecutor] and fetches an account on [#AGILE_TARIFF_A].
-    /// Then subscribes to the account details and prices of the service, and publishes the prices of that tariff and the forecast for its region.
-    private Deliveries startShortPollingServiceWithAgileAPricesAndAForecast() {
-        when(accountService.getAccount()).thenReturn(completedFuture(account(AGILE_TARIFF_A)));
-        OctopusEnergyProviderService shortPollingService = createService(clock.createSingleThreadedSchedulingExecutor("short-polling-provider"),
-                                                                         new ThrowingAtTheSecondCallExecutor(),
-                                                                         FORWARD_WINDOW,
-                                                                         SHORT_POLL_INTERVAL);
-        var deliveries = new Deliveries(new ArrayList<>(), new ArrayList<>());
-        shortPollingService.start();
-        shortPollingService.subscribeToAccountDetails(deliveries.accountResults()::add);
-        shortPollingService.subscribeToPrices(deliveries.priceResults()::add);
-        clock.tick();
-        agileRegionA.publish(prices("10:00", 1, 5.0));
-        clock.tick();
-        forecastRegionA.publish(prices("10:00", 0, 7.0, 9.0));
-        clock.tick();
-        return deliveries;
-    }
-
-    /// Runs the second poll of a service started by [#startShortPollingServiceWithAgileAPricesAndAForecast()]. That poll panics the graph of the service,
-    /// and this method waits for the graph to be rebuilt.
-    private void panicAtTheSecondPollAndRebuild() {
-        clock.setTimeAndTick(START.plus(secondPollDelay(SHORT_POLL_INTERVAL)));
-        clock.advanceTimeAndTick(REBUILD_WAIT);
-    }
-
-    /// @return when a service started by [#startShortPollingServiceWithAgileAPricesAndAForecast()] polls the account for the third time
-    private static Instant thirdShortPoll() {
-        return START.plus(secondPollDelay(SHORT_POLL_INTERVAL)).plus(SHORT_POLL_INTERVAL);
-    }
-
     /// @return how long after the first poll, which starts at [#START], the service polls the account a second time
     private static Duration secondPollDelay(Duration pollInterval) {
         return Duration.ofNanos((long) (pollInterval.toNanos() * RNG_VALUE));
@@ -1786,21 +1682,6 @@ class OctopusEnergyProviderServiceTest {
                 backoffEventConsumer.accept(0L, throwable);
                 return action.get();
             }).thenCompose(future -> future);
-        }
-    }
-
-    /// A [RetryableOperationExecutor] that runs each action once, and throws instead at its second call, as a bug in the poll would.
-    private static final class ThrowingAtTheSecondCallExecutor implements RetryableOperationExecutor {
-        private int callCount;
-
-        @Override
-        public <T> CompletableFuture<T> withBackOffAndRetry(String operationName,
-                                                            Supplier<? extends CompletableFuture<T>> action,
-                                                            BiConsumer<Long, Throwable> backoffEventConsumer) {
-            if (++callCount == 2) {
-                throw new IllegalStateException("poll bug");
-            }
-            return action.get();
         }
     }
 

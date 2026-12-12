@@ -40,7 +40,6 @@ class ForecastNodeImplTest {
     private static final Prices FORECAST = createFlatPrices(START, 96, 15.0);
 
     private final TestGraph graph = TestGraph.startingAt(START);
-    private final LatestForecasts latestForecasts = new LatestForecasts();
     private final FakeForecastPriceService forecastA = new FakeForecastPriceService();
     private final FakeForecastPriceService forecastB = new FakeForecastPriceService();
     @Mock
@@ -83,7 +82,7 @@ class ForecastNodeImplTest {
     }
 
     @Test
-    void forecastOfTheFirstDynamicTariffsRegion_isPublished_andRecorded() {
+    void forecastOfTheFirstDynamicTariffsRegion_isPublished() {
         setTariffs(Map.of(FLEXIBLE_A, TariffPricing.PUBLISHED, AGILE_B, TariffPricing.DYNAMIC), FLEXIBLE_A, AGILE_B);
         registerNode();
         assertThat(node.forecast()).describedAs("before a forecast arrives").isSameAs(Forecast.None.INSTANCE);
@@ -92,14 +91,19 @@ class ForecastNodeImplTest {
         graph.clock().tick();
 
         assertThat(node.forecast()).isEqualTo(new Forecast.Available(FORECAST));
-        assertThat(latestForecasts.forRegion('B')).hasValue(FORECAST);
     }
 
     @Test
-    void recordedForecast_isPublishedBeforeTheServiceDeliversOne() {
-        latestForecasts.record('A', FORECAST);
+    void regionChangedBack_publishesTheForecastRecordedForItBeforeTheServiceDeliversAnother() {
         setTariffs(Map.of(AGILE_A, TariffPricing.DYNAMIC), AGILE_A);
         registerNode();
+        forecastA.publish(FORECAST);
+        graph.clock().tick();
+        setTariffs(Map.of(AGILE_B, TariffPricing.DYNAMIC), AGILE_B);
+        graph.runWave();
+
+        setTariffs(Map.of(AGILE_A, TariffPricing.DYNAMIC), AGILE_A);
+        graph.runWave();
 
         assertThat(node.forecast()).isEqualTo(new Forecast.Available(FORECAST));
     }
@@ -135,7 +139,7 @@ class ForecastNodeImplTest {
     }
 
     private void registerNode() {
-        node = new ForecastNodeImpl(forecastRegistry, graph.runner(), agreementWindowNode, tariffSourcesNode, latestForecasts);
+        node = new ForecastNodeImpl(forecastRegistry, graph.runner(), agreementWindowNode, tariffSourcesNode);
         node.registerInGraph();
         graph.runWave();
     }

@@ -29,13 +29,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
 
 /// A [TariffSourcesNode] that resolves each tariff once while that tariff is in the forward window. A resolution that ends is stored until the next wave.
-/// All failed resolutions are retried together, [OctopusPriceSlots#FAILURE_RETRY_DELAY] after the earliest failure that has not been retried. The earliest
-/// failure may be one recorded in the [ResolutionHistory], so a graph rebuilt after a panic resolves such a tariff at the earliest
-/// [OctopusPriceSlots#FAILURE_RETRY_DELAY] after its recorded failure.
+/// All failed resolutions are retried together, [OctopusPriceSlots#FAILURE_RETRY_DELAY] after the earliest failure that has not been retried.
 final class TariffSourcesNodeImpl extends BaseServerNode implements TariffSourcesNode {
     private final OctopusTariffPriceServiceRegistry registry;
     private final AgreementWindowNode agreementWindowNode;
-    private final ResolutionHistory resolutionHistory;
+    private final ResolutionHistory resolutionHistory = new ResolutionHistory();
     /// The resolutions that have ended since the last wave.
     private final List<ResolutionEnd> pendingResolutionEnds = new ArrayList<>();
     /// The state of the tariff of each agreement in the forward window.
@@ -49,12 +47,10 @@ final class TariffSourcesNodeImpl extends BaseServerNode implements TariffSource
     @Inject
     public TariffSourcesNodeImpl(OctopusTariffPriceServiceRegistry registry,
                                  @Assisted GraphRunner runner,
-                                 @Assisted AgreementWindowNode agreementWindowNode,
-                                 @Assisted ResolutionHistory resolutionHistory) {
+                                 @Assisted AgreementWindowNode agreementWindowNode) {
         super(runner);
         this.registry = checkNotNull(registry);
         this.agreementWindowNode = subscribeTo(checkNotNull(agreementWindowNode));
-        this.resolutionHistory = checkNotNull(resolutionHistory);
     }
 
     @Override
@@ -64,8 +60,10 @@ final class TariffSourcesNodeImpl extends BaseServerNode implements TariffSource
 
     @Override
     public void logState(String when) {
-        logger.debug("{}: pendingResolutionEnds={}, tariffStatesByTariffCode={}, pendingRetry={}, resolutionsByTariffCode={}, retryTimerArmed={}",
-                     when, pendingResolutionEnds, tariffStatesByTariffCode, pendingRetry, resolutionsByTariffCode, retryTimer != null);
+        logger.debug("""
+                     {}: pendingResolutionEnds={}, tariffStatesByTariffCode={}, pendingRetry={}, resolutionsByTariffCode={}, retryTimerArmed={}, \
+                     resolutionHistory={}""",
+                     when, pendingResolutionEnds, tariffStatesByTariffCode, pendingRetry, resolutionsByTariffCode, retryTimer != null, resolutionHistory);
     }
 
     @Override
@@ -194,7 +192,6 @@ final class TariffSourcesNodeImpl extends BaseServerNode implements TariffSource
     }
 
     interface Factory {
-        /// @param resolutionHistory the failed resolutions from which this node starts, and which it updates as each resolution ends
-        TariffSourcesNodeImpl create(GraphRunner runner, AgreementWindowNode agreementWindowNode, ResolutionHistory resolutionHistory);
+        TariffSourcesNodeImpl create(GraphRunner runner, AgreementWindowNode agreementWindowNode);
     }
 }

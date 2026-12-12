@@ -128,7 +128,8 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
     /// @param message the panic's description; `null` when `cause` alone describes it
     /// @param cause   the failure behind the panic; `null` when `message` alone describes it
     /// @return `true` to build a new graph after the re-init delay; `false` to leave this server without a graph until it stops
-    /// @implSpec Return `false` when building the graph again is too expensive to repeat after each panic, and report the panic from the override.
+    /// @implSpec A server whose graph is too expensive to build again after each panic should extend [BasePanicPassingGraphBasedServer] instead of
+    ///           overriding this method.
     protected boolean handlePanic(@Nullable String message, @Nullable Throwable cause) {
         return true;
     }

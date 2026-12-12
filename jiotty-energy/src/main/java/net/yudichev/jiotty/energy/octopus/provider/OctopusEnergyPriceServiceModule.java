@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.energy.octopus.provider;
 
 import com.google.inject.assistedinject.FactoryModuleBuilder;
+import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ExecutorProviderModule;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.backoff.BackOffConfig;
@@ -43,21 +44,26 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
     private final BindingSpec<SchedulingExecutor> executorSpec;
     private final BindingSpec<Duration> accountPollIntervalSpec;
     private final BindingSpec<Duration> forwardWindowSpec;
+    private final BindingSpec<ApplicationLifecycleControl> ownerLifecycleControlSpec;
 
-    /// @param octopusApiKeySpec       the Octopus account's API key, or `null` when `accountServiceSpec` supplies the account
-    /// @param octopusAccountIdSpec    the Octopus account's id, or `null` when `accountServiceSpec` supplies the account
-    /// @param accountServiceSpec      the Octopus account, or `null` when the module opens the account from `octopusApiKeySpec` and `octopusAccountIdSpec`
-    /// @param accountPollIntervalSpec the interval between account fetches, or `null` when [Builder#setAccountPollInterval] was not called. This
-    ///                                constructor rejects `null`.
-    /// @param forwardWindowSpec       the period ahead of now whose agreements are joined into the prices, or `null` when [Builder#setForwardWindow] was not
-    ///                                called. This constructor rejects `null`.
+    /// @param octopusApiKeySpec         the Octopus account's API key, or `null` when `accountServiceSpec` supplies the account
+    /// @param octopusAccountIdSpec      the Octopus account's id, or `null` when `accountServiceSpec` supplies the account
+    /// @param accountServiceSpec        the Octopus account, or `null` when the module opens the account from `octopusApiKeySpec` and
+    ///                                  `octopusAccountIdSpec`
+    /// @param accountPollIntervalSpec   the interval between account fetches, or `null` when [Builder#setAccountPollInterval] was not called. This
+    ///                                  constructor rejects `null`.
+    /// @param forwardWindowSpec         the period ahead of now whose agreements are joined into the prices, or `null` when [Builder#setForwardWindow] was
+    ///                                  not called. This constructor rejects `null`.
+    /// @param ownerLifecycleControlSpec the [ApplicationLifecycleControl] of the application that installs this module, or `null` when
+    ///                                  [Builder#setOwnerLifecycleControl] was not called. This constructor rejects `null`.
     private OctopusEnergyPriceServiceModule(SpecifiedAnnotation specifiedAnnotation,
                                             @Nullable BindingSpec<String> octopusApiKeySpec,
                                             @Nullable BindingSpec<String> octopusAccountIdSpec,
                                             @Nullable BindingSpec<OctopusAccountService> accountServiceSpec,
                                             BindingSpec<SchedulingExecutor> executorSpec,
                                             @Nullable BindingSpec<Duration> accountPollIntervalSpec,
-                                            @Nullable BindingSpec<Duration> forwardWindowSpec) {
+                                            @Nullable BindingSpec<Duration> forwardWindowSpec,
+                                            @Nullable BindingSpec<ApplicationLifecycleControl> ownerLifecycleControlSpec) {
         super(specifiedAnnotation);
         checkArgument(accountServiceSpec == null
                       ? octopusApiKeySpec != null && octopusAccountIdSpec != null
@@ -69,6 +75,7 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
         this.executorSpec = checkNotNull(executorSpec);
         this.accountPollIntervalSpec = checkNotNull(accountPollIntervalSpec, "setAccountPollInterval was not called");
         this.forwardWindowSpec = checkNotNull(forwardWindowSpec, "setForwardWindow was not called");
+        this.ownerLifecycleControlSpec = checkNotNull(ownerLifecycleControlSpec, "setOwnerLifecycleControl was not called");
     }
 
     public static Builder builder() {
@@ -82,6 +89,9 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
                                .annotatedWith(AccountNodeImpl.AccountPollInterval.class)
                                .installedBy(this::installLifecycleComponentModule);
         forwardWindowSpec.bind(Duration.class).annotatedWith(ForwardWindow.class).installedBy(this::installLifecycleComponentModule);
+        ownerLifecycleControlSpec.bind(ApplicationLifecycleControl.class)
+                                 .annotatedWith(OctopusEnergyProviderService.Dependency.class)
+                                 .installedBy(this::installLifecycleComponentModule);
         // Retry the account fetch with exponential backoff for up to 6 hours (setMaxElapsedTime below), long enough to cover a long Octopus outage.
         // AccountNodeImpl skips each poll that falls due while a fetch is retrying, so the retries of one fetch can span several poll intervals. The
         // predicate, OctopusEnergyProviderService.isRetryablePollFailure, retries every failure except a response that could not be parsed: each attempt
@@ -138,6 +148,7 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
                                                                                                .build());
         private @Nullable BindingSpec<Duration> accountPollIntervalSpec;
         private @Nullable BindingSpec<Duration> forwardWindowSpec;
+        private @Nullable BindingSpec<ApplicationLifecycleControl> ownerLifecycleControlSpec;
 
         public Builder setOctopusAccountId(BindingSpec<String> octopusAccountIdSpec) {
             this.octopusAccountIdSpec = checkNotNull(octopusAccountIdSpec);
@@ -171,6 +182,15 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
             return this;
         }
 
+        /// Sets the [ApplicationLifecycleControl] of the application that installs this module. This setting is required. Each panic of the exposed
+        /// service's graph panics that application, and the service builds no new graph until that application restarts. An application built with a
+        /// parent injector binds its own control with its annotation, and an unannotated control in its injector comes from the parent injector. Such an
+        /// application must pass its annotated control, because the unannotated one would panic the parent application instead.
+        public Builder setOwnerLifecycleControl(BindingSpec<ApplicationLifecycleControl> ownerLifecycleControlSpec) {
+            this.ownerLifecycleControlSpec = checkNotNull(ownerLifecycleControlSpec);
+            return this;
+        }
+
         /// Reuses the specified executor for the service poll and retries. If not specified, uses own dedicated thread.
         public Builder withExecutor(BindingSpec<SchedulingExecutor> executorSpec) {
             this.executorSpec = checkNotNull(executorSpec);
@@ -185,7 +205,8 @@ public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<
                                                        accountServiceSpec,
                                                        executorSpec,
                                                        accountPollIntervalSpec,
-                                                       forwardWindowSpec);
+                                                       forwardWindowSpec,
+                                                       ownerLifecycleControlSpec);
         }
     }
 }

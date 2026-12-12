@@ -25,12 +25,12 @@ import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 /// A [ForecastNode] that subscribes to the forecast for the region of the first agreement in the forward window whose tariff has dynamic prices. When that
 /// region changes, the node closes the subscription and subscribes to the forecast for the new region. Each forecast that the [ForecastEnergyPriceService]
 /// of the region delivers is stored until the next wave, which records it in the [LatestForecasts]. The node publishes the forecast recorded there for its
-/// region, so the node of a graph rebuilt after a panic starts from the forecast that the node of the previous graph received.
+/// region.
 final class ForecastNodeImpl extends BaseServerNode implements ForecastNode {
     private final PriceForecastServiceRegistry forecastRegistry;
     private final AgreementWindowNode agreementWindowNode;
     private final TariffSourcesNode tariffSourcesNode;
-    private final LatestForecasts latestForecasts;
+    private final LatestForecasts latestForecasts = new LatestForecasts();
 
     /// The latest forecast that the subscription has delivered since the last wave; `null` when it has delivered none.
     private @Nullable Prices pendingForecast;
@@ -44,13 +44,11 @@ final class ForecastNodeImpl extends BaseServerNode implements ForecastNode {
     public ForecastNodeImpl(PriceForecastServiceRegistry forecastRegistry,
                             @Assisted GraphRunner runner,
                             @Assisted AgreementWindowNode agreementWindowNode,
-                            @Assisted TariffSourcesNode tariffSourcesNode,
-                            @Assisted LatestForecasts latestForecasts) {
+                            @Assisted TariffSourcesNode tariffSourcesNode) {
         super(runner);
         this.forecastRegistry = checkNotNull(forecastRegistry);
         this.agreementWindowNode = subscribeTo(checkNotNull(agreementWindowNode));
         this.tariffSourcesNode = subscribeTo(checkNotNull(tariffSourcesNode));
-        this.latestForecasts = checkNotNull(latestForecasts);
     }
 
     /// Closes the subscription, so that a forecast delivered after the close is dropped.
@@ -67,8 +65,8 @@ final class ForecastNodeImpl extends BaseServerNode implements ForecastNode {
 
     @Override
     public void logState(String when) {
-        logger.debug("{}: pendingForecastDelivered={}, region={}, subscribed={}, forecast={}",
-                     when, pendingForecast != null, region, subscription != null, forecast);
+        logger.debug("{}: pendingForecastDelivered={}, region={}, subscribed={}, forecast={}, latestForecasts={}",
+                     when, pendingForecast != null, region, subscription != null, forecast, latestForecasts);
     }
 
     @Override
@@ -141,10 +139,6 @@ final class ForecastNodeImpl extends BaseServerNode implements ForecastNode {
     }
 
     interface Factory {
-        /// @param latestForecasts where this node records each forecast delivered, and from which it reads the forecast of its region
-        ForecastNodeImpl create(GraphRunner runner,
-                                AgreementWindowNode agreementWindowNode,
-                                TariffSourcesNode tariffSourcesNode,
-                                LatestForecasts latestForecasts);
+        ForecastNodeImpl create(GraphRunner runner, AgreementWindowNode agreementWindowNode, TariffSourcesNode tariffSourcesNode);
     }
 }

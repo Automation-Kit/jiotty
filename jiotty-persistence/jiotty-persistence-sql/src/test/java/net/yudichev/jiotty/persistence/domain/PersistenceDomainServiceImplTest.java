@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.persistence.domain;
 
-import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
+import net.yudichev.jiotty.common.app.RecordingApplicationLifecycleControl;
+import net.yudichev.jiotty.common.app.RecordingApplicationLifecycleControl.Panic;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -47,7 +48,7 @@ class PersistenceDomainServiceImplTest {
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
 
     private final List<String> createdPoolNames = new ArrayList<>();
-    private final List<Throwable> panicCauses = new ArrayList<>();
+    private final RecordingApplicationLifecycleControl lifecycleControl = new RecordingApplicationLifecycleControl();
     private final List<Boolean> readyStepRuns = new ArrayList<>();
     private DataSource dataSource;
     private ProgrammableClock clock;
@@ -90,7 +91,7 @@ class PersistenceDomainServiceImplTest {
         assertConnects(restartedHandle);
         assertDomainState(domain);
         assertThat(readyStepRuns).containsExactly(true, false);
-        assertThat(panicCauses).isEmpty();
+        assertThat(panicCauses()).isEmpty();
     }
 
     @Test
@@ -133,7 +134,7 @@ class PersistenceDomainServiceImplTest {
         PersistenceDomainHandle downgradeHandle = service.ensureDomainReady(v1Config);
         clock.tick();
         assertRefuses(downgradeHandle, UnsupportedOperationException.class);
-        assertThat(panicCauses).singleElement().isInstanceOf(UnsupportedOperationException.class);
+        assertThat(panicCauses()).singleElement().isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test
@@ -151,7 +152,7 @@ class PersistenceDomainServiceImplTest {
         clock.tick();
 
         assertRefuses(handle, IllegalStateException.class);
-        assertThat(panicCauses).singleElement().isInstanceOf(IllegalStateException.class);
+        assertThat(panicCauses()).singleElement().isInstanceOf(IllegalStateException.class);
     }
 
     @Test
@@ -165,7 +166,7 @@ class PersistenceDomainServiceImplTest {
         clock.tick();
 
         assertRefuses(handle, RuntimeException.class);
-        assertThat(panicCauses).singleElement().satisfies(cause -> assertThat(cause).hasMessage("SQLState 42P07"));
+        assertThat(panicCauses()).singleElement().satisfies(cause -> assertThat(cause).hasMessage("SQLState 42P07"));
         assertThat(postgres.schemaVersionStored(domain.name())).isFalse();
         assertThat(postgres.tableExists(domain.prefix() + "sample")).isFalse();
     }
@@ -219,7 +220,7 @@ class PersistenceDomainServiceImplTest {
 
         assertRefuses(secondHandle, RuntimeException.class);
         assertThat(readyStepRuns).isEmpty();
-        assertThat(panicCauses).hasSize(1);
+        assertThat(panicCauses()).hasSize(1);
     }
 
     /// The detail of a Postgres error can quote the values of a row that the failing schema statement reads. The cause with which the application panics has
@@ -235,7 +236,7 @@ class PersistenceDomainServiceImplTest {
         PersistenceDomainHandle handle = service.ensureDomainReady(config);
         clock.tick();
 
-        assertThat(panicCauses).singleElement().satisfies(cause -> {
+        assertThat(panicCauses()).singleElement().satisfies(cause -> {
             assertThat(cause).hasMessage("SQLState 23505").hasNoCause();
             assertThat(cause.getStackTrace()).as("the stack trace of the database error").isNotEmpty();
         });
@@ -271,7 +272,7 @@ class PersistenceDomainServiceImplTest {
         assertRefuses(firstHandle, IllegalStateException.class);
         assertRefuses(secondHandle, IllegalStateException.class);
         assertThatThrownBy(handleWithoutSchema::getConnection).isInstanceOf(PersistenceDomainUnavailableException.class);
-        assertThat(panicCauses).singleElement().satisfies(cause -> assertThat(cause).hasMessage("database unreachable"));
+        assertThat(panicCauses()).singleElement().satisfies(cause -> assertThat(cause).hasMessage("database unreachable"));
     }
 
     @Test
@@ -282,7 +283,7 @@ class PersistenceDomainServiceImplTest {
         clock.tick();
 
         assertThatThrownBy(handle::getConnection).isInstanceOf(PersistenceDomainUnavailableException.class).hasNoCause();
-        assertThat(panicCauses).isEmpty();
+        assertThat(panicCauses()).isEmpty();
         service = null;
     }
 
@@ -326,7 +327,7 @@ class PersistenceDomainServiceImplTest {
         return new PersistenceDomainServiceImpl(recordingFactory,
                                                 () -> executor,
                                                 new ListenerBackedTaskExceptionHandlerRegistry(),
-                                                new RecordingLifecycleControl(),
+                                                lifecycleControl,
                                                 POOL_NAME);
     }
 
@@ -397,23 +398,7 @@ class PersistenceDomainServiceImplTest {
         });
     }
 
-    private final class RecordingLifecycleControl implements ApplicationLifecycleControl {
-        @Override
-        public void initiateShutdown() {
-        }
-
-        @Override
-        public void initiateRestart() {
-        }
-
-        @Override
-        public boolean restarting() {
-            return false;
-        }
-
-        @Override
-        public void panic(String reason, Throwable cause) {
-            panicCauses.add(cause);
-        }
+    private List<Throwable> panicCauses() {
+        return lifecycleControl.panics().stream().map(Panic::cause).toList();
     }
 }

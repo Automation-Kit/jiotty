@@ -23,4 +23,13 @@ class ResolutionHistoryTest {
         history.recordSuccess(TARIFF);
         assertThat(history.failedResolution(TARIFF)).isEmpty();
     }
+
+    @Test
+    void toString_writesEachFailedTariffWithItsFailure() {
+        history.recordFailure(TARIFF, FAILED_RESOLUTION);
+
+        assertThat(history.toString()).startsWith("{failedResolutionsByTariffCode={" + TARIFF + "=")
+                                      .contains("2024-01-01T10:00:00Z")
+                                      .contains("down");
+    }
 }

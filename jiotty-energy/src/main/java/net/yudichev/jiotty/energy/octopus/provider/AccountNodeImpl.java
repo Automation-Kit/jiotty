@@ -11,8 +11,6 @@ import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountData;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusAccountService;
-import net.yudichev.jiotty.energy.octopus.FetchHistory;
-import net.yudichev.jiotty.energy.octopus.OctopusPriceSlots;
 import net.yudichev.jiotty.energy.octopus.provider.AccountState.Loaded;
 import net.yudichev.jiotty.energy.octopus.provider.AccountState.Unavailable;
 import org.jspecify.annotations.Nullable;
@@ -20,8 +18,6 @@ import org.jspecify.annotations.Nullable;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.time.Duration;
-import java.time.Instant;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.DoubleSupplier;
 
@@ -32,7 +28,6 @@ import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
-import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
 
 /// An [AccountNode] that polls through a [RetryableOperationExecutor], and skips a poll that falls due while a fetch is running or retrying. A fetch that
 /// ends, and each failed attempt of a fetch, is stored until the next wave, which decides the new state:
@@ -42,22 +37,13 @@ import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY
 ///   [HumanReadableExceptionMessage#humanReadableMessage(Throwable)], so a run of identical failures changes the state once;
 /// - once a fetch has succeeded, the state after a failure is the latest [Loaded].
 ///
-/// The first poll:
-///
-/// - when the [FetchHistory] records a fetch and the state is [Loaded], waits for the poll interval after the start of the latest fetch;
-/// - when the [FetchHistory] records a fetch and the state is not [Loaded], waits for [OctopusPriceSlots#FAILURE_RETRY_DELAY] after the start of the
-///   latest fetch;
-/// - when the [FetchHistory] records no fetch, starts at once. The second poll then follows after a random fraction of the poll interval, so accounts
-///   whose nodes start together poll at different times.
-///
-/// Each later poll follows the one before it by the poll interval. The [FetchHistory] outlives the node. The first poll of a node created in its place is
-/// timed from the latest fetch of this node.
+/// The first poll starts at once. The second poll follows after a random fraction of the poll interval, so accounts whose nodes start together poll at
+/// different times, and each later poll follows the one before it by the poll interval.
 final class AccountNodeImpl extends BaseServerNode implements AccountNode {
     private final RetryableOperationExecutor retryExecutor;
     private final Duration pollInterval;
     private final DoubleSupplier rng;
     private final OctopusAccountService accountService;
-    private final FetchHistory fetchHistory;
 
     private boolean pendingPoll;
     /// The failure of an attempt that the running fetch retries, since the last wave; `null` when there is none.
@@ -75,16 +61,12 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
                            @AccountPollInterval Duration pollInterval,
                            @Rng DoubleSupplier rng,
                            @Assisted GraphRunner runner,
-                           @Assisted OctopusAccountService accountService,
-                           @Assisted FetchHistory fetchHistory,
-                           @Assisted Optional<AccountState> state) {
+                           @Assisted OctopusAccountService accountService) {
         super(runner);
         this.retryExecutor = checkNotNull(retryExecutor);
         this.pollInterval = checkNotNull(pollInterval);
         this.rng = checkNotNull(rng);
         this.accountService = checkNotNull(accountService);
-        this.fetchHistory = checkNotNull(fetchHistory);
-        this.state = state.orElse(null);
     }
 
     /// Stops the polls and cancels the running fetch.
@@ -110,9 +92,8 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
 
     @Override
     protected boolean doWave() {
-        Instant now = waveTime();
         if (pollTimer == null) {
-            startPolling(now);
+            startPolling();
         }
         AccountState previousState = state;
         Throwable pendingAttemptFailure = this.pendingAttemptFailure;
@@ -137,19 +118,14 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
         }
         if (pendingPoll) {
             pendingPoll = false;
-            poll(now);
+            poll();
         }
         return state != previousState;
     }
 
-    private void startPolling(Instant now) {
-        Duration firstTimedPollDelay;
-        if (fetchHistory.isEmpty()) {
-            pendingPoll = true;
-            firstTimedPollDelay = Duration.ofNanos((long) (pollInterval.toNanos() * rng.getAsDouble()));
-        } else {
-            firstTimedPollDelay = Duration.between(now, fetchHistory.earliestNextStart(now, state instanceof Loaded ? pollInterval : FAILURE_RETRY_DELAY));
-        }
+    private void startPolling() {
+        pendingPoll = true;
+        Duration firstTimedPollDelay = Duration.ofNanos((long) (pollInterval.toNanos() * rng.getAsDouble()));
         pollTimer = runner.executor().scheduleAtFixedRate(firstTimedPollDelay, pollInterval, () -> {
             pendingPoll = true;
             triggerMeAndParentsInNewWave("account poll due");
@@ -164,13 +140,12 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
         state = new Unavailable(failure);
     }
 
-    private void poll(Instant now) {
+    private void poll() {
         if (fetch != null) {
             logger.debug("Skipping the Octopus account poll: the previous fetch is still retrying");
             return;
         }
         logger.debug("Polling Octopus account");
-        fetchHistory.recordStart(now);
         CompletableFuture<OctopusAccountData> newFetch = retryExecutor.withBackOffAndRetry(
                 "octopusAccount.getAccount",
                 accountService::getAccount,
@@ -186,9 +161,7 @@ final class AccountNodeImpl extends BaseServerNode implements AccountNode {
     }
 
     interface Factory {
-        /// @param fetchHistory the start of the latest account fetch, which spaces the first poll
-        /// @param state        the [AccountState] to start from; empty to start with none
-        AccountNodeImpl create(GraphRunner runner, OctopusAccountService accountService, FetchHistory fetchHistory, Optional<AccountState> state);
+        AccountNodeImpl create(GraphRunner runner, OctopusAccountService accountService);
     }
 
     /// Qualifies the interval between account fetches, the value passed to [OctopusEnergyPriceServiceModule.Builder#setAccountPollInterval].

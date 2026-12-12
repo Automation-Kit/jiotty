@@ -10,7 +10,6 @@ import net.yudichev.jiotty.common.observer.ObservableValue;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.energy.PriceResult;
 import net.yudichev.jiotty.energy.Prices;
-import net.yudichev.jiotty.energy.octopus.FetchHistory;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceService;
 import net.yudichev.jiotty.energy.octopus.PriceResults;
 import org.apache.logging.log4j.LogManager;
@@ -19,7 +18,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.Instant;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 
@@ -27,8 +25,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.lang.FilteringConsumer.filtering;
 
 /// The base of the [OctopusTariffPriceService] of one tariff. It runs a graph of a [DailyRetrievalNode], a [PriceRetrievalNode] and a
-/// [PricePublicationNode], and publishes the results after each wave of the graph. A panic of the graph is reported to the [TaskFailureReporter], and the
-/// rebuilt graph starts from the results that subscribers hold.
+/// [PricePublicationNode], and publishes the results after each wave of the graph. A panic of the graph is reported to the [TaskFailureReporter], and a new
+/// graph is built after the re-init delay. A new graph retrieves the tariff's public prices from Octopus at once.
 ///
 /// @implSpec A subclass implements [TariffRetrieval], whose methods the nodes of the graph call to fetch the prices and to plan what follows each retrieval.
 abstract class BaseOctopusTariffPriceService extends BaseGraphBasedServer implements OctopusTariffPriceService, TariffRetrieval {
@@ -43,13 +41,9 @@ abstract class BaseOctopusTariffPriceService extends BaseGraphBasedServer implem
     private final ObservableValue<@Nullable PriceResult> priceResult = ObservableValue.simple(null);
     /// When the prices are next expected to reach further than they do now; `null` until the first retrieval completes or fails.
     private final ObservableValue<@Nullable Instant> nextRefreshTime = ObservableValue.simple(null);
-    /// Kept across the rebuilds of the graph after a panic, so that the first retrieval of each rebuilt graph is spaced from the latest retrieval of the
-    /// graph before it, however often the graph panics.
-    private final FetchHistory fetchHistory = new FetchHistory();
     /// Created in [#createNodes]; `null` until then, and from a panic until the graph is next created.
     private @Nullable PublishedNodes publishedNodes;
-    /// The result last published to the subscribers of [#subscribeToPrices]; `null` until the first is published. A graph rebuilt after a panic starts from
-    /// it.
+    /// The result last published to the subscribers of [#subscribeToPrices]; `null` until the first is published.
     private @Nullable PriceResult publishedResult;
     /// The refresh time last published to the subscribers of [#subscribeToNextRefreshTime]; `null` until the first is published.
     private @Nullable Instant publishedRefreshTime;
@@ -77,9 +71,8 @@ abstract class BaseOctopusTariffPriceService extends BaseGraphBasedServer implem
     @Override
     protected final void createNodes(GraphRunner graphRunner, NodeRegistrator registrator) {
         DailyRetrievalNode dailyRetrievalNode = registrator.register(new DailyRetrievalNodeImpl(graphRunner, dailyRetrievalTime()));
-        PriceRetrievalNode retrievalNode = registrator.register(new PriceRetrievalNodeImpl(graphRunner, this, dailyRetrievalNode, fetchHistory));
-        PricePublicationNode publicationNode = registrator.register(
-                new PricePublicationNodeImpl(graphRunner, this, dailyRetrievalNode, retrievalNode, Optional.ofNullable(publishedResult)));
+        PriceRetrievalNode retrievalNode = registrator.register(new PriceRetrievalNodeImpl(graphRunner, this, dailyRetrievalNode));
+        PricePublicationNode publicationNode = registrator.register(new PricePublicationNodeImpl(graphRunner, this, dailyRetrievalNode, retrievalNode));
         publishedNodes = new PublishedNodes(retrievalNode, publicationNode);
     }
 

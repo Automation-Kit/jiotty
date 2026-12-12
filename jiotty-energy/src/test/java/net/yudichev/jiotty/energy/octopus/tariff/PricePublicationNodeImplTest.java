@@ -3,7 +3,6 @@ package net.yudichev.jiotty.energy.octopus.tariff;
 import net.yudichev.jiotty.common.graph.server.BaseTestServerNode;
 import net.yudichev.jiotty.common.graph.server.GraphRunner;
 import net.yudichev.jiotty.energy.EnergyPriceService.Failure;
-import net.yudichev.jiotty.energy.PriceResult;
 import net.yudichev.jiotty.energy.Prices;
 import net.yudichev.jiotty.energy.octopus.TestGraph;
 import net.yudichev.jiotty.energy.octopus.tariff.RetrievalOutcome.Failed;
@@ -18,7 +17,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 import static net.yudichev.jiotty.energy.octopus.TestPrices.createFlatPrices;
@@ -51,15 +49,15 @@ class PricePublicationNodeImplTest {
     }
 
     @Test
-    void beforeAnyOutcome_publishesWhatSubscribersHold() {
-        registerNode(Optional.of(PRICES));
+    void beforeAnyOutcome_publishesNothing() {
+        registerNode();
 
-        assertThat(node.publishedResult()).isEqualTo(PRICES);
+        assertThat(node.publishedResult()).isNull();
     }
 
     @Test
     void retrievedPrices_arePublished() {
-        registerNode(Optional.empty());
+        registerNode();
 
         deliver(new Retrieved(PRICES, NOW));
 
@@ -70,7 +68,11 @@ class PricePublicationNodeImplTest {
     @ValueSource(booleans = {true, false})
     void failure_isPublishedAtOnce_whenPublishesFailureAtOnceReturnsTrue(boolean pricesPublished) {
         retrieval.failuresAtOnce = true;
-        registerNode(pricesPublished ? Optional.of(PRICES) : Optional.empty());
+        if (pricesPublished) {
+            registerNodeWithThePricesPublished();
+        } else {
+            registerNode();
+        }
         retrieval.pricesPublishedAsked = null;
 
         deliver(new Failed(FAILURE, NOW));
@@ -81,7 +83,7 @@ class PricePublicationNodeImplTest {
 
     @Test
     void deferredFailure_isPublishedAtTheNextDailyRetrieval() {
-        registerNode(Optional.of(PRICES));
+        registerNodeWithThePricesPublished();
         deliver(new Failed(FAILURE, NOW));
         assertThat(node.publishedResult()).isEqualTo(PRICES);
 
@@ -92,7 +94,7 @@ class PricePublicationNodeImplTest {
 
     @Test
     void pricesAfterADeferredFailure_dropIt() {
-        registerNode(Optional.of(PRICES));
+        registerNodeWithThePricesPublished();
         deliver(new Failed(FAILURE, NOW));
         Prices laterPrices = createFlatPrices(Instant.parse("2026-11-21T11:00:00Z"), 48, 21.0);
         deliver(new Retrieved(laterPrices, NOW));
@@ -102,11 +104,16 @@ class PricePublicationNodeImplTest {
         assertThat(node.publishedResult()).isEqualTo(laterPrices);
     }
 
-    /// @param publishedResult the result that subscribers hold when the node is created; empty when they hold none yet
-    private void registerNode(Optional<PriceResult> publishedResult) {
-        node = new PricePublicationNodeImpl(graph.runner(), retrieval, dailyRetrievalNode, priceRetrievalNode, publishedResult);
+    private void registerNode() {
+        node = new PricePublicationNodeImpl(graph.runner(), retrieval, dailyRetrievalNode, priceRetrievalNode);
         node.registerInGraph();
         runWave();
+    }
+
+    private void registerNodeWithThePricesPublished() {
+        registerNode();
+        deliver(new Retrieved(PRICES, NOW));
+        assertThat(node.publishedResult()).isEqualTo(PRICES);
     }
 
     private void deliver(RetrievalOutcome outcome) {

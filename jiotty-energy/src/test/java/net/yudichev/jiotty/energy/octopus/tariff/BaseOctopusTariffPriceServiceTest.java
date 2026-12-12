@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
+import static net.yudichev.jiotty.common.graph.server.GraphServerTestConstants.INITIAL_REINIT_DELAY;
 import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.nextUkTimeOfDayAfter;
@@ -36,8 +37,8 @@ class BaseOctopusTariffPriceServiceTest {
     private static final Instant DAILY_RETRIEVAL = nextUkTimeOfDayAfter(NOW, DAILY_RETRIEVAL_TIME);
     private static final Prices PRICES = createFlatPrices(OctopusPriceSlots.floorToSlot(NOW), 48, 20.0);
     private static final String TARIFF_CODE = "E-1R-TEST-A";
-    /// Longer than the first delay before a panicked graph is rebuilt, and shorter than [OctopusPriceSlots#FAILURE_RETRY_DELAY].
-    private static final Duration REBUILD_WAIT = Duration.ofSeconds(1);
+    /// Longer than the first delay before a panicked graph is rebuilt, at the top of its randomisation.
+    private static final Duration REBUILD_WAIT = INITIAL_REINIT_DELAY.multipliedBy(2);
 
     private final ListenerBackedTaskExceptionHandlerRegistry taskFailureRegistry = new ListenerBackedTaskExceptionHandlerRegistry();
     private final List<String> reportedTasks = new ArrayList<>();
@@ -88,34 +89,31 @@ class BaseOctopusTariffPriceServiceTest {
     }
 
     @Test
-    void rebuildAfterAPanic_retrievesAtTheRetryDelay() {
+    void rebuildAfterAPanic_retrievesAtOnce() {
         startWithThePricesPublished();
         service.planBug = new IllegalStateException("plan bug");
         clock.setTimeAndTick(DAILY_RETRIEVAL);
         service.planBug = null;
 
         clock.advanceTimeAndTick(REBUILD_WAIT);
-        assertThat(service.fetchFroms).describedAs("no retrieval by the rebuilt graph yet").containsExactly(NOW, DAILY_RETRIEVAL);
 
-        clock.setTimeAndTick(DAILY_RETRIEVAL.plus(FAILURE_RETRY_DELAY).minusNanos(1));
-        assertThat(service.fetchFroms).describedAs("no retrieval just before the retry delay").containsExactly(NOW, DAILY_RETRIEVAL);
-
-        clock.setTimeAndTick(DAILY_RETRIEVAL.plus(FAILURE_RETRY_DELAY));
-        assertThat(service.fetchFroms).containsExactly(NOW, DAILY_RETRIEVAL, DAILY_RETRIEVAL.plus(FAILURE_RETRY_DELAY));
+        assertThat(service.fetchFroms).hasSize(3).last().satisfies(from -> assertThat(from).isBetween(DAILY_RETRIEVAL, DAILY_RETRIEVAL.plus(REBUILD_WAIT)));
+        assertThat(results).describedAs("the same prices again are not published again").containsExactly(PRICES);
     }
 
     @Test
-    void failureAfterARebuild_keepsThePublishedPrices_whenPricesDeferFailures() {
+    void failureAfterARebuild_publishesTheFailure() {
         startWithThePricesPublished();
         service.planBug = new IllegalStateException("plan bug");
         clock.setTimeAndTick(DAILY_RETRIEVAL);
         service.planBug = null;
         service.fetchResult = failure("octopus is down");
 
-        clock.setTimeAndTick(DAILY_RETRIEVAL.plus(FAILURE_RETRY_DELAY));
+        clock.advanceTimeAndTick(REBUILD_WAIT);
 
         assertThat(service.fetchFroms).hasSize(3);
-        assertThat(results).containsExactly(PRICES);
+        assertThat(results).satisfiesExactly(result -> assertThat(result).isEqualTo(PRICES),
+                                             result -> assertThat(result).isInstanceOf(EnergyPriceService.Failure.PriceRetrievalError.class));
     }
 
     @Test
