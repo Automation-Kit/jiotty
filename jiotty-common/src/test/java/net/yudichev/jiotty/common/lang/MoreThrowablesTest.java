@@ -7,6 +7,7 @@ import java.io.UncheckedIOException;
 import java.util.concurrent.CompletionException;
 
 import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.withoutCause;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,5 +54,14 @@ class MoreThrowablesTest {
 
         assertThat(replacement).hasMessage("Reading failed").hasNoCause();
         assertThat(replacement.getStackTrace()).containsExactly(source.getStackTrace());
+    }
+
+    @Test
+    void getAsUncheckedKeepsTheInterruptStatusOfAnInterruptedSupplier() {
+        assertThatThrownBy(() -> getAsUnchecked(() -> {
+            throw new InterruptedException("stop");
+        })).hasCauseInstanceOf(InterruptedException.class);
+
+        assertThat(Thread.interrupted()).isTrue();
     }
 }

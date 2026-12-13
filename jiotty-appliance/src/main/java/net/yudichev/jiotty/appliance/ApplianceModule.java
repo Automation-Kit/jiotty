@@ -2,6 +2,7 @@ package net.yudichev.jiotty.appliance;
 
 import com.google.inject.Key;
 import net.yudichev.jiotty.common.async.backoff.BackOffConfig;
+import net.yudichev.jiotty.common.async.backoff.BackingOffExceptionHandler;
 import net.yudichev.jiotty.common.async.backoff.BackingOffExceptionHandlerModule;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutorModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
@@ -13,6 +14,7 @@ import net.yudichev.jiotty.common.lang.Optionals;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.util.function.Predicate.not;
 import static net.yudichev.jiotty.common.inject.BindingSpec.exposedBy;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 import static net.yudichev.jiotty.common.inject.GuiceUtil.uniqueAnnotation;
@@ -45,14 +47,16 @@ public abstract class ApplianceModule extends BaseLifecycleComponentModule imple
         Key<? extends Appliance> implKey = configureDependencies();
         Optionals
                 .ifPresent(backoffConfigSpec, spec -> {
+                    ExposedKeyModule<BackingOffExceptionHandler> exceptionHandlerModule =
+                            BackingOffExceptionHandlerModule.builder()
+                                                            .setRetryableExceptionPredicate(literally(not(Appliance::isSuperseded)))
+                                                            .withAnnotation(forAnnotation(uniqueAnnotation()))
+                                                            .withConfig(spec)
+                                                            .build();
                     installLifecycleComponentModule(RetryableOperationExecutorModule.builder()
-                            .setBackingOffExceptionHandler(exposedBy(BackingOffExceptionHandlerModule.builder()
-                                    .setRetryableExceptionPredicate(literally(throwable -> true))
-                                    .withAnnotation(forAnnotation(uniqueAnnotation()))
-                                    .withConfig(spec)
-                                    .build()))
-                            .withAnnotation(forAnnotation(RetryingAppliance.Dependency.class))
-                            .build());
+                                                                                    .setBackingOffExceptionHandler(exposedBy(exceptionHandlerModule))
+                                                                                    .withAnnotation(forAnnotation(RetryingAppliance.Dependency.class))
+                                                                                    .build());
                     bind(Appliance.class).annotatedWith(RetryingAppliance.Dependency.class).to(implKey);
                     bind(exposedKey).to(RetryingAppliance.class);
                 })

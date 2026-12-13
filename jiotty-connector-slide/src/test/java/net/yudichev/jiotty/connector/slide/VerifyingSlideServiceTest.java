@@ -7,18 +7,25 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.mockito.junit.jupiter.MockitoSettings;
 
 import java.time.Duration;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
 import static net.yudichev.jiotty.common.lang.CompletableFutures.completedFuture;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
-import static org.mockito.ArgumentMatchers.*;
+import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
+import static net.yudichev.jiotty.connector.slide.VerifyingSlideService.POSITION_POLL_PERIOD;
+import static net.yudichev.jiotty.connector.slide.VerifyingSlideService.POSITION_VERIFY_TIMEOUT;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import static org.mockito.quality.Strictness.LENIENT;
 
 @ExtendWith(MockitoExtension.class)
 class VerifyingSlideServiceTest {
@@ -35,38 +42,126 @@ class VerifyingSlideServiceTest {
     }
 
     @Test
-    @MockitoSettings(strictness = LENIENT)
-    void oppositeCommandsInQuickSuccessionExecutesLastCommand() {
+    void oppositeCommandsInQuickSuccessionExecuteTheLastCommandAndCancelTheFirst() {
         when(delegate.getSlideInfo(0))
-                .thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0))) // moving towards 1.0: post move check 1
-                .thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.1))) // moving towards 1.0: post move check 2: started moving towards 1.0
-                .thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0))); // moving back towards 0.0: returned
+                .thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0))) // before moving towards 1.0
+                .thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.05))); // moved back towards 0.0
         // these complete immediately in real life
         when(delegate.setSlidePosition(eq(0L), eq(1.0), any())).thenReturn(completedFuture());
         when(delegate.setSlidePosition(eq(0L), eq(0.0), any())).thenReturn(completedFuture());
 
-        var setTo1Future = service.setSlidePosition(0, 1.0);
-        var setTo2Future = service.setSlidePosition(0, 0.0);
+        CompletableFuture<Void> setTo1Future = service.setSlidePosition(0, 1.0);
+        clock.tick();
+        CompletableFuture<Void> setTo0Future = service.setSlidePosition(0, 0.0);
         clock.tick();
 
         var inOrder = inOrder(delegate);
         inOrder.verify(delegate).setSlidePosition(eq(0L), eq(1.0), any());
         inOrder.verify(delegate).setSlidePosition(eq(0L), eq(0.0), any());
 
-        clock.advanceTimeAndTick(Duration.ofSeconds(1));
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
 
-        assertThat(setTo1Future.isDone(), is(true));
-        assertThat(setTo1Future.isCompletedExceptionally(), is(false));
-        assertThat(setTo2Future.isDone(), is(true));
-        assertThat(setTo2Future.isCompletedExceptionally(), is(false));
+        assertThat(setTo1Future).failsWithin(Duration.ZERO).withThrowableThat().havingCause().isInstanceOf(CancellationException.class);
+        assertThat(setTo0Future).succeedsWithin(Duration.ZERO);
+        verify(delegate, times(2)).getSlideInfo(0);
     }
 
     @Test
-    void secondConcurrentCommandWhileFirstIsStillGettingSlideInfo() {
-        when(delegate.getSlideInfo(0)).thenReturn(new CompletableFuture<>());
-        when(delegate.setSlidePosition(eq(0L), anyDouble(), any())).thenReturn(new CompletableFuture<>());
+    void secondCommandWhileFirstIsStillGettingSlideInfoCancelsTheFirstAndMovesTheSlideToTheSecondPositionOnly() {
+        var firstSlideInfo = new CompletableFuture<SlideInfo>();
+        when(delegate.getSlideInfo(0)).thenReturn(firstSlideInfo);
+        when(delegate.setSlidePosition(eq(0L), eq(0.0), any())).thenReturn(new CompletableFuture<>());
+
+        CompletableFuture<Void> firstFuture = service.setSlidePosition(0, 1.0);
+        clock.tick();
+        service.setSlidePosition(0, 0.0);
+        clock.tick();
+        firstSlideInfo.complete(SlideInfo.of(0.0));
+        clock.tick();
+
+        assertThat(firstFuture).failsWithin(Duration.ZERO).withThrowableThat().havingCause().isInstanceOf(CancellationException.class);
+        verify(delegate).setSlidePosition(eq(0L), eq(0.0), any());
+        verify(delegate, never()).setSlidePosition(eq(0L), eq(1.0), any());
+    }
+
+    @Test
+    void failedCommandFailsItsFutureAndTheNextCommandChecksThePositionFirst() {
+        when(delegate.getSlideInfo(0)).thenReturn(CompletableFuture.completedFuture(SlideInfo.of(1.0)));
+        when(delegate.setSlidePosition(eq(0L), eq(0.0), any())).thenReturn(failure(new RuntimeException("slide unreachable")))
+                                                               .thenReturn(completedFuture());
+
+        CompletableFuture<Void> failedFuture = service.setSlidePosition(0, 0.0);
+        clock.tick();
+
+        assertThat(failedFuture).failsWithin(Duration.ZERO).withThrowableThat().havingRootCause().withMessage("slide unreachable");
+
+        service.setSlidePosition(0, 0.0);
+        clock.tick();
+
+        verify(delegate, times(2)).getSlideInfo(0);
+    }
+
+    @Test
+    void slideAlreadyWithinToleranceIsNotMoved() {
+        when(delegate.getSlideInfo(0)).thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.95)));
+
+        CompletableFuture<Void> future = service.setSlidePosition(0, 1.0);
+        clock.tick();
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
+
+        assertThat(future).succeedsWithin(Duration.ZERO);
+        verify(delegate, never()).setSlidePosition(anyLong(), anyDouble(), any());
+    }
+
+    @Test
+    void failedPositionPollFailsTheMove() {
+        when(delegate.getSlideInfo(0)).thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0)))
+                                      .thenReturn(failure(new RuntimeException("slide unreachable")));
+        when(delegate.setSlidePosition(eq(0L), eq(1.0), any())).thenReturn(completedFuture());
+
+        CompletableFuture<Void> future = service.setSlidePosition(0, 1.0);
+        clock.tick();
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
+
+        assertThat(future).failsWithin(Duration.ZERO).withThrowableThat().havingCause().withMessage("Failed to verify position of slide 0: status poll failed");
+    }
+
+    @Test
+    void moveStillOutsideTheToleranceAfterTheVerifyTimeoutFails() {
+        when(delegate.getSlideInfo(0)).thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0)));
+        when(delegate.setSlidePosition(eq(0L), eq(1.0), any())).thenReturn(completedFuture());
+
+        CompletableFuture<Void> future = service.setSlidePosition(0, 1.0);
+        clock.tick();
+        clock.advanceTimeAndTick(POSITION_VERIFY_TIMEOUT);
+
+        assertThat(future).isNotDone();
+
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
+
+        assertThat(future).failsWithin(Duration.ZERO)
+                          .withThrowableThat()
+                          .havingCause()
+                          .withMessageStartingWith("Timed out verifying position of slide 0 after");
+    }
+
+    @Test
+    void supersededMoveStopsPollingWhenItsInFlightPollCompletes() {
+        var firstMovePoll = new CompletableFuture<SlideInfo>();
+        when(delegate.getSlideInfo(0)).thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0)))
+                                      .thenReturn(firstMovePoll)
+                                      .thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0)));
+        when(delegate.setSlidePosition(eq(0L), anyDouble(), any())).thenReturn(completedFuture());
 
         service.setSlidePosition(0, 1.0);
-        service.setSlidePosition(0, 0.0);
+        clock.tick();
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
+        CompletableFuture<Void> secondFuture = service.setSlidePosition(0, 0.0);
+        clock.tick();
+        firstMovePoll.complete(SlideInfo.of(0.5));
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
+
+        assertThat(secondFuture).succeedsWithin(Duration.ZERO);
+        verify(delegate, times(3)).getSlideInfo(0);
     }
 }

@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.appliance;
 
 import net.yudichev.jiotty.common.rest.JavalinRestServer;
+import net.yudichev.jiotty.common.rest.RestServers;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.common.testutil.LogCapture.CapturedLine;
 import org.apache.logging.log4j.Level;
@@ -25,13 +26,17 @@ import java.time.LocalTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.util.concurrent.CompletableFuture.completedFuture;
+import static net.yudichev.jiotty.appliance.ApplianceServer.SUPERSEDED_ERROR_TEXT;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.CONFLICT_409;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.INTERNAL_SERVER_ERROR_500;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,6 +66,8 @@ class ApplianceServerTest {
     private Appliance appliance;
     /// The server's own lines, logged on the Jetty request thread that serves each POST.
     private LogCapture serverLog;
+    /// The lines that the JSON rendering of each outcome logs, on the same thread.
+    private LogCapture restServersLog;
     private JavalinRestServer restServer;
     private ApplianceServer applianceServer;
     private HttpClient httpClient;
@@ -68,6 +75,7 @@ class ApplianceServerTest {
     @BeforeEach
     void setUp() {
         serverLog = LogCapture.capture(ApplianceServer.class, Level.INFO);
+        restServersLog = LogCapture.capture(RestServers.class, Level.INFO);
         when(appliance.getAllSupportedCommandMetadata())
                 .thenReturn(Set.of(createPositionCommandMeta(), createScheduleCommandMeta(), createBrokenCommandMeta()));
         restServer = new JavalinRestServer(0, Optional.of(LOOPBACK));
@@ -85,6 +93,7 @@ class ApplianceServerTest {
                              httpClient,
                              applianceServer == null ? null : applianceServer::stop,
                              restServer == null ? null : restServer::stop,
+                             restServersLog,
                              serverLog);
     }
 
@@ -158,6 +167,34 @@ class ApplianceServerTest {
 
         assertThat(response.statusCode()).isEqualTo(INTERNAL_SERVER_ERROR_500);
         assertThat(response.body()).contains("INTERNAL_ERROR").doesNotContain("connector exploded");
+    }
+
+    @Test
+    void reportsACommandANewerCommandReplacedAsAConflictBelowTheLevelThatAlerts() throws Exception {
+        doReturn(failure(new CancellationException("superseded by position 1.0"))).when(appliance).execute(any());
+
+        HttpResponse<String> response = post(POSITION_PATH, "?pos=0.6");
+
+        assertThat(response.statusCode()).isEqualTo(CONFLICT_409);
+        assertThat(response.body()).isEqualTo("{\"success\":\"false\",\"errorText\":\"" + SUPERSEDED_ERROR_TEXT + "\"}");
+        assertThat(restServersLog.lines()).extracting(CapturedLine::level).containsOnly(Level.INFO);
+    }
+
+    static Stream<Arguments> logsTheOutcomeOfAnExecution() {
+        return Stream.of(arguments(failure(new RuntimeException("connector exploded")), "failed to execute", "connector exploded", "executed"),
+                         arguments(completedFuture("done"), "executed", "done", "failed to execute"));
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void logsTheOutcomeOfAnExecution(CompletableFuture<?> outcome, String loggedVerb, String loggedDetail, String unloggedVerb) throws Exception {
+        doReturn(outcome).when(appliance).execute(any());
+
+        post(POSITION_PATH, "?pos=0.6");
+
+        assertThat(serverLog.lines()).extracting(CapturedLine::message)
+                                     .anySatisfy(message -> assertThat(message).contains(APPLIANCE_ID, loggedVerb, loggedDetail))
+                                     .noneSatisfy(message -> assertThat(message).contains(unloggedVerb));
     }
 
     static Stream<Arguments> keepsASynchronousExecutionThrowOpaqueToTheCaller() {
