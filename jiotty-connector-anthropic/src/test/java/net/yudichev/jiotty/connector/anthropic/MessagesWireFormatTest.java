@@ -149,6 +149,20 @@ final class MessagesWireFormatTest {
                                                                                   ]"""));
     }
 
+    /// A breakpoint on a turn's block sits on the block itself, as it does on a system block.
+    @Test
+    void contentBlockCacheBreakpointSerialisesOnTheBlock() {
+        ContentBlock result = Messages.createToolResult("toolu_01", "Prices are published daily.").withCacheControl(CacheControl.of("ephemeral"));
+
+        assertThat(Json.parse(Json.stringify(result))).isEqualTo(Json.parse("""
+                                                                            {
+                                                                              "type": "tool_result",
+                                                                              "tool_use_id": "toolu_01",
+                                                                              "content": "Prices are published daily.",
+                                                                              "cache_control": {"type": "ephemeral"}
+                                                                            }"""));
+    }
+
     /// A reply asking for tools is a *complete* reply that happens to end in a request, not a truncated one — and its calls must come back in the order the
     /// model made them, since that is the order it reasons in.
     @Test

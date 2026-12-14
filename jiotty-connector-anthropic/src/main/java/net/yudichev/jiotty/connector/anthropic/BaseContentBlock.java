@@ -63,6 +63,12 @@ interface BaseContentBlock {
     /// A `redacted_thinking` block's encrypted reasoning, replayed unaltered for the same reason as [#signature].
     Optional<String> data();
 
+    /// Makes this block a cache breakpoint: Anthropic caches the request up to and including this block, as it does for the system prompt with
+    /// [SystemBlock#cacheControl()]. Anthropic allows at most four breakpoints in one request. A caller that sends earlier turns again must remove the cache
+    /// control from the blocks of those turns.
+    @JsonProperty("cache_control")
+    Optional<CacheControl> cacheControl();
+
     /// Whether this is a call the model is asking the caller to run. Ignored by Jackson: unlike the response types, a block is serialised as well as parsed,
     /// and a derived convenience emitted onto the wire is a field Anthropic never sent and does not accept back.
     @JsonIgnore

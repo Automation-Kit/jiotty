@@ -6,8 +6,12 @@ import com.google.inject.Injector;
 import com.google.inject.Module;
 import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
+import net.yudichev.jiotty.common.inject.BaseExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import net.yudichev.jiotty.common.keystore.KeyStoreAccess;
+import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
+import net.yudichev.jiotty.common.time.TimeProvider;
 import net.yudichev.jiotty.logging.LoggingLevelConfigurator;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.db.DbConnectionConfig;
@@ -19,8 +23,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Paths;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
+import static net.yudichev.jiotty.common.inject.GuiceUtil.uniqueAnnotation;
+import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotation;
+import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forNoAnnotation;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InitModuleTest {
     private static final Module LIFECYCLE_CONTROL = new AbstractModule() {
@@ -56,6 +65,26 @@ class InitModuleTest {
         assertThat(withMetrics).isGreaterThan(withoutMetrics);
     }
 
+    @Test
+    void theRealClockIsTheDefault() {
+        Injector injector = Guice.createInjector(baseBuilder().build(), LIFECYCLE_CONTROL);
+        assertThat(injector.getInstance(CurrentDateTimeProvider.class)).isInstanceOf(TimeProvider.class);
+    }
+
+    @Test
+    void withTimeModuleBindsTheGivenClockAtRoot() {
+        var clock = new TimeProvider();
+        Injector injector = Guice.createInjector(baseBuilder().withTimeModule(new FixedClockModule(clock, forNoAnnotation())).build(), LIFECYCLE_CONTROL);
+        assertThat(injector.getInstance(CurrentDateTimeProvider.class)).isSameAs(clock);
+    }
+
+    @Test
+    void refusesATimeModuleExposingAnAnnotatedClock() {
+        InitModule.Builder builder = baseBuilder().withTimeModule(new FixedClockModule(new TimeProvider(), forAnnotation(uniqueAnnotation())));
+        assertThatThrownBy(builder::build).isInstanceOf(IllegalArgumentException.class)
+                                          .hasMessageContaining("unannotated CurrentDateTimeProvider");
+    }
+
     private static int lifecycleComponentCount(InitModule.Builder builder) {
         return Guice.createInjector(builder.build(), LIFECYCLE_CONTROL).findBindingsByType(new TypeLiteral<LifecycleComponent>() {}).size();
     }
@@ -72,5 +101,20 @@ class InitModuleTest {
                                                                   .setDbName("dbNamt")
                                                                   .build())
                          .setAppModuleFactory(_ -> new AbstractModule() {});
+    }
+
+    private static final class FixedClockModule extends BaseExposedKeyModule<CurrentDateTimeProvider> {
+        private final CurrentDateTimeProvider clock;
+
+        FixedClockModule(CurrentDateTimeProvider clock, SpecifiedAnnotation specifiedAnnotation) {
+            super(specifiedAnnotation);
+            this.clock = checkNotNull(clock);
+        }
+
+        @Override
+        protected void configure() {
+            bind(exposedKey).toInstance(clock);
+            expose(exposedKey);
+        }
     }
 }

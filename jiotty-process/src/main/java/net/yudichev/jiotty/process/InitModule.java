@@ -2,16 +2,19 @@ package net.yudichev.jiotty.process;
 
 import com.google.inject.AbstractModule;
 import com.google.inject.Injector;
+import com.google.inject.Key;
 import com.google.inject.Module;
 import com.google.inject.TypeLiteral;
 import io.micrometer.core.instrument.MeterRegistry;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BindingSpec;
+import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import net.yudichev.jiotty.common.keystore.KeyStoreAccessModule;
 import net.yudichev.jiotty.common.lang.TypedBuilder;
 import net.yudichev.jiotty.common.metrics.MetricsModule;
+import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.logging.PersistingLog4jLevelConfiguratorModule;
 import net.yudichev.jiotty.persistence.db.DbConnectionConfig;
@@ -22,6 +25,7 @@ import org.jspecify.annotations.Nullable;
 import java.nio.file.Path;
 import java.util.function.Function;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.Boolean.FALSE;
 import static net.yudichev.jiotty.common.inject.BindingSpec.boundTo;
@@ -39,6 +43,7 @@ public final class InitModule extends AbstractModule {
     private final BindingSpec<String> varStoreTableNameSpec;
     private final @Nullable BindingSpec<String> varStoreEncryptionKeyAliasSpec;
     private final @Nullable String applicationName;
+    private final ExposedKeyModule<CurrentDateTimeProvider> timeModule;
 
     private InitModule(DbConnectionConfig dbConnectionConfig,
                        @Nullable BindingSpec<Path> varStorePathSpec,
@@ -49,7 +54,8 @@ public final class InitModule extends AbstractModule {
                        @Nullable SpecifiedAnnotation varStoreAnnotation,
                        BindingSpec<String> varStoreTableNameSpec,
                        @Nullable BindingSpec<String> varStoreEncryptionKeyAliasSpec,
-                       @Nullable String applicationName) {
+                       @Nullable String applicationName,
+                       ExposedKeyModule<CurrentDateTimeProvider> timeModule) {
         this.dbConnectionConfig = checkNotNull(dbConnectionConfig);
         this.varStorePathSpec = varStorePathSpec;
         this.pathToKeystoreSpec = checkNotNull(pathToKeystoreSpec);
@@ -60,6 +66,10 @@ public final class InitModule extends AbstractModule {
         this.varStoreTableNameSpec = checkNotNull(varStoreTableNameSpec);
         this.varStoreEncryptionKeyAliasSpec = varStoreEncryptionKeyAliasSpec;
         this.applicationName = applicationName;
+        this.timeModule = checkNotNull(timeModule);
+        checkArgument(timeModule.getExposedKey().equals(Key.get(CurrentDateTimeProvider.class)),
+                      "the time module must expose the unannotated CurrentDateTimeProvider, but exposes %s",
+                      timeModule.getExposedKey());
     }
 
     @Override
@@ -70,7 +80,7 @@ public final class InitModule extends AbstractModule {
                                  .withCommonTag("application", applicationName)
                                  .build());
         }
-        install(TimeModule.builder().build());
+        install(timeModule);
         var keyStoreAccessModule = KeyStoreAccessModule.builder()
                                                        .setPathToKeystore(pathToKeystoreSpec)
                                                        .setKeystorePass(keystorePassSpec)
@@ -125,6 +135,7 @@ public final class InitModule extends AbstractModule {
         private SpecifiedAnnotation varStoreAnnotation;
         private BindingSpec<String> varStoreEncryptionKeyAliasSpec;
         private String applicationName;
+        private ExposedKeyModule<CurrentDateTimeProvider> timeModule = TimeModule.builder().build();
 
         public Builder setDbConnectionConfig(DbConnectionConfig dbConnectionConfig) {
             this.dbConnectionConfig = checkNotNull(dbConnectionConfig);
@@ -180,6 +191,15 @@ public final class InitModule extends AbstractModule {
             return this;
         }
 
+        /// Replaces [TimeModule], which binds the real clock, with another source of the time for every component of the **root** injector and of the
+        /// application injector.
+        ///
+        /// @param timeModule a module that must expose the unannotated [CurrentDateTimeProvider]; [#build()] rejects any other
+        public Builder withTimeModule(ExposedKeyModule<CurrentDateTimeProvider> timeModule) {
+            this.timeModule = checkNotNull(timeModule);
+            return this;
+        }
+
         @Override
         public InitModule build() {
             return new InitModule(dbConnectionConfig,
@@ -191,7 +211,8 @@ public final class InitModule extends AbstractModule {
                                   varStoreAnnotation,
                                   varStoreTableNameSpec,
                                   varStoreEncryptionKeyAliasSpec,
-                                  applicationName);
+                                  applicationName,
+                                  timeModule);
         }
     }
 }
