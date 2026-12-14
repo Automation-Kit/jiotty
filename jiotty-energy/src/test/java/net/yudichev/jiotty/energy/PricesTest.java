@@ -2,14 +2,19 @@ package net.yudichev.jiotty.energy;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Named.named;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 class PricesTest {
     @Test
@@ -104,6 +109,31 @@ class PricesTest {
 
         assertThat(prices.viewCovering(Instant.EPOCH.plusSeconds(600), Instant.EPOCH.plusSeconds(900)).profile().pricePerInterval()).isEmpty();
         assertThat(prices.viewCovering(Instant.EPOCH.minusSeconds(900), Instant.EPOCH.minusSeconds(600)).profile().pricePerInterval()).isEmpty();
+    }
+
+    /// A view of the whole profile is the profile itself, with its [PriceProfile#idxOfPredictedPriceStart()] as stored, while a view of part of it clamps
+    /// that index to the view. The two compare equal here whatever their [PriceProfile#idxOfPredictedPriceStart()].
+    @Test
+    void equalIgnoringPredictedStatus_viewsOfTheSamePricesAreEqualWhereverTheirPredictedPricesStart() {
+        var prices = new Prices(Instant.EPOCH, new PriceProfile(60, -1, List.of(0.1, 0.2, 0.3)));
+        var longerPrices = new Prices(Instant.EPOCH, new PriceProfile(60, 1, List.of(0.1, 0.2, 0.3, 0.4)));
+
+        assertThat(prices.viewCovering(Instant.EPOCH, prices.profileEnd())
+                         .equalIgnoringPredictedStatus(longerPrices.viewCovering(Instant.EPOCH, prices.profileEnd()))).isTrue();
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void equalIgnoringPredictedStatus_pricesWithAnotherStartOrProfileDiffer(Prices other) {
+        var prices = new Prices(Instant.EPOCH, new PriceProfile(60, 1, List.of(0.1, 0.2, 0.3)));
+
+        assertThat(prices.equalIgnoringPredictedStatus(other)).isFalse();
+    }
+
+    static Stream<Arguments> equalIgnoringPredictedStatus_pricesWithAnotherStartOrProfileDiffer() {
+        return Stream.of(arguments(named("starting a slot later",
+                                         new Prices(Instant.EPOCH.plusSeconds(60), new PriceProfile(60, 1, List.of(0.1, 0.2, 0.3))))),
+                         arguments(named("a different last price", new Prices(Instant.EPOCH, new PriceProfile(60, 1, List.of(0.1, 0.2, 0.4))))));
     }
 
     /// An empty curve has no slot to be in and none still to run, so the two answers differ by shape rather than by value.

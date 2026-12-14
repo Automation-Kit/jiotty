@@ -121,6 +121,12 @@ public final class Prices implements PriceResult, StringFormattable {
                           new PriceProfile(profile.intervalLengthSec(), idxOfPredictedPriceStart, pricePerInterval.subList(startIndex, endIndex)));
     }
 
+    /// @return whether `other` starts at the same instant as these prices, with the same interval length and the same price in each interval. Whether
+    ///         each price is actual or predicted is not compared.
+    public boolean equalIgnoringPredictedStatus(Prices other) {
+        return profileStart.equals(other.profileStart) && profile.equalIgnoringPredictedStatus(other.profile);
+    }
+
     @Override
     public boolean equals(Object o) {
         if (o == null || getClass() != o.getClass()) {
