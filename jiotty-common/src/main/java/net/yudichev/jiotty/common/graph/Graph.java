@@ -30,6 +30,7 @@ public class Graph extends BaseIdempotentCloseable {
     private final TreeSet<NodeState> nodesPendingTrigger = new TreeSet<>(Comparator.comparing(NodeState::rank).thenComparing(NodeState::id));
     private final List<NodeState> nodesTriggeredInWave = new ArrayList<>();
     private final IdentityHashMap<Node, NodeState> statesByNode = new IdentityHashMap<>();
+    private final List<NodeState> statesInRegistrationOrder = new ArrayList<>();
     private final CurrentDateTimeProvider timeProvider;
     private final Consumer<RuntimeException> exceptionHandler;
     private final Set<NodeState> nodesNeedingReRanking = new HashSet<>();
@@ -45,13 +46,16 @@ public class Graph extends BaseIdempotentCloseable {
     }
 
     /// Registers `node` and calls [NodeContext#triggerInNextWave()] for `node`, so that the next wave calls [Node#wave()] on `node` whether or not a parent
-    /// of `node` has changed.
+    /// of `node` has changed. Closing this graph closes the registered nodes in reverse registration order.
+    ///
+    /// @param <T> the type of `node`, and of the node that this method returns
     public <T extends Node> T registerNode(String name, T node) {
         checkState(!isClosed(), "Closed");
         assertCallingThreadConsistent();
         checkState(!inWave(), "Cannot register nodes in-wave");
         var nodeState = new NodeState(name, node);
         checkArgument(statesByNode.putIfAbsent(node, nodeState) == null, "Node already registered: %s", node);
+        statesInRegistrationOrder.add(nodeState);
         nodeState.initialise();
         return node;
     }
@@ -90,7 +94,7 @@ public class Graph extends BaseIdempotentCloseable {
         nodesPendingTrigger.clear();
         nodesTriggeredInWave.clear();
         nodesNeedingReRanking.clear();
-        Closeable.closeSafelyIfNotNull(logger, statesByNode.values());
+        Closeable.closeSafelyIfNotNull(logger, statesInRegistrationOrder.reversed());
     }
 
     boolean wave() {

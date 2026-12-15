@@ -126,8 +126,37 @@ public abstract class BaseOption<T> implements Option<T>, StringFormattable {
                                                                        Class<B> type,
                                                                        Function<B, T> valueMapper,
                                                                        Function<T, @Nullable Object> responseMapper) {
+        return submitParsed(body, type, parsed -> submit(() -> valueMapper.apply(parsed), responseMapper));
+    }
+
+    /// Applies a value submitted as a JSON body as [#submitJson(Optional, Class, Function, Function)] does. The returned future completes once the future
+    /// that `responseMapper` returns completes: with an accepted [FormSubmitResult] holding that future's result, or exceptionally with that future's
+    /// failure. Use this method where storing a value does not apply the value at once, and the returned future must report whether the value was applied.
+    ///
+    /// @param <B>            the type that the JSON body is parsed into
+    /// @param responseMapper converts the saved value into a future of the response, on this option's executor. The future may complete with `null` when
+    ///                       the option has no value. An exception that `responseMapper` throws fails the submission.
+    protected final <B> CompletableFuture<FormSubmitResult> submitJsonAwaiting(Optional<String> body,
+                                                                               Class<B> type,
+                                                                               Function<B, T> valueMapper,
+                                                                               Function<T, ? extends CompletableFuture<?>> responseMapper) {
+        return submitParsed(body, type, parsed -> executor.submit(() -> {
+            T value = valueMapper.apply(parsed);
+            return validate(value)
+                    .map(rejection -> completedFuture(FormSubmitResult.rejected(rejection)))
+                    .orElseGet(() -> responseMapper.apply(store(value)).thenApply(FormSubmitResult::accepted));
+        }).thenCompose(Function.identity()));
+    }
+
+    /// Parses `body` as `type` and applies `submission` to the parsed value.
+    ///
+    /// @param <B> the type that the JSON body is parsed into
+    /// @return the future that `submission` returns, or a future completed with [#INVALID_VALUE_REJECTION] when `body` is absent or does not parse as `type`
+    private static <B> CompletableFuture<FormSubmitResult> submitParsed(Optional<String> body,
+                                                                        Class<B> type,
+                                                                        Function<B, CompletableFuture<FormSubmitResult>> submission) {
         return body.flatMap(encoded -> Json.tryParse(encoded, type))
-                   .map(parsed -> submit(() -> valueMapper.apply(parsed), responseMapper))
+                   .map(submission)
                    .orElseGet(() -> completedFuture(INVALID_VALUE_REJECTION));
     }
 

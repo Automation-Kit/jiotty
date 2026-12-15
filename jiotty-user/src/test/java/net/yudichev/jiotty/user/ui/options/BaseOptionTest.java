@@ -117,6 +117,82 @@ class BaseOptionTest {
         assertThat(option.getValue()).contains("n=42");
     }
 
+    /// The value is stored in the submission's task, before `responseMapper`'s future completes.
+    @Test
+    void submitJsonAwaitingAnswersOnceTheResponseMappersFutureCompletes() {
+        var responseFuture = new CompletableFuture<String>();
+        CompletableFuture<FormSubmitResult> result = option.submitJsonAwaiting(Optional.of("42"), Integer.class, number -> "n=" + number, _ -> responseFuture);
+        clock.tick();
+
+        assertThat(option.getValue()).contains("n=42");
+        assertThat(result).isNotDone();
+
+        responseFuture.complete("n=42 applied");
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(FormSubmitResult.accepted("n=42 applied"));
+    }
+
+    @Test
+    void submitJsonAwaitingFailsWhenTheResponseMappersFutureFails() {
+        var responseFuture = new CompletableFuture<String>();
+        CompletableFuture<FormSubmitResult> result = option.submitJsonAwaiting(Optional.of("42"), Integer.class, number -> "n=" + number, _ -> responseFuture);
+        clock.tick();
+
+        responseFuture.completeExceptionally(new IllegalStateException("not applied"));
+        assertThat(result).failsWithin(Duration.ZERO).withThrowableThat().havingRootCause().withMessage("not applied");
+        assertThat(option.getValue()).contains("n=42");
+    }
+
+    @Test
+    void submitJsonAwaitingFailsWhenTheResponseMapperThrowsAndKeepsTheValue() {
+        CompletableFuture<FormSubmitResult> result = option.submitJsonAwaiting(Optional.of("42"), Integer.class, number -> "n=" + number, _ -> {
+            throw new IllegalStateException("not applied");
+        });
+        clock.tick();
+
+        assertThat(result).failsWithin(Duration.ZERO)
+                          .withThrowableThat()
+                          .havingRootCause()
+                          .isInstanceOf(IllegalStateException.class)
+                          .withMessage("not applied");
+        assertThat(option.getValue()).contains("n=42");
+    }
+
+    @Test
+    void submitJsonAwaitingAcceptsAResponseFutureThatCompletesWithNull() {
+        CompletableFuture<FormSubmitResult> result = option.submitJsonAwaiting(Optional.of("42"),
+                                                                               Integer.class,
+                                                                               number -> "n=" + number,
+                                                                               _ -> CompletableFuture.completedFuture(null));
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(FormSubmitResult.accepted(null));
+    }
+
+    @Test
+    void submitJsonAwaitingAnswersARefusalWithoutCallingTheResponseMapper() {
+        option.refuse = true;
+
+        CompletableFuture<FormSubmitResult> result = option.submitJsonAwaiting(Optional.of("42"), Integer.class, number -> "n=" + number, _ -> {
+            throw new AssertionError("a refused value has no response");
+        });
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(FormSubmitResult.rejected(REFUSED));
+        assertThat(option.getValue()).contains("accepted-before");
+    }
+
+    @Test
+    void submitJsonAwaitingRefusesABodyItCannotRead() {
+        CompletableFuture<FormSubmitResult> result = option.submitJsonAwaiting(Optional.of("not json at all"),
+                                                                               Integer.class,
+                                                                               number -> "n=" + number,
+                                                                               CompletableFuture::completedFuture);
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(FormSubmitResult.rejected(OptionRejectionReasons.INVALID_VALUE));
+        assertThat(option.getValue()).contains("accepted-before");
+    }
+
     /// A client sending the wrong shape is not a fault of ours, so both shapes of unreadable body are refused rather than failed — and the answer repeats
     /// nothing of what was sent.
     @ParameterizedTest

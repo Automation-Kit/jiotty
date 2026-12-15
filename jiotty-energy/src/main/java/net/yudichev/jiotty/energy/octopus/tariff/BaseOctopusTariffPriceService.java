@@ -80,7 +80,6 @@ abstract class BaseOctopusTariffPriceService extends BaseGraphBasedServer implem
     /// notifies no subscriber. Publishes nothing from a panic until the graph is next created.
     @Override
     protected final void recordState() {
-        PublishedNodes publishedNodes = this.publishedNodes;
         if (publishedNodes == null) {
             return;
         }

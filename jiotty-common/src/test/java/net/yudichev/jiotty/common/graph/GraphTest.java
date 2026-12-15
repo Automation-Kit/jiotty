@@ -31,6 +31,7 @@ class GraphTest {
     private final Map<String, TestNode> nodesToTriggerWithParentsByTriggeringNodeName = new HashMap<>();
     private final List<String> triggeredNodes = new ArrayList<>();
     private final List<String> afterWaveNodes = new ArrayList<>();
+    private final List<String> closedNodes = new ArrayList<>();
     @Mock
     private Consumer<RuntimeException> exceptionHandler;
     private Graph graph;
@@ -285,6 +286,16 @@ class GraphTest {
         assertThat(afterWaveNodes).isEmpty();
     }
 
+    @Test
+    void closeClosesNodesInReverseRegistrationOrder() {
+        createNodes();
+        graph.runWaves();
+
+        graph.close();
+
+        assertThat(closedNodes).containsExactly("5", "4", "3", "2", "1");
+    }
+
     private void clearTriggers() {
         nodesToTriggerByTriggeringNodeName.clear();
         nodesToTriggerWithParentsByTriggeringNodeName.clear();
@@ -366,6 +377,11 @@ class GraphTest {
             if (afterWaveFailure != null) {
                 throw afterWaveFailure;
             }
+        }
+
+        @Override
+        public void close() {
+            closedNodes.add(name);
         }
     }
 }

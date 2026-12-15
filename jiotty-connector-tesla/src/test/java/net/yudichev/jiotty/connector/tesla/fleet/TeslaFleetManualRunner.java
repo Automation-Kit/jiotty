@@ -107,7 +107,7 @@ final class TeslaFleetManualRunner {
                                @Override
                                protected void configure() {
 
-                                   var clientIdSpec = keyStoreEntry("teslafleet-client-id");
+                                   var clientIdSpec = literally(env.require("TESLA_FLEET_CLIENT_ID"));
                                    var clientSecretSpec = keyStoreEntry("teslafleet-client-secret");
                                    var vehicleCommandBaseUrl = literally(env.require("VEHICLE_COMMAND_BASE_URL"));
                                    var sslCustomisation = exposedBy(SslCustomisationModule
