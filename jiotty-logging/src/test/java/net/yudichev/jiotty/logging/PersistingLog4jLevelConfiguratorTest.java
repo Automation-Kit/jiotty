@@ -22,7 +22,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SuppressWarnings({"StaticVariableUsedBeforeInitialization", "StaticVariableMayNotBeInitialized"}) // static @BeforeAll mechanism used
-@Isolated
+@Isolated("adds a file appender to log4j's root logger and changes logger levels in the shared configuration, which every concurrent test logs through")
 class PersistingLog4jLevelConfiguratorTest {
     private static final String LOGGER_NAME = PersistingLog4jLevelConfiguratorTest.class.getSimpleName() + "_logger";
     private static final String FILE_APPENDER_NAME = "TEST_FILE";
@@ -42,14 +42,14 @@ class PersistingLog4jLevelConfiguratorTest {
         Configuration config = context.getConfiguration();
 
         PatternLayout layout = PatternLayout.newBuilder()
-                                            .withPattern("%c %m%n")
-                                            .withConfiguration(config)
+                                            .setPattern("%c %m%n")
+                                            .setConfiguration(config)
                                             .build();
 
         fileAppender = FileAppender.newBuilder()
                                    .setName(FILE_APPENDER_NAME)
-                                   .withFileName(logFile.toString())
-                                   .withAppend(false)
+                                   .setFileName(logFile.toString())
+                                   .setAppend(false)
                                    .setLayout(layout)
                                    .setConfiguration(config)
                                    .build();

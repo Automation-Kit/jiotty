@@ -21,9 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 
-/// Every test's `afterEach` drains the violations that [PiiLogGuard] records, so these tests run alone: a concurrent test would drain the ones planted here,
-/// and fail on them.
-@Isolated
+@Isolated("every test's afterEach drains the violations that PiiLogGuard records, so a concurrent test would drain the ones planted here and fail on them")
 class PiiLogGuardTest {
     private static final Logger logger = LogManager.getLogger(PiiLogGuardTest.class);
 

@@ -17,9 +17,8 @@ import static net.yudichev.jiotty.common.testutil.PiiLogGuard.EMAIL_ADDRESS;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/// Every test's `afterEach` drains the violations that [PiiLogGuard] records, so these tests run alone: a concurrent test would drain the ones planted here,
-/// and fail on them. Replacing log4j's configuration also discards the logger configurations of a concurrent [LogCapture].
-@Isolated
+@Isolated("every test's afterEach drains the violations that PiiLogGuard records, so a concurrent test would drain the ones planted here and fail on them; "
+          + "replacing log4j's configuration also discards the logger configurations of a concurrent LogCapture")
 @ExtendWith(MockitoExtension.class)
 class PiiLogGuardInstallerTest {
     private static final Logger logger = LogManager.getLogger(PiiLogGuardInstallerTest.class);
