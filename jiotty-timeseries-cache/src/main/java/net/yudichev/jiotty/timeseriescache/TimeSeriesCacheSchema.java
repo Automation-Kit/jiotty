@@ -35,4 +35,9 @@ final class TimeSeriesCacheSchema {
 
     private TimeSeriesCacheSchema() {
     }
+
+    /// @return the name of the table that [#INIT_STATEMENTS] create for `domain`'s entries: the prefix of `domain` followed by `entry`
+    public static String entryTableName(PersistenceDomain domain) {
+        return domain.prefix() + "entry";
+    }
 }

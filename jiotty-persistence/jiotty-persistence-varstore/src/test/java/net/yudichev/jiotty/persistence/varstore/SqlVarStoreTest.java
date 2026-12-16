@@ -2,6 +2,7 @@ package net.yudichev.jiotty.persistence.varstore;
 
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.common.async.ExecutorFactoryImpl;
+import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
 import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
@@ -10,6 +11,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -17,15 +21,22 @@ import org.mockito.quality.Strictness;
 
 import java.sql.ResultSet;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Named.named;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -35,9 +46,14 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class SqlVarStoreTest {
+    private static final String TABLE_NAME = "var_store";
+    /// A value that the message of a database error quotes, as the stored value of a row.
+    private static final String ROW_VALUE = "u-row-7f3a";
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
 
+    /// Completed with the first failure that a task throws on the executor of a [SqlVarStore] that [#startVarStore()] started.
+    private final CompletableFuture<Throwable> taskFailure = new CompletableFuture<>();
     @Mock
     private EnvelopeEncryption encryption;
 
@@ -59,6 +75,69 @@ class SqlVarStoreTest {
         flushExecutor();
 
         assertThat(varStore.readValue(String.class, "key1")).contains("hello");
+    }
+
+    /// A write that the database rejects fails on the executor of [SqlVarStore]. The message of the database error quotes the rejected row, and the
+    /// failure that the executor reports carries the SQLState and not the row's value.
+    @Test
+    void writeRejectedByTheDatabase_reportsAFailureCarryingTheSqlStateAlone() {
+        startVarStore();
+        postgres.execute("ALTER TABLE " + TABLE_NAME + " ADD CONSTRAINT value_rejected CHECK (value <> '\"" + ROW_VALUE + "\"')");
+
+        varStore.saveValue("key1", ROW_VALUE);
+
+        assertThat(taskFailure).succeedsWithin(Duration.ofSeconds(10)).satisfies(failure -> assertCarriesSqlStateAlone(failure, "23514"));
+    }
+
+    static Stream<Arguments> deleteRejectedByTheDatabase_reportsAFailureCarryingTheSqlStateAlone() {
+        return Stream.of(arguments(named("clearValue", (Consumer<VarStore>) userVarStore -> userVarStore.clearValue("key1"))),
+                         arguments(named("clearAll", (Consumer<VarStore>) VarStore::clearAll)));
+    }
+
+    /// A delete that the database rejects fails on the executor of [SqlVarStore]. The message of the database error quotes the rejected row, and the
+    /// failure that the executor reports carries the SQLState and not the row's value.
+    @ParameterizedTest
+    @MethodSource
+    void deleteRejectedByTheDatabase_reportsAFailureCarryingTheSqlStateAlone(Consumer<VarStore> delete) {
+        startVarStore();
+        VarStore userVarStore = varStore.forUser("alice");
+        userVarStore.saveValue("key1", ROW_VALUE);
+        flushExecutor();
+        String rejectDeletesSql = """
+                                  CREATE FUNCTION reject_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                                  BEGIN
+                                      RAISE EXCEPTION 'rejected row %%', OLD.value;
+                                  END $$;
+                                  CREATE TRIGGER delete_rejected BEFORE DELETE ON %s FOR EACH ROW EXECUTE FUNCTION reject_delete();""".formatted(TABLE_NAME);
+        postgres.execute(rejectDeletesSql);
+
+        delete.accept(userVarStore);
+
+        assertThat(taskFailure).succeedsWithin(Duration.ofSeconds(10)).satisfies(failure -> assertCarriesSqlStateAlone(failure, "P0001"));
+    }
+
+    /// An export whose read the database rejects fails. The message of the database error quotes a row's value, and the failure carries the SQLState and
+    /// not that value.
+    @Test
+    void exportRejectedByTheDatabase_failsCarryingTheSqlStateAlone() {
+        startVarStore();
+        VarStore userVarStore = varStore.forUser("alice");
+        userVarStore.saveValue("key1", ROW_VALUE);
+        flushExecutor();
+        rejectReadsOfStoredValues();
+
+        assertThatThrownBy(userVarStore::exportEntries).satisfies(failure -> assertCarriesSqlStateAlone(failure, "22P02"));
+    }
+
+    /// Loading a user's rows, which the first [SqlVarStore#forUser] for that user does, fails when the database rejects the read. The message of the
+    /// database error quotes a row's value, and the failure carries the SQLState and not that value.
+    @Test
+    void loadRejectedByTheDatabase_failsCarryingTheSqlStateAlone() {
+        startVarStore();
+        insertRawValue("alice", "key1", '"' + ROW_VALUE + '"');
+        rejectReadsOfStoredValues();
+
+        assertThatThrownBy(() -> varStore.forUser("alice")).satisfies(failure -> assertCarriesSqlStateAlone(failure, "22P02"));
     }
 
     @Test
@@ -541,8 +620,24 @@ class SqlVarStoreTest {
     }
 
     private void startVarStore() {
-        varStore = new SqlVarStore(postgres.dataSourceFactory(), new ExecutorFactoryImpl(), "var_store", singleUser, configuredEncryption);
+        var taskExceptionHandlerRegistry = new ListenerBackedTaskExceptionHandlerRegistry();
+        taskExceptionHandlerRegistry.addExceptionHandler((_, exception) -> taskFailure.complete(exception));
+        var executorFactory = new ExecutorFactoryImpl(taskExceptionHandlerRegistry, Optional.empty());
+        varStore = new SqlVarStore(postgres.dataSourceFactory(), executorFactory, TABLE_NAME, singleUser, configuredEncryption);
         varStore.start();
+    }
+
+    /// Puts a view in place of the table of [SqlVarStore]. The view casts each stored value to an integer. A read of a row whose value is not an integer
+    /// then fails with a database error that quotes the value.
+    private static void rejectReadsOfStoredValues() {
+        String castingViewSql = """
+                                ALTER TABLE %1$s RENAME TO %1$s_rows;
+                                CREATE VIEW %1$s AS SELECT user_id, key, CAST(value AS integer)::text AS value FROM %1$s_rows;""".formatted(TABLE_NAME);
+        postgres.execute(castingViewSql);
+    }
+
+    private static void assertCarriesSqlStateAlone(Throwable failure, String sqlState) {
+        assertThat(humanReadableMessage(failure)).contains("SQLState " + sqlState).doesNotContain(ROW_VALUE);
     }
 
     /// Inserts a row directly via JDBC and restarts the var store so its cache picks up the seeded
@@ -560,7 +655,7 @@ class SqlVarStoreTest {
     private static String readRawValue(String userId, String key) {
         return getAsUnchecked(() -> {
             try (var connection = postgres.dataSource().getConnection();
-                 var statement = connection.prepareStatement("SELECT value FROM var_store WHERE user_id = ? AND key = ?")) {
+                 var statement = connection.prepareStatement("SELECT value FROM " + TABLE_NAME + " WHERE user_id = ? AND key = ?")) {
                 statement.setString(1, userId);
                 statement.setString(2, key);
                 try (var rs = statement.executeQuery()) {
@@ -575,7 +670,7 @@ class SqlVarStoreTest {
         getAsUnchecked(() -> {
             try (var connection = postgres.dataSource().getConnection();
                  var statement = connection.prepareStatement(
-                         "INSERT INTO var_store (user_id, key, value, create_time, update_time) VALUES (?, ?, ?, ?, ?)"
+                         "INSERT INTO " + TABLE_NAME + " (user_id, key, value, create_time, update_time) VALUES (?, ?, ?, ?, ?)"
                          + " ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value")) {
                 var now = Timestamp.from(Instant.now());
                 statement.setString(1, userId);
@@ -593,7 +688,7 @@ class SqlVarStoreTest {
         return getAsUnchecked(() -> {
             try (var connection = postgres.dataSource().getConnection();
                  var statement = connection.prepareStatement(
-                         "SELECT create_time, update_time FROM var_store WHERE user_id = '' AND key = 'ts_key'")) {
+                         "SELECT create_time, update_time FROM " + TABLE_NAME + " WHERE user_id = '' AND key = 'ts_key'")) {
                 try (ResultSet rs = statement.executeQuery()) {
                     assertThat(rs.next()).isTrue();
                     return new Timestamps(rs.getTimestamp(1), rs.getTimestamp(2));

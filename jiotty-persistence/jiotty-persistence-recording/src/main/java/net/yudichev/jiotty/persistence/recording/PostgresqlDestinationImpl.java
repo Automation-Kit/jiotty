@@ -350,7 +350,7 @@ class PostgresqlDestinationImpl implements PostgresqlDestination {
                         logger.debug("Table {} does not exist; nothing to delete", tableName);
                         return 0;
                     }
-                    throw new RuntimeException("Failed deleting recorded data from " + tableName, e);
+                    throw new RuntimeException("Failed deleting recorded data from " + tableName, PersistenceDomainHandle.connectionWorkFailureCause(e));
                 }
             });
         }

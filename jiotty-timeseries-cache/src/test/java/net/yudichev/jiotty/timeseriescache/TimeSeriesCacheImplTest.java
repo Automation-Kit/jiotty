@@ -11,6 +11,7 @@ import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SingleThreadedSchedulingExecutor;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
+import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainServiceImpl;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
@@ -44,8 +45,10 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.isA;
@@ -61,6 +64,10 @@ class TimeSeriesCacheImplTest {
     private static final TypeToken<TestRow> ROW_TYPE = TypeToken.of(TestRow.class);
     private static final String STREAM_A = "stream-a";
     private static final String STREAM_B = "stream-b";
+    private static final String ENTRY_TABLE = TimeSeriesCacheSchema.entryTableName(new PersistenceDomain(TimeSeriesCacheSchema.DEFAULT_DOMAIN_NAME));
+    /// A user id that the message of a database error quotes, as the user of a stored row.
+    private static final String USER_ID = "u-row-7f3a";
+    private static final TestRow ROW_APR_1 = new TestRow("2026-04-01", 1, "a");
 
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
@@ -178,6 +185,77 @@ class TimeSeriesCacheImplTest {
         assertThat(result).containsEntry(SLOT_APR_1, new TestRow("2026-04-01", 1, "a"));
     }
 
+    /// A write-back that the database rejects fails the read. The message of the database error quotes the rejected row, which holds the user's id. The
+    /// read's failure carries the SQLState and not that id.
+    @Test
+    void readRange_writeBackRejectedByTheDatabase_failsCarryingTheSqlStateAlone() {
+        TimeSeriesStream<TestRow> stream = defineStreamWithSeed(STREAM_A, Scope.user(USER_ID), Resolution.daily(), Map.of(SLOT_APR_1, ROW_APR_1));
+        awaitTableCreated();
+        String rejectUserSql = "ALTER TABLE %s ADD CONSTRAINT user_rejected CHECK (scope_value <> '%s')".formatted(ENTRY_TABLE, USER_ID);
+        postgres.execute(rejectUserSql);
+
+        assertFailsCarryingTheSqlStateAlone(stream.readRange(SLOT_APR_1, SLOT_APR_1), "23514", USER_ID);
+    }
+
+    /// A read of stored rows that the database rejects fails. The message of the database error quotes a row's user id. The read's failure carries the
+    /// SQLState and not that id.
+    @Test
+    void readRange_readRejectedByTheDatabase_failsCarryingTheSqlStateAlone() {
+        TimeSeriesStream<TestRow> stream = defineStreamWithSeed(STREAM_A, Scope.user(USER_ID), Resolution.daily(), Map.of(SLOT_APR_1, ROW_APR_1));
+        compose(stream, SLOT_APR_1, SLOT_APR_1);
+        // A view in place of the table casts each row's user id to an integer, so the read's filter on the user id fails on the stored row.
+        String castingViewSql = """
+                                ALTER TABLE %1$s RENAME TO %1$s_rows;
+                                CREATE VIEW %1$s AS
+                                SELECT scope_kind, CAST(scope_value AS integer)::text AS scope_value, stream_id, slot_start, value FROM %1$s_rows;"""
+                .formatted(ENTRY_TABLE);
+        postgres.execute(castingViewSql);
+
+        assertFailsCarryingTheSqlStateAlone(stream.readRange(SLOT_APR_1, SLOT_APR_1), "22P02", USER_ID);
+    }
+
+    static Stream<Arguments> delete_rejectedByTheDatabase_failsCarryingTheSqlStateAlone() {
+        return Stream.of(deleteCase("deleteAllForScope", cache -> cache.deleteAllForScope(Scope.user(USER_ID))),
+                         deleteCase("deleteAllForStream", cache -> cache.deleteAllForStream(STREAM_A)),
+                         deleteCase("deleteOlderThan", cache -> cache.deleteOlderThan(SLOT_APR_5)));
+    }
+
+    private static Arguments deleteCase(String name, Function<TimeSeriesCache, CompletableFuture<Integer>> delete) {
+        return arguments(named(name, delete));
+    }
+
+    /// A delete that the database rejects fails. The message of the database error quotes the rejected row's user id. The delete's failure carries the
+    /// SQLState and not the database's message. The id itself is no check here, because the failure of [TimeSeriesCache#deleteAllForScope] names the
+    /// scope that it was given.
+    @ParameterizedTest
+    @MethodSource
+    void delete_rejectedByTheDatabase_failsCarryingTheSqlStateAlone(Function<TimeSeriesCache, CompletableFuture<Integer>> delete) {
+        TimeSeriesStream<TestRow> stream = defineStreamWithSeed(STREAM_A, Scope.user(USER_ID), Resolution.daily(), Map.of(SLOT_APR_1, ROW_APR_1));
+        compose(stream, SLOT_APR_1, SLOT_APR_1);
+        String rejectDeletesSql = """
+                                  CREATE FUNCTION reject_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                                  BEGIN
+                                      RAISE EXCEPTION 'rejected row %%', OLD.scope_value;
+                                  END $$;
+                                  CREATE TRIGGER delete_rejected BEFORE DELETE ON %s FOR EACH ROW EXECUTE FUNCTION reject_delete();""".formatted(ENTRY_TABLE);
+        postgres.execute(rejectDeletesSql);
+
+        assertFailsCarryingTheSqlStateAlone(delete.apply(service), "P0001", "rejected row");
+    }
+
+    /// Waits until the table of the cache exists: the cache's start queues the schema step on `executor`, and the task submitted here runs after that step.
+    private void awaitTableCreated() {
+        assertThat(executor.submit(() -> {})).succeedsWithin(Duration.ofSeconds(5));
+    }
+
+    /// Asserts that `future` fails with the SQL state `sqlState` and without `databaseMessageText`, a part of the database error's message.
+    private static void assertFailsCarryingTheSqlStateAlone(CompletableFuture<?> future, String sqlState, String databaseMessageText) {
+        assertThat(future).failsWithin(Duration.ofSeconds(5))
+                          .withThrowableOfType(Exception.class)
+                          .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains("SQLState " + sqlState)
+                                                                                         .doesNotContain(databaseMessageText));
+    }
+
     @Test
     void emptyOptional_isPersistedAsTombstone_andNotRecomputed() {
         // A slot resolved to Optional.empty() is written as a tombstone row. A re-compose (even via a freshly-registered stream whose lambda would now return
@@ -267,11 +345,10 @@ class TimeSeriesCacheImplTest {
             case Scope.User user -> user.userId();
             case Scope.Region region -> region.code();
         };
-        // The cache's start queues the schema step on `executor`; this task runs after that step, so the table exists for the insert below.
-        assertThat(executor.submit(() -> {})).succeedsWithin(Duration.ofSeconds(5));
+        awaitTableCreated();
         try (Connection connection = dataSourceFactory.create().getConnection();
              PreparedStatement stmt = connection.prepareStatement(
-                     "INSERT INTO " + TimeSeriesCacheSchema.DEFAULT_DOMAIN_NAME + "_entry " +
+                     "INSERT INTO " + ENTRY_TABLE + " " +
                      "(scope_kind, scope_value, stream_id, slot_start, value, created_at, updated_at) VALUES (?,?,?,?,?,?,?)")) {
             OffsetDateTime now = T0.atOffset(ZoneOffset.UTC);
             stmt.setShort(1, scopeKind);
@@ -530,7 +607,7 @@ class TimeSeriesCacheImplTest {
 
         try (Connection connection = dataSourceFactory.create().getConnection();
              PreparedStatement stmt = connection.prepareStatement(
-                     "SELECT scope_kind, scope_value FROM " + TimeSeriesCacheSchema.DEFAULT_DOMAIN_NAME + "_entry " +
+                     "SELECT scope_kind, scope_value FROM " + ENTRY_TABLE + " " +
                      "WHERE stream_id=? AND slot_start=?")) {
             stmt.setString(1, STREAM_A);
             stmt.setObject(2, SLOT_APR_1.atOffset(ZoneOffset.UTC));
@@ -557,7 +634,7 @@ class TimeSeriesCacheImplTest {
         byte[] rowBytes;
         try (Connection connection = dataSourceFactory.create().getConnection();
              PreparedStatement stmt = connection.prepareStatement(
-                     "SELECT value FROM " + TimeSeriesCacheSchema.DEFAULT_DOMAIN_NAME + "_entry " +
+                     "SELECT value FROM " + ENTRY_TABLE + " " +
                      "WHERE scope_kind=1 AND scope_value IS NOT DISTINCT FROM 'user-1' " +
                      "AND stream_id=? AND slot_start=?")) {
             stmt.setString(1, STREAM_A);

@@ -18,6 +18,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.google.common.base.Preconditions.checkState;
@@ -114,6 +115,16 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
             public void close() {
             }
         };
+    }
+
+    /// Executes `sql`, which may hold several statements separated by `;`.
+    public void execute(String sql) {
+        asUnchecked(() -> {
+            try (Connection connection = dataSource().getConnection();
+                 Statement statement = connection.createStatement()) {
+                statement.execute(sql);
+            }
+        });
     }
 
     /// Records `version` as the stored schema version of `domainName`, as a build that migrated the domain to it would.

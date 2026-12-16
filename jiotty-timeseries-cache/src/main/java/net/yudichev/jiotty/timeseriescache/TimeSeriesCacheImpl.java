@@ -90,7 +90,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
         domainConfig = new PersistenceDomainConfig(domain, schemaVersion, TimeSeriesCacheSchema.INIT_STATEMENTS, checkNotNull(migrator, "migrator"));
         // SQL identifier — safe to concatenate: `domain.prefix()` is `<domain.name>_` where `domain.name` is constrained by [PersistenceDomain] to
         // `[A-Za-z0-9_]+`, so `entryTable` matches the same shape. Every per-call data value below goes through `PreparedStatement.setX(...)`.
-        String entryTable = domain.prefix() + "entry";
+        String entryTable = TimeSeriesCacheSchema.entryTableName(domain);
         // `scope_value IS NOT DISTINCT FROM ?` matches across NULL/non-NULL — required because the column is nullable for [Scope.Global] rows. The UK
         // covering the same column list with NULLS NOT DISTINCT (see [TimeSeriesCacheSchema]) keeps ON CONFLICT inference unambiguous.
         upsertSql = "INSERT INTO " + entryTable +
@@ -197,7 +197,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
                 wipeSlots(connection, stream, slotsToWipe);
             }
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to read time-series cache range", e);
+            throw new RuntimeException("Failed to read time-series cache range", PersistenceDomainHandle.connectionWorkFailureCause(e));
         }
         if (!slotsToWipe.isEmpty()) {
             logger.info("[{}][{}] discarded and wiped {} undecodable row(s) (alarming={}); first reason: {}",
@@ -280,7 +280,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             int[] results = stmt.executeBatch();
             logger.debug("[{}][{}] writeBatch rows={}", stream.scope(), stream.streamId(), results.length);
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to write time-series cache batch", e);
+            throw new RuntimeException("Failed to write time-series cache batch", PersistenceDomainHandle.connectionWorkFailureCause(e));
         }
     }
 
@@ -313,7 +313,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             logger.info("Time-series cache: deleted {} row(s) for scope {}", deleted, scope);
             return deleted;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete time-series cache entries for scope " + scope, e);
+            throw new RuntimeException("Failed to delete time-series cache entries for scope " + scope, PersistenceDomainHandle.connectionWorkFailureCause(e));
         }
     }
 
@@ -326,7 +326,8 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             logger.info("Time-series cache: deleted {} row(s) for stream {}", deleted, streamId);
             return deleted;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete time-series cache entries for stream " + streamId, e);
+            throw new RuntimeException("Failed to delete time-series cache entries for stream " + streamId,
+                                       PersistenceDomainHandle.connectionWorkFailureCause(e));
         }
     }
 
@@ -338,7 +339,8 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             logger.info("Time-series cache: deleted {} row(s) older than {}", deleted, cutoffExclusive);
             return deleted;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete time-series cache entries older than " + cutoffExclusive, e);
+            throw new RuntimeException("Failed to delete time-series cache entries older than " + cutoffExclusive,
+                                       PersistenceDomainHandle.connectionWorkFailureCause(e));
         }
     }
 

@@ -218,6 +218,29 @@ class PostgresqlDestinationImplTest {
         assertThat(deleted).isZero();
     }
 
+    /// A delete whose statement the database rejects fails its future. The message of the database error quotes a value of the statement, and the
+    /// future's failure carries the SQLState and not that value.
+    @Test
+    void deleteRejectedByTheDatabase_failsCarryingTheSqlStateAlone() {
+        var config = new PostgresqlDestination.PsqlConfig<>(SampleRecord.class,
+                                                            "deleterejected",
+                                                            1,
+                                                            List.of(),
+                                                            PersistenceDomainMigrator.FAIL_ON_MIGRATION,
+                                                            sampleColumns());
+        // The recorder creates the table.
+        destination.createRecorder(config, Optional.of("userId"));
+        flushExecutor();
+        var deleter = destination.createDeleter(config, Optional.of("userId"));
+
+        CompletableFuture<Integer> delete = deleter.delete("DELETE FROM %TABLE_NAME% WHERE %USER_CONDITION% AND amount = CAST('" + ROW_VALUE + "' AS integer)");
+
+        assertThat(delete).failsWithin(Duration.ofSeconds(5))
+                          .withThrowableOfType(Exception.class)
+                          .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains("SQLState 22P02")
+                                                                                         .doesNotContain(ROW_VALUE));
+    }
+
     @Test
     void runsPostInitStatementsOnFreshInstallOnly() throws Exception {
         var postInit = "CREATE INDEX " + SAMPLE_TABLE_NAME + "_label_idx ON %TABLE_NAME% (label);";

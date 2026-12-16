@@ -5,14 +5,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.lang.ThrowingSupplier;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
 import net.yudichev.jiotty.common.security.UndecryptableEnvelopeException;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
+import net.yudichev.jiotty.persistence.db.SqlFailures;
 import net.yudichev.jiotty.persistence.varstore.VarStore.UnreadableValueException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,7 +29,6 @@ import java.util.function.Function;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 
 @SuppressWarnings("JDBCPrepareStatementWithNonConstantString") // all SQL is owned by this class and the table name is validated
@@ -57,7 +59,7 @@ final class SqlVarStoreOperations {
     }
 
     public void loadAll() {
-        getAsUnchecked(() -> {
+        runWithoutDatabaseMessage(() -> {
             try (var connection = dataSource.getConnection();
                  var statement = connection.prepareStatement(selectAllSql)) {
                 statement.setString(1, userId);
@@ -68,7 +70,6 @@ final class SqlVarStoreOperations {
                 }
             }
             logger.debug("[{}] Loaded {} entries", userId, cache.size());
-            return null;
         });
     }
 
@@ -86,7 +87,7 @@ final class SqlVarStoreOperations {
         if (oldValue == null) {
             logger.debug("[{}] Skip clearing {} as it's absent", userId, key);
         } else {
-            executor.execute("clearValue", () -> asUnchecked(() -> {
+            executor.execute("clearValue", () -> runWithoutDatabaseMessage(() -> {
                 try (var connection = dataSource.getConnection();
                      var statement = connection.prepareStatement(deleteSql)) {
                     statement.setString(1, userId);
@@ -100,7 +101,7 @@ final class SqlVarStoreOperations {
 
     public void clearAll() {
         cache.clear();
-        executor.execute("clearAll", () -> asUnchecked(() -> {
+        executor.execute("clearAll", () -> runWithoutDatabaseMessage(() -> {
             try (var connection = dataSource.getConnection();
                  var statement = connection.prepareStatement(deleteAllSql)) {
                 statement.setString(1, userId);
@@ -113,7 +114,7 @@ final class SqlVarStoreOperations {
     /// Reads the raw stored form of every row in this scope straight from the DB (not the in-memory cache, which holds decrypted objects for keys read via
     /// [#readValueEncrypted]), classifying each value by its envelope sigil so secrets are reported redacted and never decrypted.
     public List<VarStore.ExportedEntry> exportEntries() {
-        return getAsUnchecked(() -> {
+        return getWithoutDatabaseMessage(() -> {
             try (var connection = dataSource.getConnection();
                  var statement = connection.prepareStatement(selectAllSql)) {
                 statement.setString(1, userId);
@@ -130,6 +131,17 @@ final class SqlVarStoreOperations {
                 }
             }
         });
+    }
+
+    /// Gets the result of `action`, replacing an [SQLException] that it throws with the result of [SqlFailures#withoutDatabaseMessage].
+    ///
+    /// @param <T> the type of the result of `action`
+    private static <T> T getWithoutDatabaseMessage(ThrowingSupplier<T, SQLException> action) {
+        try {
+            return action.get();
+        } catch (SQLException e) {
+            throw SqlFailures.withoutDatabaseMessage(e);
+        }
     }
 
     /// Reads the keys from the in-memory cache, which [#loadAll] fills with every row of this scope and every write keeps in step.
@@ -182,7 +194,7 @@ final class SqlVarStoreOperations {
     }
 
     private void scheduleWrite(String key, Object value, Function<String, String> serialisedEncoder) {
-        executor.execute("scheduleWrite", () -> asUnchecked(() -> {
+        executor.execute("scheduleWrite", () -> runWithoutDatabaseMessage(() -> {
             var now = Timestamp.from(Instant.now());
             String storedValue = serialisedEncoder.apply(getAsUnchecked(() -> OBJECT_MAPPER.writeValueAsString(value)));
             try (var connection = dataSource.getConnection();
@@ -197,6 +209,15 @@ final class SqlVarStoreOperations {
             }
             logger.debug("[{}] Saved {}", userId, key);
         }));
+    }
+
+    /// Runs `action`, replacing an [SQLException] that it throws with the result of [SqlFailures#withoutDatabaseMessage].
+    private static void runWithoutDatabaseMessage(SqlAction action) {
+        try {
+            action.run();
+        } catch (SQLException e) {
+            throw SqlFailures.withoutDatabaseMessage(e);
+        }
     }
 
     private static Object deserialise(TypeToken<?> type, String json) {
@@ -230,4 +251,9 @@ final class SqlVarStoreOperations {
     }
 
     private record Json(String json) {}
+
+    /// Work on the database that returns nothing, for [#runWithoutDatabaseMessage].
+    private interface SqlAction {
+        void run() throws SQLException;
+    }
 }
