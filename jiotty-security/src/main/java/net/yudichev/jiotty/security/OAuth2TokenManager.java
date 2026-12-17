@@ -22,12 +22,18 @@ public interface OAuth2TokenManager {
 
     Closeable subscribeToAccessTokenState(Consumer<? super AuthState> handler);
 
-    /// Marks the credential as permanently unusable — but only if `rejectedAccessToken` is still the manager's current access token: drops the stored token and
-    /// notifies subscribers of an [AuthState.PermanentFailure], so a caller that has independently determined the credential is no longer accepted can force
-    /// re-authentication instead of the token being refreshed indefinitely. A subsequent [#onNewAuthCode] clears the invalidation. When `rejectedAccessToken`
-    /// does not match the current token — because no token has been obtained yet (an auth-code exchange is still in flight) or because a refresh has already
-    /// replaced it — the call is a no-op: the rejection was against a credential the manager has already moved on from, so honouring it would tear down a token
-    /// that was never the one rejected. `reason` is a human-readable description of why the credential was rejected.
+    /// Marks the credential as permanently unusable, if `rejectedAccessToken` is still the manager's current access token. The manager then drops the
+    /// stored token and notifies subscribers of an [AuthState.PermanentFailure]. A caller that has found by other means that the credential is rejected
+    /// thereby forces re-authentication, and the manager stops refreshing the token. A subsequent [#onNewAuthCode] clears the invalidation.
+    ///
+    /// The call does nothing when `rejectedAccessToken` differs from the current token, which happens in two cases:
+    /// - no token has been obtained yet, because an auth-code exchange is still in flight;
+    /// - a refresh has already replaced the rejected token.
+    ///
+    /// In both cases the rejection concerns an earlier credential, and honouring the rejection would tear down a token that was never rejected.
+    ///
+    /// @param rejectedAccessToken the access token that was rejected; the call takes effect only while this token is the current access token
+    /// @param reason              a human-readable description of why the credential was rejected
     void invalidate(String rejectedAccessToken, String reason);
 
     /// Deletes the stored token and asks the authorisation server to revoke the grant behind it, and behind any token a request still in flight brings back,

@@ -14,17 +14,18 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotation;
 
-/// Wires a single-process Prometheus-based metrics stack: exposes [MeterRegistry] and its concrete [PrometheusMeterRegistry] for application code to use as an
-/// instrumentation sink, and hosts an internal admin Javalin REST server that serves the registry scrape on `/metrics`.
+/// Wires a single-process Prometheus metrics stack. The module exposes [MeterRegistry] and its concrete [PrometheusMeterRegistry] for application code to
+/// instrument against. An internal admin REST server serves the registry scrape on `/metrics`.
 ///
-/// The admin REST server (provided via an internally-installed [RestServerModule]) stays internal to this module. Reachability of the scrape port is the
-/// caller's responsibility — typically a sibling Prometheus container on the docker network. The port defaults to `9101` and can be overridden via
-/// [Builder#withListenPort].
+/// The scrape port defaults to `9101`, and [Builder#withListenPort] overrides it. Reaching that port is the caller's responsibility, typically through a
+/// sibling Prometheus container on the docker network.
 ///
-/// JVM-binder metrics (gc, memory, threads, classloader, processor, uptime) are registered automatically as part of this module's lifecycle.
+/// The registry carries the JVM metrics:
+/// - garbage collection and memory;
+/// - threads and class loading;
+/// - processor and uptime.
 ///
-/// Common tags declared via [Builder#withCommonTag] and the timer percentile-histogram filter are applied by [PrometheusMeterRegistryProvider] when the
-/// registry is provisioned.
+/// Every meter carries the common tags from [Builder#withCommonTag], and every timer publishes a percentile histogram.
 public final class MetricsModule extends BaseLifecycleComponentModule {
     private final BindingSpec<Integer> listenPortSpec;
     private final Tags commonTags;

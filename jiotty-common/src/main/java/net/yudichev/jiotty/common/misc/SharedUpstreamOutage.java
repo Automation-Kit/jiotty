@@ -21,17 +21,17 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.isServerError;
 ///
 /// The causal chain is walked outermost-first and the first classifiable element decides:
 /// - [UpstreamGoneException] — a shared outage that every retry meets again.
-/// - [HttpResponseException] — a shared outage when the status is a 5xx, or a 429: a throttle on the shared key/egress limits every caller at once. Any
+/// - [HttpResponseException] — a shared outage when the status is a 5xx or a 429. A throttle on the shared key or egress limits every caller at once. Any
 /// other 4xx is a verdict on this specific request.
-/// - a connectivity/resource [SQLException] ([SQLNonTransientConnectionException], [SQLRecoverableException], [SQLTransientException] — whose
-/// [SQLTransientConnectionException] subtype is also what a pool reports when it has no connection to give) — the database is unreachable or out of
-/// capacity for everyone: a shared outage. Any other [SQLException] (constraint violation, syntax, bad data) is about this caller's own query.
-/// - a [JsonProcessingException] — a response arrived but could not be parsed, which is about the payload, never the network: subject-specific, although
-/// Jackson's exceptions are [IOException]s.
+/// - [SQLNonTransientConnectionException], [SQLRecoverableException] and [SQLTransientException] — the database is unreachable or out of capacity for
+/// everyone: a shared outage. A pool that has no connection to give reports [SQLTransientConnectionException], a subtype of [SQLTransientException].
+/// - any other [SQLException], such as a constraint violation, a syntax error or bad data — subject-specific, about the failed query itself.
+/// - [JsonProcessingException] — a response arrived but could not be parsed. The problem is the payload, never the network, so the failure is
+/// subject-specific, although Jackson's exceptions are [IOException]s.
 /// - any other [IOException] — a network-level failure on the shared egress path: a shared outage.
 ///
-/// An unclassifiable chain is subject-specific: a subject-attributed alert for a shared problem is the recoverable mistake (operators see N similar alerts),
-/// whereas a shared alert for a subject-specific problem hides which subject needs attention.
+/// An unclassifiable chain is subject-specific. A subject-attributed alert for a shared problem is the recoverable mistake, because operators see N similar
+/// alerts. A shared alert for a subject-specific problem hides which subject needs attention.
 public final class SharedUpstreamOutage {
 
     private SharedUpstreamOutage() {

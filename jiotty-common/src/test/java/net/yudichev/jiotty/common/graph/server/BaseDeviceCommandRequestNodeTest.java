@@ -49,8 +49,8 @@ class BaseDeviceCommandRequestNodeTest {
         assertThat(requestNode.requestPending()).isFalse();
     }
 
-    /// The hook says this node changed the device, so it must not fire for a device that was already in the requested state — nothing was sent, and a caller
-    /// attributing the state to its own command would be crediting itself with somebody else's doing.
+    /// [BaseDeviceCommandRequestNode#onSentCommandConfirmed()] reports that the node changed the device, so the method must not run for a device that was
+    /// already in the requested state. The node sent no command in that case, and a confirmation would credit the node with a change made by someone else.
     @Test
     void deviceAlreadyInRequestedState_doesNotReportTheCommandAsConfirmed() {
         stateNode.set("ON");

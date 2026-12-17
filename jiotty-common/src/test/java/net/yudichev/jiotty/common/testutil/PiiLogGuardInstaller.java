@@ -84,8 +84,8 @@ public class PiiLogGuardInstaller implements BeforeAllCallback, AfterEachCallbac
     /// Attaches the guard to this installer's trees, in log4j's current configuration and in every configuration that replaces it.
     void install() {
         var context = (LoggerContext) LogManager.getContext(false);
-        // The guard reports through the test that drains it, so it has to record before that test ends: an asynchronous logger would hand the line to a
-        // background thread and make the report arrive whenever it arrives. Keep test logging synchronous.
+        // The guard reports through the test that drains the guard, so the guard has to record a line before that test ends. An asynchronous logger
+        // would hand the line to a background thread, and the report would arrive at an unpredictable time. Keep test logging synchronous.
         checkState(!(context instanceof AsyncLoggerContext), "the PII log guard requires synchronous logging, but log4j is using %s", context.getClass());
         install(context, guardedLoggerTrees);
     }
@@ -142,9 +142,9 @@ public class PiiLogGuardInstaller implements BeforeAllCallback, AfterEachCallbac
         context.updateLoggers();
     }
 
-    /// The configuration for `tree` and for every logger the module configures beneath it. Log4j resolves a logger to its nearest ancestor configuration, so a
-    /// module that names a sub-tree of its own — `net.yudichev.jiotty.connector.tesla` under `net.yudichev` — keeps that sub-tree's level whatever is done to
-    /// the tree above it.
+    /// The configuration for `tree` and for every logger that the module configures beneath `tree`. Log4j resolves a logger to the logger's nearest
+    /// ancestor configuration. A module can configure a sub-tree of its own, such as `net.yudichev.jiotty.connector.tesla` under `net.yudichev`. Such a
+    /// sub-tree keeps the level configured for the sub-tree, whatever is done to the loggers higher up.
     private static Stream<LoggerConfig> configsUnder(Configuration configuration, String tree) {
         var descendants = configuration.getLoggers().values().stream().filter(config -> config.getName().startsWith(tree + '.')).toList();
         return Stream.concat(Stream.of(loggerConfigFor(configuration, tree)), descendants.stream());

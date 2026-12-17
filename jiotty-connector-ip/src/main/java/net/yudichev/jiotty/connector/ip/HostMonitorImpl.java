@@ -49,7 +49,7 @@ import static net.yudichev.jiotty.connector.ip.HostMonitor.Status.UP;
 import static net.yudichev.jiotty.connector.ip.HostMonitorImpl.OsPingProcessExecutor.OS.LINUX;
 import static net.yudichev.jiotty.connector.ip.HostMonitorImpl.OsPingProcessExecutor.OS.MACOS;
 
-final class HostMonitorImpl extends BaseLifecycleComponent implements HostMonitor {
+public final class HostMonitorImpl extends BaseLifecycleComponent implements HostMonitor {
     private static final Logger logger = LogManager.getLogger(HostMonitorImpl.class);
 
     private final ExecutorFactory executorFactory;
@@ -73,11 +73,11 @@ final class HostMonitorImpl extends BaseLifecycleComponent implements HostMonito
     private Closeable pingSchedule = Closeable.noop();
 
     @Inject
-    HostMonitorImpl(ExecutorFactory executorFactory,
-                    CurrentDateTimeProvider currentDateTimeProvider,
-                    @Hostnames List<String> hostnames,
-                    @Name String name,
-                    @Tolerance Duration tolerance) {
+    public HostMonitorImpl(ExecutorFactory executorFactory,
+                           CurrentDateTimeProvider currentDateTimeProvider,
+                           @Hostnames List<String> hostnames,
+                           @Name String name,
+                           @Tolerance Duration tolerance) {
         this(executorFactory, currentDateTimeProvider, hostnames, name, tolerance, InetAddress::getByName, new OsPingProcessExecutor());
     }
 
@@ -133,8 +133,8 @@ final class HostMonitorImpl extends BaseLifecycleComponent implements HostMonito
         SchedulingExecutor executor = this.executor;
         //noinspection AssignmentToNull
         this.executor = null;
-        // after this, provided everyone who uses executor on its thread checks for the nullness of the executor field, there will be no more tasks, meaning
-        // that the task below is guaranteed to be the last one
+        // Provided that every task that uses the executor on the executor's thread checks the executor field for null, the executor receives no task
+        // after this point, and the task below is the last one.
         executor.execute(() -> {
             pingSchedule.close();
             currentStatus = null;
@@ -322,7 +322,6 @@ final class HostMonitorImpl extends BaseLifecycleComponent implements HostMonito
         }
     }
 
-    @SuppressWarnings("ClassCanBeRecord")
     private static class CompositePoller implements HostPoller {
         private final ImmutableList<HostPoller> delegates;
 

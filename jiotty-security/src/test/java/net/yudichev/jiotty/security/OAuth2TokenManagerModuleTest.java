@@ -88,8 +88,8 @@ class OAuth2TokenManagerModuleTest {
         assertThat(OAuth2TokenManagerModule.executorThreadName("TeslaFleet", logSubjectId)).isEqualTo(expectedThreadName);
     }
 
-    /// The persisted token is keyed by the API name, so a per-user discriminator must never reach it: folding a subject id into the API name silently
-    /// repoints every stored token at a key that holds nothing, and each user is left waiting to re-authenticate with no error raised anywhere.
+    /// The persisted token is keyed by the API name, so a per-user discriminator must never reach the API name. A subject id folded into the API name
+    /// silently repoints every stored token at a key that holds nothing. Each user then waits to re-authenticate, and no error is raised anywhere.
     @Test
     void storedTokenSurvivesRegardlessOfTheSubjectId() {
         var varStore = new InMemoryVarStore();
@@ -134,8 +134,8 @@ class OAuth2TokenManagerModuleTest {
         }
     }
 
-    /// A login pending at construction means the owner supplies an auth code as part of its own startup, so a start with no stored token must present as a
-    /// transient in-progress state rather than the permanent not-authenticated failure that reads as rejected credentials.
+    /// A login pending at construction means that a call of [OAuth2TokenManager#onNewAuthCode] follows the start. A start with no stored token must
+    /// therefore publish a transient in-progress state. A permanent not-authenticated failure would report the credentials as rejected.
     @Test
     void loginPendingStartWithNoStoredToken_publishesTransientAwaitingLoginState() {
         ExposedKeyModule<OAuth2TokenManager> module = OAuth2TokenManagerModule.builder()

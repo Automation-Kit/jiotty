@@ -23,10 +23,11 @@ public interface VarStore {
     /// @throws IllegalStateException if called on an unscoped multi-user store — scope to a user via [#forUser] first
     void clearAll();
 
-    /// Returns every entry held in this store's current scope, for data export (GDPR Art. 15): each key with its value, but with values that are encrypted at
-    /// rest (i.e. secrets) [redacted][ExportedEntry#redacted] rather than decrypted. Keys are scope-relative (the user-scope prefix, if any, stripped). The raw
-    /// stored form is read, so a secret that has been decrypted into an in-memory cache by an earlier [#readValueEncrypted] is still reported as redacted —
-    /// secret values never leave the store through this method.
+    /// Lists every entry held in this store's current scope, for data export under GDPR Art. 15. A value encrypted at rest, which is a secret, is
+    /// [redacted][ExportedEntry#redacted] and never decrypted. Keys are scope-relative, with any user-scope prefix stripped.
+    ///
+    /// The method reads the raw stored form. A secret that an earlier [#readValueEncrypted] decrypted into an in-memory cache is therefore reported as
+    /// redacted, like every other secret, and secret values never leave the store through this method.
     ///
     /// @throws IllegalStateException if called on an unscoped multi-user store — scope to a user via [#forUser] first
     List<ExportedEntry> exportEntries();
@@ -65,8 +66,11 @@ public interface VarStore {
         return readValueEncrypted(TypeToken.of(type), key);
     }
 
-    /// One exported entry: the scope-relative [#key], whether its value was [#redacted] (because it is stored encrypted at rest, i.e. a secret), and the
-    /// value's JSON in [#valueJson] when not redacted (`null` when redacted — the secret is never decrypted for export).
+    /// An element of [#exportEntries()].
+    ///
+    /// @param key       the entry's scope-relative key
+    /// @param redacted  whether the value is redacted, which a value stored encrypted at rest always is
+    /// @param valueJson the value's JSON; `null` when the value is redacted, because a secret is never decrypted for export
     record ExportedEntry(String key, boolean redacted, @Nullable String valueJson) {
         public ExportedEntry {
             checkNotNull(key, "key");

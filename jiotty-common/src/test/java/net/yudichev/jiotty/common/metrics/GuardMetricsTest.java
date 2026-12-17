@@ -13,8 +13,8 @@ import static net.yudichev.jiotty.common.metrics.GuardMetrics.TAG_GUARD;
 import static net.yudichev.jiotty.common.metrics.GuardMetrics.TAG_OUTCOME;
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// These are wire values, not code: the dashboards and the alert rules in `infra/grafana` name them as literal strings, so a rename here silently detaches
-/// every panel and rule that joins on them rather than failing anything.
+/// The metric names and tag values are wire values: the dashboards and the alert rules in `infra/grafana` name them as literal strings. A rename in
+/// [GuardMetrics] silently detaches every panel and rule that joins on the renamed value, and no build or test fails.
 final class GuardMetricsTest {
     @Test
     void namesTheSeriesTheDashboardsAndAlertRulesJoinOn() {

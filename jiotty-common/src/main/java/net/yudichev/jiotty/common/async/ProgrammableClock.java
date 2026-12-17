@@ -182,8 +182,8 @@ public final class ProgrammableClock implements CurrentDateTimeProvider, Executo
         return due.isBefore(now) ? now : due;
     }
 
-    /// Mirrors [SingleThreadedSchedulingExecutor#close()]: runs `executor`'s immediate-task backlog to completion — including the immediate follow-ups those
-    /// tasks submit — then discards work scheduled on it that has yet to fire, matching what a live executor does on shutdown.
+    /// Mirrors [SingleThreadedSchedulingExecutor#close()]. Runs `executor`'s immediate-task backlog to completion, including the immediate follow-ups that
+    /// those tasks submit. Then discards the tasks scheduled on `executor` that have yet to fire, as a live executor does on shutdown.
     void closeExecutor(DeterministicExecutor executor) {
         for (Task dueTask = nextDueImmediateTaskOf(executor); dueTask != null; dueTask = nextDueImmediateTaskOf(executor)) {
             dueTask.run();

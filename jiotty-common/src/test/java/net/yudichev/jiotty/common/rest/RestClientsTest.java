@@ -340,8 +340,8 @@ class RestClientsTest {
                 .containsExactly("alpha");
     }
 
-    /// Suppression must survive a retry. It is carried in the recursive call, because an attempt after the first is exactly when a flaky endpoint is being
-    /// hit — and the flag silently reverting there would spill the body on precisely the calls most likely to fail.
+    /// Suppression must hold on every retry. A flaky endpoint is hit again on every attempt after the first, and a flag that silently reverted on a retry
+    /// would log the body on the calls most likely to fail.
     @Test
     void callSuppressingResponseBody_survivesARetry() {
         urlToFailure.put(BASE + "/flaky", new IOException("transport boom"));
@@ -352,8 +352,8 @@ class RestClientsTest {
         assertThat(urlHitCount).containsEntry(BASE + "/flaky", 3);
     }
 
-    /// A body that fails to parse is normally quoted in the failure message, which is the one place a suppressed endpoint's payload must still not appear —
-    /// this message travels in an exception logged at ERROR, not at DEBUG.
+    /// A body that fails to parse is normally quoted in the failure message. A suppressed endpoint's payload must stay out of that message, because the
+    /// message travels in an exception that is logged at ERROR.
     @Test
     void callSuppressingResponseBody_unparseableBody_withholdsItFromTheFailureMessage() {
         urlToBody.put(BASE + "/garbage", "not json: someone@example.com");
@@ -505,8 +505,8 @@ class RestClientsTest {
         assertThat(future).failsWithin(Duration.ZERO).withThrowableThat().withMessageContaining("successful but empty");
     }
 
-    /// The detail stands in for the body, so a caller can classify the failure by an error code while the rest of the body — which quotes the submitted
-    /// value back — stays out of the exception.
+    /// The detail stands in for the body, so a caller can classify the failure by an error code. The rest of the body quotes the submitted value back, and
+    /// the exception must not carry the submitted value.
     @Test
     void callSuppressingResponseBody_withUnsuccessfulResponseDetail_carriesTheDetailInPlaceOfTheBody() {
         urlToBody.put(BASE + "/limited", "{\"reason\":\"rateLimitExceeded\",\"message\":\"" + PERSONAL_MARKER + " is over quota\"}");

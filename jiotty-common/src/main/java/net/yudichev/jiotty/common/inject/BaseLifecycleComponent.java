@@ -13,10 +13,9 @@ import static net.yudichev.jiotty.common.lang.Locks.inLock;
 @SuppressWarnings("AbstractClassWithoutAbstractMethods") // designed for extension
 public abstract class BaseLifecycleComponent implements LifecycleComponent {
     private final Lock lifecycleStateLock = new ReentrantLock();
-    /// True from the moment [#start()] begins until [#stop()] finishes. [#ifNotStopped(Runnable)] reads it from producer callback threads without the
-    /// lifecycle lock, so it is an [AtomicBoolean] read there opaquely: opaque access is coherent — a reader eventually observes the write and never sees it
-    /// out of order with later writes to the same variable — while emitting no barrier, which is what keeps the callback path as cheap as it is. The
-    /// lifecycle transitions below are already ordered by the lock they run under, so their accesses need no mode stronger than that.
+    /// True from the moment [#start()] begins until [#stop()] finishes. [#ifNotStopped(Runnable)] reads the flag from producer callback threads with an
+    /// opaque read and no lock, which keeps the callback path cheap. The lifecycle lock orders the accesses of the lifecycle transitions below, so those
+    /// accesses need no stronger mode.
     private final AtomicBoolean startAttempted = new AtomicBoolean();
     private final AtomicBoolean started = new AtomicBoolean();
 
@@ -68,19 +67,19 @@ public abstract class BaseLifecycleComponent implements LifecycleComponent {
         });
     }
 
-    /// Runs `action` unless this component has stopped. This is the guard for a callback arriving from a producer this component subscribed to: the producer
-    /// keeps firing until the unsubscribe takes effect, which can be after this component stopped. Where [#whenStartedAndNotLifecycling(Runnable)] throws,
-    /// this returns quietly, because a producer cannot tell "you stopped" apart from a real fault.
+    /// Runs `action` unless this component has stopped. This method guards a callback from a producer to which this component subscribed. The producer keeps
+    /// firing until the unsubscribe takes effect, which can be after this component stopped. [#whenStartedAndNotLifecycling(Runnable)] throws in that case,
+    /// but this method returns quietly, because a producer cannot tell an exception caused by the stop apart from one caused by a fault.
     ///
-    /// The admitted window opens at [#doStart()], so a value a producer delivers synchronously on subscription reaches the component.
+    /// The admitted window opens at [#doStart()], so a value that a producer delivers synchronously on subscription reaches the component.
     ///
-    /// **Call this inside the submitted task, not around the submission.** Deciding on the component's own executor is what makes the verdict exact despite
-    /// costing one opaque read and no lock: [#stop()] clears the flag before running [#doStop()], and the executor outlives that call, so a task reading
-    /// `true` is running ahead of all teardown and anything it acquires will still be released. Deciding on the producer's thread would be a race, leaving
-    /// `action` to run after teardown.
+    /// **Call this method inside the submitted task, not around the submission.** The check is exact when it runs on the component's own executor, at the
+    /// cost of one opaque read and no lock. [#stop()] clears the flag before running [#doStop()], and the executor outlives that call. A task that reads
+    /// `true` is therefore running ahead of all teardown, and teardown still releases anything that the task acquires. A check on the producer's thread
+    /// races with [#stop()] and can let `action` run after teardown.
     ///
-    /// The submission itself must use a form that discards the task once the executor is closed, so that a producer whose unsubscribe has yet to take effect
-    /// is never handed a rejection on its own thread.
+    /// The submission itself must use a form that discards the task once the executor is closed. A producer whose unsubscribe has yet to take effect then
+    /// never receives a rejection on the producer's own thread.
     protected final void ifNotStopped(Runnable action) {
         if (startAttempted.getOpaque()) {
             action.run();

@@ -205,9 +205,8 @@ class GraphTest {
         assertThat(graph.wave()).isFalse();
         triggeredNodes.clear();
 
-        // 2 will request 3 to be triggered with parents
-        // some of the parents will be satisfied in the same wave, but only those that have lower rank than the one already executed (2)
-        // these are 4 and 3; 1 and 5 will be scheduled for the next wave
+        // 2 requests that 3 be triggered with 3's parents. Of 3 and 3's parents, the nodes ranked lower than the executed node 2 run in the same wave:
+        // 4 and 3. 1 and 5 are scheduled for the next wave.
         willTriggerWithParents("2", node3);
         node2.trigger();
         assertThat(graph.wave()).isTrue();
@@ -225,9 +224,8 @@ class GraphTest {
         assertThat(graph.wave()).isFalse();
         triggeredNodes.clear();
 
-        // 2 will request 3 to be triggered with parents
-        // some of the parents will be satisfied in the same wave, but only those that have lower rank than the one already executed (2)
-        // these are 4 and 3; 1 and 5 will be scheduled for the next wave
+        // 2 requests that 3 be triggered with 3's parents. Of 3 and 3's parents, the nodes ranked lower than the executed node 2 run in the same wave:
+        // 4 and 3. 1 and 5 are scheduled for the next wave.
         willTriggerWithParents("2", node3);
         node2.trigger();
         assertThat(graph.wave()).isTrue();

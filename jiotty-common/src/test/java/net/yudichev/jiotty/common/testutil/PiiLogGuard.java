@@ -2,6 +2,7 @@ package net.yudichev.jiotty.common.testutil;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Throwables;
+import net.yudichev.jiotty.common.lang.StringFormattable;
 import org.apache.logging.log4j.core.LogEvent;
 import org.apache.logging.log4j.core.appender.AbstractAppender;
 import org.apache.logging.log4j.core.config.Property;
@@ -18,15 +19,15 @@ import java.util.regex.Pattern;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
-/// A log appender that records log lines carrying personal data, so that [PiiLogGuardInstaller] can fail the run that produced one. It works from what the
-/// loggers render, so a value class whose `toString`/`formatTo` leaks is caught the first time a test logs it.
+/// A log appender that records log lines carrying personal data, so that the test run that produced such a line can fail. The appender works from what
+/// the loggers render, so a value class whose [Object#toString()] or [StringFormattable#formatTo] leaks is caught the first time a test logs it.
 ///
-/// @implNote a violation carries the message's format string, keeping the personal data out of the build output; identical violations collapse. It is
-/// recorded for the installer to report later because these lines are mostly logged on executor threads, where throwing would reach the application's own
-/// error handling and arrive as an alert or a hung future.
+/// @implNote a violation carries the message's format string, which keeps the personal data out of the build output. Identical violations collapse.
+///           The appender records a violation to be reported later, because such lines are mostly logged on executor threads. A throw there would reach
+///           the application's error handling and arrive as an alert or a hung future.
 final class PiiLogGuard extends AbstractAppender {
-    /// Every distinct violation this JVM has produced, so a leaking statement in a hot loop enqueues once and [#PENDING] stays bounded by the number of
-    /// leaking statements rather than by the number of lines they log.
+    /// Every distinct violation that this JVM has produced. A leaking statement in a hot loop enqueues once, so the size of [#PENDING] is bounded by the number
+    /// of leaking statements.
     private static final Set<String> SEEN = ConcurrentHashMap.newKeySet();
     /// Violations awaiting a report. Filled on whichever thread logged the line — a test thread, an executor task, a Jetty worker — and drained on the JUnit
     /// thread that runs `afterEach`; the guard owns neither, so the two cannot be merged onto one.

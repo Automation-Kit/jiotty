@@ -44,9 +44,11 @@ public interface FirebaseAuthConnector {
     /// The returned [CompletableFuture] fails only for unexpected technical problems such as network failures or backend unavailability.
     CompletableFuture<Void> deleteUser(String firebaseUid);
 
-    /// Revokes every refresh token of the Firebase user, which ends each of the user's sessions at its next ID token renewal and makes every ID token
-    /// issued in an earlier second than the revocation fail verification; one issued in the revocation's own second still verifies. Completes normally if
-    /// the user is absent, who has no sessions to revoke, and never completes on a connector that is not started.
+    /// Revokes every refresh token of the Firebase user. Each of the user's sessions ends at the session's next ID token renewal. Every ID token issued in
+    /// an earlier second than the revocation fails verification, and an ID token issued in the same second as the revocation still verifies.
+    ///
+    /// The returned future completes normally if the user is absent, because an absent user has no sessions to revoke. The future never completes on a
+    /// connector that is not started.
     CompletableFuture<Void> revokeSessions(String firebaseUid);
 
     sealed interface VerificationFailure permits InvalidToken, DisabledUser {}

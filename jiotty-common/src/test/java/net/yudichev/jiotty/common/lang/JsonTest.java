@@ -65,8 +65,8 @@ class JsonTest {
         assertThat(out).hasToString("{\"x\":1,\"y\":2}");
     }
 
-    /// The point of the [Appendable] overload is to extend a buffer the caller is already assembling, so it must append rather than replace, and must leave
-    /// the buffer usable afterwards — Jackson closes the sink it is handed, and a closed wrapper must not take the caller's builder down with it.
+    /// The [Appendable] overload extends a buffer that the caller is already assembling, so the overload must append to the buffer and leave the buffer
+    /// usable afterwards. The overload's writer wraps the caller's builder, and Jackson closes that writer, which must leave the builder open.
     @Test
     void appendsIntoABufferTheCallerKeepsWriting() {
         var out = new StringBuilder("prefix ");
@@ -119,8 +119,8 @@ class JsonTest {
         assertThat(out).hasToString("prefix {\"x\":1,\"y\":2} suffix");
     }
 
-    /// Binding a sub-tree must behave exactly as parsing that sub-tree's own text would, since the whole reason to keep an island of a payload as a tree is
-    /// that its type is only known further in.
+    /// Binding a sub-tree must behave exactly as parsing the sub-tree's own text would. A payload keeps an island as a tree because the island's type is
+    /// known only from a value further in.
     @Test
     void bindsAlreadyParsedTreeToAType() {
         JsonNode tree = Json.parse("{\"outer\": {\"x\": 1, \"y\": 2}}");
@@ -128,8 +128,8 @@ class JsonTest {
         assertThat(Json.convert(tree.get("outer"), Point.class)).isEqualTo(new Point(1, 2));
     }
 
-    /// A tree that does not fit the type must throw rather than yield a half-bound value: callers binding an island of someone else's payload rely on the
-    /// throw to tell them the island was not what they expected.
+    /// A tree that does not fit the type must throw, and must never yield a half-bound value. A caller that binds an island of a third party's payload
+    /// learns from the throw that the island differs from the expected shape.
     @Test
     void throwsWhenTheTreeDoesNotFitTheType() {
         JsonNode tree = Json.parse("{\"outer\": {\"x\": {\"nested\": true}}}");

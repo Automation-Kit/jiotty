@@ -34,9 +34,9 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.NO_CONTENT_204;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 
 public final class RestClients {
-    /// What [HttpResponseException#body()] carries in place of the response's body when a call made through
-    /// [#callSuppressingResponseBody(Call, Class, int)] or one of its overloads gets an unsuccessful response, unless the call's
-    /// [UnsuccessfulResponseDetailExtractor] extracts a part of the body to carry instead.
+    /// What [HttpResponseException#body()] carries in place of the response's body after an unsuccessful response to
+    /// [#callSuppressingResponseBody(Call, Class, int)] or another overload of that method. A call with an [UnsuccessfulResponseDetailExtractor] carries the
+    /// part of the body that the extractor returns instead.
     public static final String WITHHELD_BODY = "<withheld: may carry personal data>";
 
     private static final Logger logger = LogManager.getLogger(RestClients.class);
@@ -93,8 +93,8 @@ public final class RestClients {
         return call(theCall, responseType, retryCount, attemptParsingUnsuccessfulResponse, ResponseBodyLogging.FULL);
     }
 
-    /// [#call(Call, TypeToken, int)] for an endpoint whose URL carries personal data, such as a vehicle identifier in its path, while its responses carry none;
-    /// an unsuccessful response's body still travels in [HttpResponseException].
+    /// Calls as [#call(Call, TypeToken, int)] does, and logs `loggableUrl` in place of the URL. The endpoint's URL must be the only part of the exchange
+    /// that carries personal data, such as a vehicle identifier in the URL's path. An unsuccessful response's body still travels in [HttpResponseException].
     ///
     /// @param <T>         the type of the call's value
     /// @param loggableUrl stands in for the URL in every log line and failure message
@@ -184,9 +184,9 @@ public final class RestClients {
         theCall.enqueue(new Callback() {
             @Override
             public void onFailure(Call call, IOException e) {
-                // Method and URL, never the Request itself: its toString renders the headers, and OkHttp redacts only the well-known credential ones
-                // (Authorization, Cookie, Proxy-Authorization, Set-Cookie). An API passing its key in a header of its own choosing — `api-key`, `X-Api-Key` —
-                // would otherwise put that key in this message, which reaches WARN logs and operator alerts.
+                // Method and URL, never the Request itself: Request.toString renders the headers. OkHttp redacts four credential headers and no others:
+                // Authorization, Cookie, Proxy-Authorization and Set-Cookie. An API can take its key in a header of the API's own choosing, such as `api-key`
+                // or `X-Api-Key`. Request.toString would put that key in this message, which reaches WARN logs and operator alerts.
                 String url = loggableUrl == null ? call.request().url().toString() : loggableUrl.toString(128);
                 logger.debug("[{}] Call failed: {} {}, retries left: {}", requestId, call.request().method(), url, retryCount, e);
                 if (retryCount == 0) {
@@ -234,9 +234,9 @@ public final class RestClients {
                         } else {
                             String responseString = safelyToString(responseBody);
                             logResponse(requestId, response.code(), responseString);
-                            // A rejected credential is never a domain response, whatever the endpoint's error envelope looks like, so it is reported as the
-                            // status rather than parsed — otherwise it reaches the caller as an ordinary value and nothing can tell it apart from a refusal
-                            // the credential could survive.
+                            // A rejected credential is never a domain response, whatever the endpoint's error envelope looks like. The 401 is therefore
+                            // reported as the status, unparsed. A parsed 401 would reach the caller as an ordinary value, which nothing can tell apart from a
+                            // refusal that the credential could survive.
                             if (attemptParsingUnsuccessfulResponse && response.code() != UNAUTHORIZED_401) {
                                 parseAndCompleteFuture(responseString);
                             } else {
@@ -273,8 +273,8 @@ public final class RestClients {
                     responseData = responseReader.parser().apply(responseString);
                     future.complete(responseData);
                 } catch (RuntimeException e) {
-                    // The unparseable body is the whole diagnosis, so it is normally in the message — but on a suppressed endpoint it is the one thing that
-                    // must not be, and this message travels into an exception that is logged at ERROR rather than DEBUG.
+                    // The unparseable body is the whole diagnosis, so the message normally quotes the body. On a suppressed endpoint the body must stay out
+                    // of the message, because the message travels in an exception that is logged at ERROR.
                     future.completeExceptionally(switch (responseBodyLogging) {
                         case FULL -> new RuntimeException("Failed parsing response " + responseString, e);
                         case SUPPRESSED -> new RuntimeException("Failed parsing response of " + responseString.length() + " chars", e);
@@ -318,8 +318,9 @@ public final class RestClients {
         return paginate(url -> call(callFactory.apply(url), pageType), firstUrl, expectedTotalCount, resultsAccessor, nextUrlAccessor);
     }
 
-    /// [#paginate(Function, String, int, TypeToken, Function, Function)] with `pageFetcher` making each page's call, so the caller chooses how the call is
-    /// made and logged — [#callSuppressingResponseBody(Call, TypeToken, int, StringFormattable)] for pages that carry personal data, say.
+    /// Paginates as [#paginate(Function, String, int, TypeToken, Function, Function)] does. `pageFetcher` makes each page's call, so the caller chooses how
+    /// the call is made and logged. Pages that carry personal data, for example, are fetched with
+    /// [#callSuppressingResponseBody(Call, TypeToken, int, StringFormattable)].
     ///
     /// @param <PageT>            the type of a page
     /// @param <T>                the type of the results that each page lists

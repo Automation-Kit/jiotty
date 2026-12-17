@@ -9,9 +9,9 @@ import java.util.function.Supplier;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 
-/// A queue of asynchronous operations that run one after another on the executor it was created with: each starts once the one submitted before it has
-/// finished, however that one ended. A caller therefore always gets the outcome of an operation that began after its call, and whatever state the operations
-/// write has one writer at a time even across the asynchronous steps each operation waits on.
+/// A queue of asynchronous operations that run one after another on the executor that the queue was created with. Each operation starts once the
+/// operation submitted before it has finished, however that operation ended. A caller therefore always gets the outcome of an operation that began after
+/// the call. The state that the operations write has one writer at a time, even across the asynchronous steps that each operation waits on.
 @SuppressWarnings("FieldAccessNotGuarded") // @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see
 public final class SequentialOperationQueue {
     private final TaskExecutor executor;

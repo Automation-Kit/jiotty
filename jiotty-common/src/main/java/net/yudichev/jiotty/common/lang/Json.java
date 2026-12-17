@@ -39,8 +39,11 @@ public final class Json {
         return getAsUnchecked(() -> mapper.readValue(json, type));
     }
 
-    /// The `type` value `json` holds, or empty when it holds none. For untrusted input, where a body that will not parse is one of the expected answers
-    /// rather than a fault — [#parse(String, Class)] reports that as an unchecked exception, which a caller can only tell apart from a real one by its cause.
+    /// Parses `json` from untrusted input, where a body that will not parse is an expected outcome. [#parse(String, Class)] reports such a body as an
+    /// unchecked exception, which a caller can tell apart from a real fault only by the exception's cause.
+    ///
+    /// @param <T> the type to bind `json` to
+    /// @return the `type` value that `json` holds, or empty when `json` does not parse as a `type` or is the JSON `null`
     public static <T> Optional<T> tryParse(String json, Class<T> type) {
         try {
             // A body of `null` is well-formed JSON that binds to no value, so it is one of the empty answers rather than a null slipping into the Optional.
@@ -77,8 +80,11 @@ public final class Json {
         return getAsUnchecked(() -> mapper.readValue(reader, mapper.getTypeFactory().constructType(type.getType())));
     }
 
-    /// Binds an already-parsed [JsonNode] to `type`. Use when a payload arrives with one arbitrary-shaped island in it — a tool call's arguments, a webhook's
-    /// provider-specific body — that the enclosing type had to keep as a tree because its shape depends on a value elsewhere in the same payload.
+    /// Binds an already-parsed [JsonNode] to `type`. Use this method for a payload with one island of arbitrary shape, such as a tool call's arguments or a
+    /// webhook's provider-specific body. The enclosing type keeps such an island as a tree, because the island's shape depends on another value in the
+    /// payload.
+    ///
+    /// @param <T> the type to bind `node` to
     public static <T> T convert(JsonNode node, Class<T> type) {
         return getAsUnchecked(() -> mapper.treeToValue(node, type));
     }
@@ -113,12 +119,12 @@ public final class Json {
         asUnchecked(() -> writer.writeValue(CharStreams.asWriter(output), value));
     }
 
-    /// Returns an [ObjectWriter] pre-configured for the given Java type. The writer caches Jackson's serialiser graph for `type` once; subsequent
-    /// `writer.writeValue(...)` calls skip the per-value reflective type lookup that [#stringify] / [#writeTo] perform every time they're invoked.
+    /// Creates an [ObjectWriter] pre-configured for the given Java type. The writer caches Jackson's serialiser graph for `type` once. Each
+    /// `writer.writeValue(...)` call then skips the per-value reflective type lookup that [#stringify] and [#writeTo] perform on every call.
     ///
-    /// Intended for hot-path JSON emission where the value's static type is known up-front and the same writer is reused across many writes — e.g. a typed
-    /// HTTP response payload, a recurring SSE frame shape, a per-row recordable. Keep the returned writer in a `static final` (or constructor-frozen) field;
-    /// don't call `createWriterFor` on every write or you've reintroduced the very lookup this avoids.
+    /// Intended for hot-path JSON emission where the value's static type is known up front and the same writer serves many writes. Examples are a typed
+    /// HTTP response payload, a recurring SSE frame shape and a per-row recordable. Keep the returned writer in a `static final` or constructor-frozen field.
+    /// A call of this method on every write repeats the lookup that the writer exists to skip.
     ///
     /// @param type the value's compile-time type, including any generic parameters captured via [TypeToken] (e.g. `new TypeToken<Map<String, List<Row>>>() {}`)
     /// @return a thread-safe writer for `type`

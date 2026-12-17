@@ -19,10 +19,13 @@ import static com.google.common.base.Preconditions.checkState;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.net.LoopbackPorts.findFreeLoopbackPort;
 
-/// JUnit 5 extension that boots a real in-JVM Moquette MQTT broker for MQTT integration tests, mirroring the embedded-Postgres extension in the persistence
-/// modules: a real server (here an MQTT broker, there Postgres) started once per test class, reachable over loopback on an ephemeral port, with no Docker
-/// dependency. Use it to exercise [MqttImpl] against genuine MQTT semantics — retained-message redelivery, per-subscription delivery, reconnect
-/// resubscription — that mock- or in-memory-based tests cannot reproduce.
+/// A JUnit 5 extension that boots a real in-JVM Moquette MQTT broker for MQTT integration tests. The extension mirrors EmbeddedPostgresExtension in the
+/// persistence modules. The broker starts once per test class and is reachable over loopback on an ephemeral port, with no Docker dependency.
+///
+/// Use the extension to exercise [MqttImpl] against genuine MQTT semantics that mock- or in-memory-based tests cannot reproduce:
+/// - retained-message redelivery;
+/// - per-subscription delivery;
+/// - resubscription after a reconnect.
 ///
 /// The broker keeps retained state for its whole lifetime, so each test must use its own unique topics to stay isolated.
 public final class EmbeddedMqttBrokerExtension implements BeforeAllCallback, AfterAllCallback {

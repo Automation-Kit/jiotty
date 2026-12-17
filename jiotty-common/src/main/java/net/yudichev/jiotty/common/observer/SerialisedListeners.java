@@ -15,9 +15,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// The subscriptions to a publisher that publishes an image of its state and then each change to that state.
 ///
 /// A listener that throws on a delivery is removed and passed to the failure handler, and the other listeners still receive the delivery. A listener that
-/// throws may not have applied the change, and then holds a wrong copy of the state until it subscribes again and receives a new image. If each delivery is
-/// the whole current value, use [Observable#subscribe(TaskExecutor, Consumer)] or [Listeners#addListener(TaskExecutor, Supplier, Consumer)] instead, both of
-/// which keep a listener that throws.
+/// throws may not have applied the change. Such a listener holds a wrong copy of the state until the listener subscribes again and receives a new image.
+/// If each delivery is the whole current value, use [Observable#subscribe(TaskExecutor, Consumer)] or
+/// [Listeners#addListener(TaskExecutor, Supplier, Consumer)] instead. Both keep a listener that throws.
 ///
 /// @param <L> the type of the listeners, which have a method for each kind of delivery
 public final class SerialisedListeners<L> {

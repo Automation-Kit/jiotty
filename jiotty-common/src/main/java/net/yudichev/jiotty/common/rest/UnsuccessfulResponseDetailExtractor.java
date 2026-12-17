@@ -1,14 +1,9 @@
 package net.yudichev.jiotty.common.rest;
 
-import net.yudichev.jiotty.common.lang.StringFormattable;
-import okhttp3.Call;
-
 import java.util.Optional;
-import java.util.function.Function;
 
-/// Chooses what [HttpResponseException#body()] carries in place of [RestClients#WITHHELD_BODY] when a call made through
-/// [RestClients#callSuppressingResponseBody(Call, Function, int, StringFormattable, UnsuccessfulResponseDetailExtractor)] gets an unsuccessful response: a
-/// part of the response's body that holds no personal data, such as an API's machine-readable error code.
+/// Chooses the part of an unsuccessful response's body that [HttpResponseException#body()] carries in place of a withheld body. The chosen part, such as
+/// an API's machine-readable error code, must hold no personal data.
 public interface UnsuccessfulResponseDetailExtractor {
     /// Extracts nothing, so the failure carries [RestClients#WITHHELD_BODY].
     UnsuccessfulResponseDetailExtractor NONE = (_, _) -> Optional.empty();

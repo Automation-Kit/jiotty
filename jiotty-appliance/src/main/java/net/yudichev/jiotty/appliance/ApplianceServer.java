@@ -73,8 +73,8 @@ final class ApplianceServer extends BaseLifecycleComponent {
                                         }
                                     });
                                 } catch (RuntimeException e) {
-                                    // A command factory that breaks for its own reasons, and an appliance that fails a command on this thread, are both
-                                    // internal faults, so they take the same opaque path as a failure the future reports.
+                                    // A command factory that throws and an appliance that fails a command on this thread are both internal faults. Both
+                                    // therefore take the same opaque path as a failure that the returned future reports.
                                     result = failure(e);
                                 }
                                 context.result(withErrorsHandledJson(url, context.res(), result, ApplianceServer::clientErrorOf));

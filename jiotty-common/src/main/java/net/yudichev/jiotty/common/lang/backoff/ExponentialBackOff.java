@@ -25,10 +25,10 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// Implementation of [BackOff] that increases the back off period for each retry attempt using a randomization function that grows exponentially.
 ///
 /// [#nextBackOffMillis()] is calculated using the following formula:
-/// <pre>
+/// ```
 /// randomized_interval =
 /// retry_interval * (random value in range [1-randomization_factor,1+randomization_factor])
-/// </pre>
+/// ```
 ///
 /// In other words [#nextBackOffMillis()] will range between the randomization factor percentage below and above the retry interval. For example, using 2
 /// seconds as the base retry interval and 0.5 as the randomization factor, the actual back off period used in the next retry attempt will be between 1 and 3
@@ -39,9 +39,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// The elapsed time starts at the first [#nextBackOffMillis()] after creation or [#reset()], that is, at the first failure of a streak, so a long-lived
 /// instance reset on every success measures only its current streak. Once it goes past the max_elapsed_time, [#nextBackOffMillis()] returns [BackOff#STOP].
 ///
-/// Example: The default retry_interval is .5 seconds, default randomization_factor is 0.5, default multiplier is 1.5 and the default max_interval is 1 minute.
-/// For 10 tries the sequence will be (values in seconds) and assuming we go over the max_elapsed_time on the 10th try:
-/// <pre>
+/// Example: the default retry_interval is 0.5 seconds, the default randomization_factor is 0.5, the default multiplier is 1.5 and the default
+/// max_interval is 1 minute. This table shows the sequence in seconds for 10 tries, where the 10th try goes past the max_elapsed_time:
+/// ```
 /// request#     retry_interval     randomized_interval
 ///
 /// 1             0.5                [0.25,0.75]
@@ -54,7 +54,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// 8             8.538              [4.269,12.807]
 /// 9            12.807              [6.403,19.210]
 /// 10           19.210              [BackOff#STOP]
-/// </pre>
+/// ```
 ///
 /// Implementation is not thread-safe.
 ///

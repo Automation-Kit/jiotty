@@ -10,20 +10,29 @@ import java.util.Optional;
 
 import static net.yudichev.jiotty.common.geo.CoordinatePrecision.ONE_DECIMAL_PLACE;
 
-/// Helpers for reducing secrets and PII to a short, non-reversible form before they reach a logger, MDC field, listener callback description, or exception
-/// message.
+/// A utility for reducing secrets and PII to a short, non-reversible form. Apply it to a value before the value reaches any of these:
+/// - a logger or an MDC field;
+/// - a listener callback's description;
+/// - an exception message.
 ///
-/// The `appendRedacted` variants are the primary implementations: they append directly to the target [Appendable], so the redacted value is built once with
-/// no intermediate string — use them when the caller already holds a buffer. The [StringFormattable]-returning `redacted` variants are designed to be
-/// used as logging arguments: they defer the redaction to the logging thread, writing straight into the log line's buffer when the line actually renders.
-/// The plain [String] variants materialise the result only when a caller genuinely needs a [String] (exception messages, MDC, return values).
+/// The `appendRedacted` variants are the primary implementations. They append directly to the target [Appendable], which builds the redacted value once,
+/// in the caller's buffer. Use them when the caller already holds a buffer.
+///
+/// The [StringFormattable]-returning `redacted` variants are designed to be used as logging arguments. They defer the redaction to the logging thread,
+/// and write straight into the log line's buffer when the line renders.
+///
+/// The plain [String] variants materialise the result. Use them when a caller needs a [String], as for an exception message, an MDC field or a return
+/// value.
 public final class LogRedaction {
     private LogRedaction() {
     }
 
-    /// Returns a short non-reversible prefix of `value` suitable for log output: the first 3 characters followed by an ellipsis. For values of 3 characters or
-    /// fewer, returns just the ellipsis. Use this for auth tokens, API keys, passwords, push tokens, session cookies, emails, phone numbers, and similar.
-    /// A `null` value renders as `null`, so a caller holding an absent field logs it without a guard.
+    /// Reduces `value` to a short non-reversible prefix suitable for log output. Use this method for any secret or personal identifier:
+    /// - secrets: auth tokens, API keys, passwords, push tokens and session cookies;
+    /// - personal identifiers: email addresses and phone numbers.
+    ///
+    /// @param value the value to redact; `null` when the caller's field is absent, which renders as `null` and needs no guard
+    /// @return the first 3 characters of `value` followed by an ellipsis, or the ellipsis alone when `value` has 3 characters or fewer
     public static String redact(@Nullable String value) {
         return materialise(redacted(value));
     }

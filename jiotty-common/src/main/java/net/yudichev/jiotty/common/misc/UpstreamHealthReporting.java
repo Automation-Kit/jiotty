@@ -12,9 +12,13 @@ public final class UpstreamHealthReporting {
     private UpstreamHealthReporting() {
     }
 
-    /// Runs `operation` with backoff retries on `retryableOperationExecutor` and reports the retried outcome to `healthHandler`: a success reports recovery,
-    /// a [shared-outage][SharedUpstreamOutage] failure reports an outage under `failureMessage`, and any other failure (a 4xx, a caller bug) is the caller's
-    /// own and reports neither. Returns the operation's own future, carrying the operation's outcome.
+    /// Runs `operation` with backoff retries on `retryableOperationExecutor` and reports the retried outcome to `healthHandler`:
+    /// - a success reports recovery;
+    /// - a [shared-outage][SharedUpstreamOutage] failure reports an outage under `failureMessage`;
+    /// - any other failure, such as a 4xx or a bug in the calling code, reports neither.
+    ///
+    /// @param <T> the type of the operation's value
+    /// @return the operation's own future, carrying the operation's outcome
     public static <T> CompletableFuture<T> reportingHealth(RetryableOperationExecutor retryableOperationExecutor,
                                                            UpstreamHealthHandler healthHandler,
                                                            String operationName,

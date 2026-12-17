@@ -81,8 +81,8 @@ class OAuth2TokenManagerImplTest {
     private final List<AuthState> authStates = new ArrayList<>();
     private int responseIndex;
     private Optional<String> revocationUrl = Optional.of(REVOCATION_URL);
-    // Set while the manager is starting (and by the stopped-manager test): the okhttp callback is captured rather than answered synchronously, so the response
-    // lands after start() returns — mirroring the real async okhttp call, which never completes mid-doStart.
+    // Set while the manager is starting, and by the stopped-manager test. The test captures the okhttp callback and answers the callback later, so the
+    // response arrives after start() returns. The real async okhttp call likewise never completes in the middle of doStart.
     private boolean captureOnly;
     private @Nullable Callback pendingCallback;
     private @Nullable Request pendingRequest;
@@ -832,8 +832,8 @@ class OAuth2TokenManagerImplTest {
                 return httpClient;
             }
         };
-        // A token request issued during start() (refreshing an expired stored token) is answered only after start() returns — mirroring the real async okhttp
-        // call, which never lands mid-doStart — so the component is fully started when the response arrives.
+        // A token request issued during start() refreshes an expired stored token. The test answers that request only after start() returns, as the real
+        // async okhttp call does, so the component is fully started when the response arrives.
         captureOnly = true;
         tokenManager.start();
         captureOnly = false;

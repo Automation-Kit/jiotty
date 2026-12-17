@@ -35,21 +35,24 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
-/// A single-threaded [SchedulingExecutor] backed by a one-thread [ScheduledThreadPoolExecutor]. The queue of pending immediate tasks (`execute`/`submit`,
-/// **not** scheduled) is bounded: a submit beyond `maxQueueSize` is rejected with [RejectedExecutionException] rather than piling up unbounded and
-/// pushing the shared JVM toward OOM while the single thread is blocked. Scheduled/periodic tasks (`schedule*`) do not count against the bound.
+/// A single-threaded [SchedulingExecutor] backed by a one-thread [ScheduledThreadPoolExecutor]. The queue of pending immediate tasks, from
+/// [#execute(Runnable)] and [#submit(Callable)], is bounded, so a blocked thread cannot push the shared JVM towards OOM. A submit beyond `maxQueueSize` is
+/// rejected with [RejectedExecutionException]. Scheduled and periodic tasks (`schedule*`) do not count against the bound.
 ///
 /// An executor constructed while an [ExecutorOwner] is [current][ExecutorOwner#CURRENT] reports a full queue to that owner before throwing the
-/// [QueueFullException], and lets the owner discard its backlog: the immediate tasks queued until then are skipped, and the future of a skipped
-/// [#submit(Callable)] never completes.
+/// [QueueFullException]. The executor also lets the owner discard the executor's backlog. The immediate tasks queued until then are skipped, and the
+/// future of a skipped [#submit(Callable)] never completes.
 ///
-/// When a [MeterRegistry] is supplied, the standard [ExecutorServiceMetrics] meters (queue depth, active, pool, execution + queue-wait timers, completed)
-/// plus a custom `executor.queued.immediate` gauge and `executor.rejected` counter are published tagged `name`/`family`, and removed when the executor closes.
-/// (Micrometer's dot-separated names expose to Prometheus with underscores — e.g. `executor.queued.immediate` → `executor_queued_immediate`.)
+/// When a [MeterRegistry] is supplied, the executor publishes these meters, tagged `name`/`family`, and removes the meters when the executor closes:
+/// - the standard [ExecutorServiceMetrics] meters for queue depth, active and pool threads, execution and queue-wait times, and completed tasks;
+/// - a custom `executor.queued.immediate` gauge of the immediate tasks waiting to run, which grows while a task blocks the thread;
+/// - a custom `executor.rejected` counter of the submits rejected because the queue was full.
 ///
-/// [#close()] keeps the pool live while it runs the immediate-task backlog — and any immediate follow-ups those tasks submit — to completion, then shuts the
-/// pool down, cancelling any future-dated scheduled/periodic task. A task that reschedules itself mid-drain (e.g. a throttle re-arming its timer) runs on the
-/// live pool; a fixed deadline bounds a self-feeding backlog.
+/// Prometheus shows Micrometer's dot-separated names with underscores: `executor.queued.immediate` becomes `executor_queued_immediate`.
+///
+/// [#close()] keeps the pool live while it runs the immediate-task backlog to completion, including any immediate follow-ups that those tasks submit.
+/// [#close()] then shuts the pool down and cancels every scheduled or periodic task that has yet to fire. A task that schedules a new run during the drain
+/// runs on the live pool. A throttle that re-arms a timer is such a task. A fixed deadline bounds a backlog that keeps feeding itself.
 public final class SingleThreadedSchedulingExecutor extends BaseIdempotentCloseable implements SchedulingExecutor, StringFormattable {
     private static final Logger logger = LogManager.getLogger(SingleThreadedSchedulingExecutor.class);
     /// Bounds both the immediate-backlog drain and the pool termination in [#close()], so a wedged task cannot hold shutdown open indefinitely.
@@ -233,11 +236,11 @@ public final class SingleThreadedSchedulingExecutor extends BaseIdempotentClosea
         meterCleanup.run();
     }
 
-    /// Runs the immediate-task backlog to completion on the pool's single thread while the pool is live, so a task that submits more immediate work — or
-    /// reschedules itself — during teardown runs on it. Each iteration posts a probe that runs after the current backlog and reads [#pendingImmediateTasks]
-    /// **on the pool thread**, where no task is mid-flight, so the count is exactly the tasks still queued (every follow-up an already-run task enqueued is
-    /// included). A non-zero count means more work arrived behind the probe, so it loops; zero means quiescent. Delayed tasks never count against
-    /// [#pendingImmediateTasks], so a re-armed timer leaves the drain free to finish.
+    /// Runs the immediate-task backlog to completion on the pool's single thread while the pool is live. A task that submits more immediate work during
+    /// teardown, or schedules a new run, therefore runs on the pool thread. Each iteration posts a probe that runs after the current backlog and reads the
+    /// count of queued immediate tasks **on the pool thread**. No task is mid-flight there, so the count is exactly the number of tasks still queued. That
+    /// number includes every follow-up that an already-run task enqueued. A non-zero count means more work arrived behind the probe, and the loop runs
+    /// again; zero means the backlog is empty. Delayed tasks never count as immediate tasks, so a re-armed timer cannot hold the drain open.
     ///
     /// @param deadlineNanoTime the [System#nanoTime()] value past which the drain gives up on a self-feeding backlog
     /// @return `true` once the backlog is empty, `false` if the deadline passed first
@@ -282,9 +285,9 @@ public final class SingleThreadedSchedulingExecutor extends BaseIdempotentClosea
     /// full. Called before enqueue; the slot is released by [#runImmediate] when the task starts. Only immediate `execute`/`submit` tasks are counted;
     /// scheduled/periodic tasks share the underlying JDK queue but must not consume the bound.
     private void reserveImmediateSlot() {
-        // Unconditional getAndIncrement (a single LSE atomic on arm64, no CAS-retry loop), backed out on the reject path. The count can transiently overshoot
-        // maxQueueSize by the number of racing producers before they back out, but acceptance stays hard-bounded: a producer proceeds only when its
-        // pre-increment value was below the bound, so at most maxQueueSize tasks are ever accepted concurrently.
+        // Each submit costs one unconditional atomic increment, and the reject path backs the increment out. The count can briefly exceed maxQueueSize by
+        // the number of racing producers. Acceptance stays hard-bounded: a producer proceeds only when its pre-increment value was below the bound, so at
+        // most maxQueueSize tasks are ever accepted at once.
         if (pendingImmediateTasks.getAndIncrement() >= maxQueueSize) {
             pendingImmediateTasks.getAndDecrement();
             if (rejectedCounter != null) {
@@ -319,9 +322,8 @@ public final class SingleThreadedSchedulingExecutor extends BaseIdempotentClosea
         }
     }
 
-    /// Runs one reserved immediate task on the executor thread: releases its bound slot, then, unless a discard has passed it, runs `command` under the
-    /// exception guard — applied allocation-free via [Runnables#runGuarded], so an immediate submit wraps `command` in a single object rather than a guard
-    /// wrapper plus a slot wrapper.
+    /// Runs one reserved immediate task on the executor thread. Releases the task's bound slot, then runs `command` under the exception guard unless a
+    /// discard has passed the task. [Runnables#runGuarded] applies the guard without allocating, so an immediate submit wraps `command` in a single object.
     private void runImmediate(int generation, String taskName, Runnable command) {
         pendingImmediateTasks.decrementAndGet();
         // Read after the slot's read-modify-write, so a task that starts after a discard sees that discard's generation.

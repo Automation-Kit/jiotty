@@ -67,7 +67,7 @@ class ThrottlingConsumerTest {
         clock.tick();
         assertThat(delivered).containsExactly("one");
 
-        // Advance to the throttle timer's due time without running it, then close: the timer task is now due but still queued, exactly as when the executor
+        // Advance to the throttle timer's due time without running the timer task, then close. The timer task is then due and queued, as when the executor
         // drains a due timer after the throttle has been closed. Delivery must be suppressed and the drain must not throw.
         clock.advanceTime(THROTTLING_PERIOD);
         throttlingConsumer.close();

@@ -29,8 +29,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 
-/// Stubs a mock [OkHttpClient] so each [OkHttpClient#newCall(Request)] returns a [Call] that, on `enqueue`, delivers the response the test's responder
-/// produces for the request — or stays pending when the responder returns `null`, for tests that only care about the request being made.
+/// Stubs a mock [OkHttpClient] so that each [OkHttpClient#newCall(Request)] returns a stub [Call]. On [Call#enqueue], the stub delivers the response that the
+/// test's responder produces for the request. When the responder returns `null`, the call stays pending, which suits a test that checks only the request.
 public final class OkHttpStubs {
     private static final MediaType APPLICATION_JSON = MediaType.parse("application/json");
 

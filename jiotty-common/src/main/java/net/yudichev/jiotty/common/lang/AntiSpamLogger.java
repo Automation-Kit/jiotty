@@ -25,9 +25,10 @@ public final class AntiSpamLogger {
     AntiSpamLogger() {
     }
 
-    /// Logs `message` (formatted with `params`, log4j `{}` style, with a trailing [Throwable] in `params` rendered as a stack trace) at `level` through
-    /// `logger` — unless the same `message` was logged less than `minInterval` ago, in which case the call is silently dropped. Suppression state is
-    /// process-wide.
+    /// Logs `message` at `level` through `logger`, unless the same `message` was logged less than `minInterval` ago. A call within that interval is
+    /// silently dropped. Suppression state is process-wide.
+    ///
+    /// @param params the log4j `{}` placeholders' values; a trailing [Throwable] is rendered as a stack trace
     public static void log(Logger logger, Duration minInterval, Level level, String message, Object... params) {
         SHARED.logThrottled(logger, minInterval, level, message, params);
     }
@@ -41,8 +42,8 @@ public final class AntiSpamLogger {
         checkNotNull(level, "level");
         checkNotNull(message, "message");
         Instant now = Instant.now();
-        // compute atomically records `now` and returns it when this message is due (never logged, or the window has elapsed), or keeps and returns the previous
-        // timestamp while still within the window — so the identity check below is a race-free "did this call just claim the slot?".
+        // compute is atomic. It records `now` and returns `now` when this message is due: never logged, or past the window. Within the window, compute keeps
+        // and returns the previous timestamp. The identity check below is therefore true exactly when this call recorded `now`, with no race.
         Instant stamp = lastLoggedByMessage.compute(message, (_, last) ->
                 last == null || !now.isBefore(last.plus(minInterval)) ? now : last);
         if (stamp == now) {

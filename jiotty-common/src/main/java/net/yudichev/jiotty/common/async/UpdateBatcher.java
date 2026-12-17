@@ -26,8 +26,9 @@ public final class UpdateBatcher<B> extends BaseIdempotentCloseable {
     private boolean taskQueued;
 
     /// @param batchProcessor    runs on `executor` with each batch
-    /// @param afterCloseHandler runs with the batch pending at close, on the closing thread, and on the adding thread with each batch that can no longer be
-    ///                          processed: an update added after close, or once `executor` has shut down
+    /// @param afterCloseHandler runs with each batch that `batchProcessor` will not receive:
+    /// - on the closing thread, with the batch pending at close;
+    /// - on the adding thread, with an update added after close or after `executor` has shut down
     public UpdateBatcher(TaskExecutor executor,
                          String taskName,
                          Supplier<? extends B> batchFactory,

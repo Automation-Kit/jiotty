@@ -111,8 +111,9 @@ final class SqlVarStoreOperations {
         }));
     }
 
-    /// Reads the raw stored form of every row in this scope straight from the DB (not the in-memory cache, which holds decrypted objects for keys read via
-    /// [#readValueEncrypted]), classifying each value by its envelope sigil so secrets are reported redacted and never decrypted.
+    /// Reads the raw stored form of every row in this scope straight from the database. The in-memory cache holds decrypted objects for keys read through
+    /// [#readValueEncrypted], so this method skips the cache. The method classifies each value by its envelope sigil. A secret is reported as redacted and
+    /// never decrypted.
     public List<VarStore.ExportedEntry> exportEntries() {
         return getWithoutDatabaseMessage(() -> {
             try (var connection = dataSource.getConnection();
@@ -229,10 +230,12 @@ final class SqlVarStoreOperations {
 
     /// Deserialises a decrypted value, replacing any failure with one that carries no part of the plaintext.
     ///
-    /// Jackson quotes the offending content in its message — a token, a credential, whatever the caller chose to encrypt — and that message travels into
-    /// log lines and admin-alert descriptions. A value stored through [#saveValueEncrypted] is encrypted at rest and reported as redacted by
-    /// [VarStore#exportEntries] precisely so it never reaches either, and a shape it no longer parses as must not be the one hole in that. The replacement
-    /// names the key, the expected type and the failure's class, which is what an operator needs to act, and drops the cause, whose message is the leak.
+    /// Jackson quotes the offending content in its exception message. That content is whatever the caller chose to encrypt, such as a token. The
+    /// message travels into log lines and admin-alert descriptions. A value stored through [#saveValueEncrypted] is encrypted at rest and reported as
+    /// redacted by [VarStore#exportEntries], so the value reaches neither. A stored value that fails to parse must keep that guarantee.
+    ///
+    /// The replacement failure names the key, the expected type and the original failure's class, which an operator needs to act. The replacement drops the
+    /// cause, whose message holds the plaintext.
     private Object deserialiseSecret(TypeToken<?> type, String key, String json) {
         try {
             return deserialise(type, json);

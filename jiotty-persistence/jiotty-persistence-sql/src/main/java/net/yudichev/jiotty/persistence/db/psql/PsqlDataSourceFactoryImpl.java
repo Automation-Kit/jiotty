@@ -66,8 +66,8 @@ public final class PsqlDataSourceFactoryImpl implements DataSourceFactory {
         if (poolName != null) {
             poolConfig.setPoolName(poolName);
         }
-        // Surface pool gauges (hikaricp_connections_{active,idle,max,pending,…}) tagged by pool name. The module defaults the registry to a NoopMeterRegistry,
-        // so this is a no-op for callers that do not wire real metrics.
+        // Publishes the pool gauges `hikaricp_connections_{active,idle,max,pending,…}`, tagged by pool name. The module defaults the registry to a
+        // NoopMeterRegistry, which discards the gauges for callers that wire no real metrics.
         poolConfig.setMetricsTrackerFactory(new MicrometerMetricsTrackerFactory(meterRegistry));
         logger.info("Initialising pool {} for {}", poolName == null ? "(unnamed)" : poolName, poolConfig.getJdbcUrl());
         //noinspection IOResourceOpenedButNotSafelyClosed

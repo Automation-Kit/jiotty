@@ -51,8 +51,8 @@ class MqttTeslaTelemetryTest {
         assertThat(laterSubscriberResults).singleElement().isEqualTo(new TelemetryResult.Success<>(new TBatteryLevelValue(67), true));
     }
 
-    /// The car's position is the most sensitive thing this connector carries, so its payload gets a case of its own — the PII log guard sees a leak only in a
-    /// line a test actually renders.
+    /// The car's position is the most sensitive data that this connector carries, so the position's payload gets a test case of its own. The PII log guard
+    /// sees a leak only in a line that a test renders.
     @Test
     void metric_location_deliveredAsSuccess() {
         mqtt.publish(metricTopic(TLocation.NAME), "{\"latitude\":51.501234,\"longitude\":-0.142567}");

@@ -5,14 +5,14 @@ import java.time.Instant;
 import static com.google.common.base.Preconditions.checkArgument;
 import static java.time.temporal.ChronoUnit.NANOS;
 
-/// A continuous token-bucket rate limiter: an allowance that refills at `permitsPerSecond` and holds at most `maxBurst` permits, so a caller may fire a burst
-/// of up to `maxBurst` at once and then proceeds at the sustained rate. Decoupling the two absorbs a legitimate startup fan-out (many requests in a moment,
-/// then quiet) while still capping sustained load at `permitsPerSecond`.
+/// A continuous token bucket: permits refill at `permitsPerSecond`, and the bucket holds at most `maxBurst` permits. A caller may fire a burst of up to
+/// `maxBurst` at once and then proceeds at the sustained rate. The burst absorbs a legitimate startup fan-out of many requests in a moment, and
+/// `permitsPerSecond` caps the sustained load.
 ///
 /// The caller supplies the time on each call and owns the clock, so behaviour is deterministic under test.
 ///
-/// @implSpec Not thread-safe by design — a single allowance is inherently a shared counter, so this holds no lock of its own. Confine an instance to one
-/// thread (e.g. a graph node's executor), or serialise [#tryAcquire] externally when several threads share one instance.
+/// An instance is not thread-safe: the available permits are a shared counter, and the limiter holds no lock of its own. A caller must confine an instance
+/// to one thread, such as a graph node's executor, or serialise [#tryAcquire] externally when several threads share one instance.
 public final class RateLimiter {
     private final double permitsPerSecond;
     /// Ceiling on banked allowance — the burst size. Floored at one permit so a sub-one-per-second rate can still admit a request once enough time has passed;

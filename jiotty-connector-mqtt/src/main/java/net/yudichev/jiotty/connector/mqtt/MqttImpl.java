@@ -62,7 +62,7 @@ import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.huma
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 
-class MqttImpl extends BaseLifecycleComponent implements Mqtt {
+public class MqttImpl extends BaseLifecycleComponent implements Mqtt {
     private static final Logger logger = LogManager.getLogger(MqttImpl.class);
 
     private static final byte[] NO_PAYLOAD = new byte[0];
@@ -84,11 +84,11 @@ class MqttImpl extends BaseLifecycleComponent implements Mqtt {
     private @Nullable ConnectionStatus connectionStatus;
 
     @Inject
-    MqttImpl(IMqttAsyncClient client,
-             ExecutorFactory executorFactory,
-             @Dependency ThresholdThrottlingConsumerFactory<Throwable> throttledLoggerFactory,
-             @Dependency Consumer<MqttConnectOptions> mqttConnectOptionsCustomiser,
-             TaskFailureReporter taskFailureReporter) {
+    public MqttImpl(IMqttAsyncClient client,
+                    ExecutorFactory executorFactory,
+                    @Dependency ThresholdThrottlingConsumerFactory<Throwable> throttledLoggerFactory,
+                    @Dependency Consumer<MqttConnectOptions> mqttConnectOptionsCustomiser,
+                    TaskFailureReporter taskFailureReporter) {
         this(client, executorFactory, throttledLoggerFactory, mqttConnectOptionsCustomiser, taskFailureReporter,
              System::nanoTime, ExponentialBackOff.DEFAULT_RANDOMIZATION_FACTOR);
     }
@@ -319,9 +319,12 @@ class MqttImpl extends BaseLifecycleComponent implements Mqtt {
         return message -> Runnables.runGuarded("handling mqtt message", () -> delegate.accept(message), taskFailureReporter::onTaskException);
     }
 
-    /// Subscribes the broker to `filter` with a single fan-out listener that dispatches each message to every current subscriber of the filter, at the
-    /// strongest subscriber's qos. Called both for the first local subscription to a filter and when restoring all subscriptions after a reconnect, so the
-    /// broker holds exactly one listener per filter (Paho keys listeners by filter, overwriting on re-subscribe) and the same qos on both paths.
+    /// Subscribes the broker to `filter` with a single fan-out listener at the strongest subscriber's qos. The listener dispatches each message to every
+    /// current subscriber of the filter.
+    ///
+    /// The first local subscription to a filter calls this method, and so does [ConnectionStatusCallback#restoreSubscriptions()] after a reconnect. The
+    /// broker therefore holds exactly one listener per filter, with the same qos on both paths. Paho keys listeners by filter and overwrites a listener on
+    /// re-subscribe.
     private void ensureBrokerSubscription(String filter) {
         int qos = subscriptionsByFilter.get(filter).stream().mapToInt(Subscription::qos).max().orElseThrow();
         doSubscribe(filter, qos, message -> {

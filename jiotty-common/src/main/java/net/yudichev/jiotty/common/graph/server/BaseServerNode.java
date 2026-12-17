@@ -50,8 +50,10 @@ public abstract class BaseServerNode extends BaseNode implements ServerNode {
         runner.graph().registerNode(name, this);
     }
 
-    /// Implements [Node#wave()]. The graph calls this method in the first wave after [#registerInGraph()], whether or not a parent has changed, and then in
-    /// each wave in which a parent reports a change or that follows a call of [#triggerInNewWave] or [#triggerMeAndParentsInNewWave] for this node.
+    /// Implements [Node#wave()]. The graph calls this method in these waves:
+    /// - the first wave after [#registerInGraph()], whether or not a parent has changed;
+    /// - each wave in which a parent reports a change;
+    /// - each wave that follows a call of [#triggerInNewWave] or [#triggerMeAndParentsInNewWave] for this node.
     ///
     /// @return whether this node's externally visible state, the values that its children can read, changed; `true` makes the graph call [Node#wave()]
     ///         on this node's children in the same wave

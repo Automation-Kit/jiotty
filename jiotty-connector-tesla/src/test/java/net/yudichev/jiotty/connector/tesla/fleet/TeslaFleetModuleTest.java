@@ -56,9 +56,9 @@ class TeslaFleetModuleTest {
         assertThat(injector.getInstance(module.getExposedKey())).isInstanceOf(TeslaFleetImpl.class);
     }
 
-    /// A start with no stored token means one of two very different things, and `withLoginPending` is what tells them apart. With a login in flight the state
-    /// must stay transient, because an owner that sees a permanent failure treats the just-entered credentials as rejected and tears the login down before the
-    /// auth code can be exchanged.
+    /// A start with no stored token means one of two very different things, and [TeslaFleetModule.Builder#withLoginPending] tells them apart.
+    /// With a login in flight the state must stay transient. A permanent failure would report the just-entered credentials as rejected before the auth
+    /// code is exchanged.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void loginPendingDecidesWhetherANoTokenStartIsPermanent(boolean loginPending) {

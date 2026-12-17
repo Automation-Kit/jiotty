@@ -36,8 +36,8 @@ import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.refreshTokenGr
 /// Ends a grant at its authorisation server, given the grant's refresh token, retrying a transient failure until the retry budget is spent; an answer is read
 /// only as far as the outcome needs, so no token reaches a log line.
 final class GrantRevocation {
-    /// How many refresh-token grants a [Method.Rotation] sends. The second consumes the refresh token the first brought back, which ends the grace period an
-    /// authorisation server gives the stored token once a successor is issued, rather than leaving it usable until that period runs out.
+    /// How many refresh-token grants a [Method.Rotation] sends. The second grant consumes the refresh token that the first grant returned. An authorisation
+    /// server keeps the stored token usable for a grace period after issuing a successor, and the second grant ends that grace period at once.
     @VisibleForTesting
     static final int ROTATIONS = 2;
     /// The error Google's revocation endpoint answers with HTTP 400 for a token it no longer recognises, which leaves no grant to revoke.
@@ -201,8 +201,8 @@ final class GrantRevocation {
             }
         }
 
-        /// For an authorisation server with no revocation endpoint and single-use refresh tokens: refreshes [#ROTATIONS] times and discards what comes
-        /// back, so the stored refresh token is spent and the last one issued is held by no one.
+        /// For an authorisation server with no revocation endpoint and single-use refresh tokens. Refreshes [#ROTATIONS] times and discards each
+        /// response, which spends the stored refresh token and leaves the last issued refresh token held by no one.
         record Rotation(String tokenUrl, String clientId, Optional<String> clientSecret) implements Method {
             public Rotation {
                 checkNotNull(tokenUrl);

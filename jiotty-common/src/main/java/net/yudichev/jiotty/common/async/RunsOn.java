@@ -17,8 +17,8 @@ import static java.lang.annotation.RetentionPolicy.CLASS;
 @Target({METHOD, TYPE})
 @Retention(CLASS)
 public @interface RunsOn {
-    /// The executor whose thread runs this code, named as a reader would recognise it — the executor's thread name, or the field or binding it is injected as
-    /// when the thread name is not fixed, or anything else.
+    /// The executor whose thread runs this code, named as a reader would recognise the executor. Use the executor's thread name. When the thread name is not
+    /// fixed, use the field or binding through which the executor is injected, or any other name that identifies the executor.
     String executor();
 
     /// What makes the guarantee hold: the call path that reaches this code already on that executor's thread. Name the caller, not the conclusion — e.g.

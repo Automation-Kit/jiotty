@@ -2,8 +2,8 @@ package net.yudichev.jiotty.common.metrics;
 
 /// The shared vocabulary of the resource-guard counter every limiter reports refusals on.
 ///
-/// It is one series joined across unrelated features and repositories, so the name and the {@value #TAG_OUTCOME} values have to agree exactly: a guard
-/// reporting under a spelling of its own is a guard no dashboard panel or alert rule sees, and nothing fails to say so.
+/// The counter is one series joined across unrelated features and repositories, so the name and the {@value #TAG_OUTCOME} values have to agree exactly.
+/// No dashboard panel or alert rule sees a guard that reports under a spelling of its own, and no alert fires on the mismatch.
 public final class GuardMetrics {
     /// Refusals by a resource guard, labelled {@value #TAG_GUARD} (which limiter) and {@value #TAG_OUTCOME} (why it refused).
     public static final String REJECTED_COUNTER = "guard_rejected_total";

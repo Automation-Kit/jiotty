@@ -59,11 +59,14 @@ import static net.yudichev.jiotty.security.Bindings.TokenUrl;
 
 @SuppressWarnings({"FieldAccessNotGuarded", "NonFinalGuard"}) // @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see
 public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OAuth2TokenManager {
-    /// Token-endpoint error codes saying the grant itself is gone, so no refresh can ever succeed and the user has to authorise again: `invalid_grant`
-    /// (RFC 6749 §5.2 — an expired, revoked or already-consumed grant, which is what a password change produces) and the OpenID Connect §3.1.2.6 codes
-    /// meaning the end user must interact. Codes naming a client or deployment fault — `invalid_client`, `unauthorized_client`, `invalid_scope`,
-    /// `unsupported_grant_type`, `invalid_request` — are deliberately absent: the stored credential may be perfectly good, and dropping it would make every
-    /// user of a misconfigured client re-authenticate.
+    /// Token-endpoint error codes that report the grant itself as gone. No refresh can succeed after one of them, and the user has to authorise again. The
+    /// set holds these codes:
+    /// - `invalid_grant` (RFC 6749 §5.2), for an expired, revoked or already-consumed grant, which is what a password change produces;
+    /// - the OpenID Connect §3.1.2.6 codes that mean the end user must interact.
+    ///
+    /// The codes that name a client or deployment fault are absent from the set: `invalid_client`, `unauthorized_client`, `invalid_scope`,
+    /// `unsupported_grant_type` and `invalid_request`. A stored credential may be perfectly good when such a fault occurs. Dropping the credential would
+    /// make every user of a misconfigured client re-authenticate.
     static final ImmutableSet<String> CREDENTIAL_DEAD_ERRORS =
             ImmutableSet.of("invalid_grant", "login_required", "consent_required", "interaction_required", "account_selection_required");
     // Backoff schedule for retrying a failed token request before escalating to PermanentFailure.
@@ -76,26 +79,26 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     private static final Duration TOKEN_RETRY_MAX_INTERVAL = Duration.ofMinutes(1);
     protected final Logger logger = LogManager.getLogger(getClass());
     protected final String clientId;
-    /// Identifies the API in this manager's log lines, and keys its persisted token. Changing it points the manager at a different key, so every token already
-    /// stored under the old one is orphaned — and unrecoverable, since the stored value is sealed with its own key in the AAD. A per-instance discriminator
-    /// (a user id, say) belongs in the executor thread name: see [OAuth2TokenManagerModule.Builder#withLogSubjectId].
+    /// Identifies the API in this manager's log lines, and keys the manager's persisted token. A changed value points the manager at a different key. Every
+    /// token stored under the old key is then orphaned, and unrecoverable, because the stored value is sealed with the old key in the AAD. For a
+    /// per-instance discriminator such as a user id, use [OAuth2TokenManagerModule.Builder#withLogSubjectId], which puts the id in the executor thread name.
     protected final String apiName;
     protected final String scope;
     private final Provider<SchedulingExecutor> executorProvider;
     private final VarStore varStore;
     private final Optional<String> clientSecret;
     private final CurrentDateTimeProvider currentDateTimeProvider;
-    /// The authentication state. Holds the latest value and hands it to each subscriber on subscription, so a subscriber that attaches once this component has
-    /// already started — the common case, as the application starts this component before the service that consumes it — learns the state published during
-    /// [#doStart]. [#publishAuthState] and [#subscribeToAccessTokenState] dispatch onto [#executor], which lets this hold the single-threaded implementation.
+    /// The authentication state. The field holds the latest value and hands the value to each subscriber on subscription, so a subscriber that attaches
+    /// after this component has started learns the state published during [#doStart]. [#publishAuthState] and [#subscribeToAccessTokenState] dispatch onto
+    /// [#executor], so the field can hold the single-threaded implementation.
     @GuardedBy("executor")
     private final ObservableValue<AuthState> authState = ObservableValue.simple(new AuthState.TransientFailure("Initialising"));
     private final String varStoreKey;
     private final String tokenUrl;
     /// The authorisation server's revocation endpoint, or `null` when none is configured, in which case [#revoke()] only deletes the stored token.
     private final @Nullable String revocationUrl;
-    /// Whether the owner holds an auth code it supplies via [#onNewAuthCode] as part of its own startup, so a start with no stored token is the beginning of a
-    /// login rather than a dormant not-authenticated state (see [#obtainAccessToken]).
+    /// Whether a call of [#onNewAuthCode] follows this manager's start. A start with no stored token is then the beginning of a login, and the manager is
+    /// not dormant (see [#obtainAccessToken]).
     private final boolean loginPending;
 
     protected SchedulingExecutor executor;
@@ -211,11 +214,12 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
                                  this::obtainAccessToken);
     }
 
-    /// Handles a start with no usable stored token. With no login pending, the manager stays dormant until a login supplies an auth code, so it publishes
-    /// [AuthState.PermanentFailure] to tell the owning integration that the user has to re-authorise. With a login pending, the auth code arrives via
-    /// [#onNewAuthCode] as part of the owner's startup and the exchange settles the state to [AuthState.Success] or a failure, so the state stays a
-    /// [AuthState.TransientFailure] — publishing the permanent failure would make the owner treat the just-entered credentials as rejected and tear the
-    /// login down mid-exchange.
+    /// Handles a start with no usable stored token:
+    /// - With no login pending, the manager stays dormant until a call of [#onNewAuthCode] supplies an auth code. The manager publishes
+    ///   [AuthState.PermanentFailure], which means that the user has to re-authorise.
+    /// - With a login pending, a call of [#onNewAuthCode] follows the start. The exchange then settles the state to [AuthState.Success] or a failure,
+    ///   and until then the state stays an [AuthState.TransientFailure]. An [AuthState.PermanentFailure] would report the just-entered credentials as
+    ///   rejected before the exchange completes.
     ///
     /// Subclasses that obtain a token by themselves override this.
     protected void obtainAccessToken() {
@@ -302,9 +306,9 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     @Override
     public void invalidate(String rejectedAccessToken, String reason) {
         whenStartedAndNotLifecycling(() -> executor.execute(() -> {
-            // Honour the rejection only for the token the caller actually used and that is still current: a mismatch means the credential has already moved on
-            // (no token yet during an in-flight exchange, or a refresh has replaced it), so the rejection is stale and must not drop the live token. Never log
-            // the token itself.
+            // Honour the rejection only for the token that the caller used, and only while that token is current. A mismatch means that the exchange is
+            // still in flight with no token yet, or that a refresh has replaced the rejected token. The rejection is then stale and must not drop the live
+            // token. Never log the token itself.
             if (currentToken == null || !currentToken.accessToken().equals(rejectedAccessToken)) {
                 logger.info("[{}] ignoring stale credential invalidation: {}", apiName, reason);
                 return;
@@ -411,8 +415,10 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         }
     }
 
-    /// Handles a completed token request on [#executor]: a successful response goes to [#handleSuccessResponse], an OAuth error to [#handleErrorResponse], and
-    /// any failure — a transport error, or an exception thrown while processing the response — to [#retryTokenRequestOrGiveUp].
+    /// Handles a completed token request on [#executor]:
+    /// - a successful response goes to [#handleSuccessResponse];
+    /// - an OAuth error goes to [#handleErrorResponse];
+    /// - a transport error, or an exception thrown while processing the response, goes to [#retryTokenRequestOrGiveUp].
     ///
     /// @param responseEither the parsed token response, or `null` when the request failed in transport (then `throwable` is set)
     /// @param throwable      the transport failure, or `null` when the request produced a `responseEither`
@@ -488,13 +494,15 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
                       "%s: unsupported token type '%s', only 'Bearer' is supported", apiName, tokenType);
     }
 
-    /// Handles an OAuth error response on [#executor]: a [#CREDENTIAL_DEAD_ERRORS] code means the credential itself is dead, so it is dropped immediately;
-    /// every other error (e.g. `temporarily_unavailable`, or a client misconfiguration such as `invalid_client`) is treated like a transport failure —
-    /// retried with backoff and, once the retry budget is exhausted, escalated to [AuthState.PermanentFailure] — so a token-endpoint error can never leave
-    /// the manager dormant with no token, no pending request and no user-visible state.
+    /// Handles an [OauthErrorResponse] on [#executor]:
+    /// - a [#CREDENTIAL_DEAD_ERRORS] code means the credential itself is dead, and the credential is dropped immediately;
+    /// - every other error, such as `temporarily_unavailable` or a client misconfiguration such as `invalid_client`, is treated like a transport failure.
+    ///   The request is retried with backoff and escalated to [AuthState.PermanentFailure] once the retry budget is exhausted.
     ///
-    /// @param fallbackRefreshToken the refresh token re-sent on each retry, or `null` when the failed request was an initial authorization-code exchange
-    /// (which carries no prior refresh token)
+    /// A token-endpoint error therefore never leaves the manager dormant with no token, no pending request and no user-visible state.
+    ///
+    /// @param fallbackRefreshToken the refresh token re-sent on each retry; `null` when the failed request was an initial authorisation-code exchange,
+    ///                             which carries no prior refresh token
     private void handleErrorResponse(RequestBody formBody, @Nullable String fallbackRefreshToken, OauthErrorResponse errorResponse) {
         String description = errorResponse.errorDescription().orElse(errorResponse.error());
         logger.info("[{}] token request failed: {} ({})", apiName, errorResponse.error(), description);
@@ -505,9 +513,11 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         }
     }
 
-    /// Marks the credential permanently unusable: cancels any pending scheduled retry/refresh, ends the retry streak, and drops the token both in memory and
-    /// from the var store — so no scheduled request resurrects the dead credential and a later re-authentication starts clean — then escalates to
-    /// [AuthState.PermanentFailure]. Runs on [#executor].
+    /// Marks the credential permanently unusable on [#executor], in these steps:
+    /// 1. cancels any pending scheduled retry or refresh, and ends the retry streak;
+    /// 2. drops the token in memory and in the [VarStore], so that no scheduled request resurrects the dead credential and a later re-authentication starts
+    ///    clean;
+    /// 3. escalates to [AuthState.PermanentFailure].
     private void invalidateCredential(String reason) {
         cancelPendingTokenRequest();
         retryingTokenRequest = false;

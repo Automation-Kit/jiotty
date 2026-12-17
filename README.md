@@ -16,11 +16,11 @@
 
 **A Java toolkit for people who write their own home automation instead of configuring someone else's hub.**
 
-jiotty gives you the two things a hand-written automation app needs: a small application runtime (dependency injection,
-component lifecycle, single-threaded schedulers, retries, metrics, persistence) and a growing set of connectors to the
-things around the house — smart plugs, thermostats, curtains, projectors, cars, energy tariffs, calendars, push
-notifications. You write the logic; jiotty deals with the wiring, the shutdown ordering, the flaky HTTP endpoint and the
-JSON.
+jiotty gives you the two things a hand-written automation app needs. The first is a small application runtime. The
+runtime covers dependency injection and component lifecycle, plus single-threaded schedulers, retries, metrics and
+persistence. The second is a growing set of connectors to the things around the house. Some connectors drive smart plugs,
+thermostats, curtains and projectors. Others reach cars, energy tariffs, calendars and push notifications. You write the
+logic; jiotty deals with the wiring, the shutdown ordering, the flaky HTTP endpoint and the JSON.
 
 - [Why](#why)
 - [Installation](#installation)
@@ -36,9 +36,13 @@ JSON.
 
 ## Why
 
-Automation hubs are excellent until you want something they do not do. Dropping to code gives you total flexibility and,
-usually, a pile of boilerplate: OAuth dances, executors that never shut down, half-started components after a failed
-startup, a device API that returns 500 every twentieth call.
+Automation hubs are excellent until you want something they do not do. Dropping to code gives you total flexibility, and
+usually a pile of boilerplate:
+
+- OAuth dances;
+- executors that never shut down;
+- half-started components after a failed startup;
+- a device API that returns 500 every twentieth call.
 
 jiotty's opinion is that all of that belongs in a library:
 
@@ -236,10 +240,10 @@ and `doStop()` plus guards for the awkward moments:
 | `whenStartedAndNotLifecycling(…)` | run an action that must not race with start/stop                              |
 | `ifNotStopped(…)`                 | run a producer callback that may arrive after stop, quietly dropping it if so |
 
-`Application` finds every `LifecycleComponent` binding in the injector, starts them in binding order, and — on shutdown,
-JVM signal, or a failed startup — stops the ones it managed to start, in reverse order, never propagating an exception
-from `stop()`. `ApplicationLifecycleControl` is injectable and lets a component request an orderly shutdown or a full
-restart (the injector is rebuilt from scratch).
+`Application` finds every `LifecycleComponent` binding in the injector and starts the components in binding order.
+`Application` stops the started components in reverse order on shutdown, on a JVM signal and after a failed startup. An
+exception from `stop()` never propagates. `ApplicationLifecycleControl` is injectable and lets a component request an
+orderly shutdown or a full restart, which rebuilds the injector from scratch.
 
 If you would rather not use `Application`, do the same thing yourself:
 
@@ -330,9 +334,9 @@ interface — you then get `Command` metadata, `RetryingAppliance` and the appli
 - **JUnit 5 + AssertJ + Mockito** are the house test stack, managed by `jiotty-parent`.
 - **Real backends, in-process**: WireMock for HTTP connectors, embedded PostgreSQL for the persistence modules, and an
   in-JVM Moquette broker for MQTT — no Docker required to run the build.
-- **Test jars**: eleven modules — among them `jiotty-common`, `jiotty-user`, `jiotty-connector-firebase`,
-  `jiotty-connector-mqtt` and the persistence and admin-alerts modules — publish `test-jar` artifacts carrying fakes and
-  fixtures (`FakeFirebaseAuthConnector` and friends) that you can depend on from your own tests.
+- **Test jars**: eleven modules publish `test-jar` artifacts that carry fakes and fixtures, such as
+  `FakeFirebaseAuthConnector`, for your own tests to depend on. Among them are `jiotty-common`, `jiotty-user`,
+  `jiotty-connector-firebase` and `jiotty-connector-mqtt`, and the persistence and admin-alerts modules.
 - Several connectors include a `*LocalRunner` in their test sources — small interactive `main`s that drive a real device
   or API from the console. They double as worked examples.
 

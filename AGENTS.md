@@ -11,10 +11,10 @@ every module that uses it.** A need of one caller is met in that caller, unless 
 
 ### The PII log guard runs over these tests
 
-`JiottyPiiLogGuardExtension` (in `jiotty-common`'s test sources, registered via `META-INF/services/org.junit.jupiter.api.extension.Extension`) attaches an
-appender to the `net.yudichev` tree, raises it to `DEBUG` so every line renders, and fails a test when a rendered line carries an email address, a VIN or a
-precise coordinate. It reaches any module with `jiotty-common`'s test-jar on its test classpath; add that dependency to a module whose code handles personal
-data.
+`JiottyPiiLogGuardExtension` lives in `jiotty-common`'s test sources and is registered through
+`META-INF/services/org.junit.jupiter.api.extension.Extension`. It attaches an appender to the `net.yudichev` tree and raises the tree to `DEBUG`, so every
+line renders. It fails a test when a rendered line carries an email address, a VIN or a precise coordinate. The extension reaches any module with
+`jiotty-common`'s test-jar on its test classpath; add that dependency to a module whose code handles personal data.
 
 - **It activates only where `pii.log.guard.enabled` is set**, which `jiotty-parent`'s surefire configuration does. That property is what stops the extension —
   which ships inside a published test-jar — from scanning the logs of any project that consumes it.

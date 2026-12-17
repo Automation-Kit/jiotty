@@ -19,8 +19,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// - [#subscribe(TaskExecutor, Consumer)];
 /// - [Closeable#close()] on the handle that [#subscribe(TaskExecutor, Consumer)] returns.
 ///
-/// The tasks of the executor passed to [#subscribe(TaskExecutor, Consumer)] must be strictly sequential with the calls to the other methods (same thread, or
-/// synchronised), and so must every call that a listener makes to this value.
+/// The tasks of the executor passed to [#subscribe(TaskExecutor, Consumer)] must be strictly sequential with the calls to the other methods. They must
+/// run on the same thread, or be synchronised with those calls. Every call that a listener makes to this value must meet the same condition.
 ///
 /// @param <T> the type of the value
 public final class SimpleObservableValue<T> implements ObservableValue<T> {

@@ -49,9 +49,9 @@ public final class BackingOffExceptionHandlerModule extends BaseExposedKeyModule
         private BindingSpec<Predicate<? super Throwable>> retryableExceptionPredicateSpec;
         private BindingSpec<BackOffConfig> configSpec = literally(BackOffConfig.builder().build());
 
-        /// Sets the predicate deciding whether a failed attempt may be retried. It is applied once to the failure as thrown, so a predicate that cares about
-        /// a wrapped cause walks [Throwables#getCausalChain] itself — the failure a [CompletableFuture] hands back is wrapped in a [CompletionException], and
-        /// a predicate testing only the outermost throwable would miss what it is looking for.
+        /// Sets the predicate deciding whether a failed attempt may be retried. The predicate is applied once, to the failure as thrown. A failure that a
+        /// [CompletableFuture] returns is wrapped in a [CompletionException], so a predicate that tests only the outermost throwable misses a wrapped cause.
+        /// A predicate that cares about a wrapped cause must therefore walk [Throwables#getCausalChain] itself.
         public Builder setRetryableExceptionPredicate(BindingSpec<Predicate<? super Throwable>> retryableExceptionPredicateSpec) {
             this.retryableExceptionPredicateSpec = checkNotNull(retryableExceptionPredicateSpec);
             return this;

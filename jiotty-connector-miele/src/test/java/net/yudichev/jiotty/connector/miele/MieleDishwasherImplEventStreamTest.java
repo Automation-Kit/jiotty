@@ -592,8 +592,8 @@ class MieleDishwasherImplEventStreamTest {
         return EVENT_LINE_PREFIX + eventType + '\n' + DATA_LINE_PREFIX + data + "\n\n";
     }
 
-    /// A source that delivers its content in one read, then on the next read runs its end hook and either reports the end of the stream or, as a
-    /// connection reset during a stream does, fails with an [IOException].
+    /// A source that delivers its content in one read. The next read runs [#endHook], if any, then either reports the end of the stream or fails with an
+    /// [IOException], as a connection reset during a stream does.
     private static final class ScriptedContentSource implements Source {
         private final byte[] content;
         private final boolean failsAfterContent;

@@ -17,9 +17,10 @@ public final class UniqueId {
     static final int RANDOM_BASE = RANDOM_ALPHABET.length();
     static final long RANDOM_LIMIT = computeRandomLimit();
 
-    /// @return an ID that is globally unique with a very high probability. The returned value starts with the provided prefix character, followed by a fixed
-    /// number of numeric characters representing the number of microseconds since UTC midnight of 2026-01-01, and a fixed number of random lower-case
-    /// alphanumeric characters.
+    /// @return an ID that is globally unique with a very high probability. The ID is made of these parts, in order:
+    /// - `prefix`;
+    /// - a fixed number of digits that give the number of microseconds since UTC midnight of 2026-01-01;
+    /// - a fixed number of random lower-case alphanumeric characters.
     public static String generate(char prefix) {
         Instant now = Instant.now();
         long microsSinceEpoch = (now.getEpochSecond() - EPOCH_SECONDS) * MICROS_PER_SECOND + now.getNano() / NANOS_PER_MICRO;

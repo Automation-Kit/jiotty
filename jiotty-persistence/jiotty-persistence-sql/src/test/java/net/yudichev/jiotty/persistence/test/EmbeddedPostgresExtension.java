@@ -32,9 +32,9 @@ import static net.yudichev.jiotty.common.net.LoopbackPorts.findFreeLoopbackPort;
 /// An instance serves one test class at a time: while one class is using it, [#beforeAll] fails for any other class with a message that names both
 /// classes. Each concrete test class must therefore register its own instance in a static field.
 ///
-/// Everything is served from **one pooled data source**, which bounds the open sockets by the pool size: zonky's [EmbeddedPostgres#getPostgresDatabase()]
-/// opens a fresh TCP connection per [DataSource#getConnection()], and the stores under test take a connection per query, so unpooled they exhaust the
-/// machine's ephemeral port range within one class and every later connect fails with `BindException: Can't assign requested address`.
+/// [#dataSource()] is **one pooled** [DataSource], which bounds the open sockets by the pool size. Zonky's [EmbeddedPostgres#getPostgresDatabase()]
+/// opens a fresh TCP connection per [DataSource#getConnection()], and the stores under test take a connection per query. Unpooled, the stores exhaust the
+/// machine's ephemeral port range within one class, and every later connect fails with `BindException: Can't assign requested address`.
 public final class EmbeddedPostgresExtension implements BeforeAllCallback, AfterEachCallback, AfterAllCallback {
     private static final Logger logger = LogManager.getLogger(EmbeddedPostgresExtension.class);
 
@@ -61,9 +61,9 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
                    each concrete test class""",
                    testClass.getName(),
                    currentOwner);
-        // The port is chosen here rather than by zonky, which probes with a wildcard bind: that succeeds over a listener already holding the port on
-        // 127.0.0.1, and Postgres then comes up on ::1 alone while zonky's readiness check — and every test — connects to 127.0.0.1 and reaches the other
-        // process, which accepts and never answers. See LoopbackPorts.
+        // The extension picks the port, because zonky probes with a wildcard bind. A wildcard bind succeeds over a listener that already holds the port on
+        // 127.0.0.1. Postgres then comes up on ::1 alone. Zonky's readiness check and every test connect to 127.0.0.1 and reach the process that holds the
+        // port there, which accepts and never answers. See LoopbackPorts.
         EmbeddedPostgres startedPostgres = EmbeddedPostgres.builder()
                                                            .setPort(findFreeLoopbackPort())
                                                            .start();

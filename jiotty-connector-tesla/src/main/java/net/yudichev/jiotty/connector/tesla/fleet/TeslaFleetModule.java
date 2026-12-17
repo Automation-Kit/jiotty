@@ -135,8 +135,8 @@ public final class TeslaFleetModule extends BaseExposedKeyModule<TeslaFleet> {
             return this;
         }
 
-        /// A GDPR-safe subject id (e.g. the internal user id) used to tag this instance's token-manager logs and its executor thread name, so concurrent
-        /// per-user instances stay distinguishable in a shared log and in the executor metrics. Defaults to empty (single-instance use).
+        /// Sets a GDPR-safe subject id, such as the internal user id, that tags this instance's token-manager logs and executor thread name. Concurrent
+        /// per-user instances then stay distinguishable in a shared log and in the executor metrics. The id defaults to empty, for single-instance use.
         public Builder withLogSubjectId(BindingSpec<String> logSubjectIdSpec) {
             this.logSubjectIdSpec = checkNotNull(logSubjectIdSpec);
             return this;
