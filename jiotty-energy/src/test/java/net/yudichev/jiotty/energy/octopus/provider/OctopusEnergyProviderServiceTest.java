@@ -25,6 +25,7 @@ import net.yudichev.jiotty.connector.octopusenergy.OctopusEnergy;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
 import net.yudichev.jiotty.connector.octopusenergy.Product;
 import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
+import net.yudichev.jiotty.connector.octopusenergy.SmartFlexDeviceStatus;
 import net.yudichev.jiotty.connector.octopusenergy.StandardUnitRate;
 import net.yudichev.jiotty.connector.octopusenergy.StandingCharge;
 import net.yudichev.jiotty.connector.octopusenergy.Tariff;
@@ -42,6 +43,7 @@ import net.yudichev.jiotty.energy.octopus.OctopusPriceSlots;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceService;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceServiceRegistry;
 import net.yudichev.jiotty.energy.octopus.PriceForecastServiceRegistry;
+import net.yudichev.jiotty.energy.octopus.SupplierSmartCharging;
 import net.yudichev.jiotty.energy.octopus.TariffPriceSource;
 import net.yudichev.jiotty.energy.octopus.TariffUnitPrices;
 import net.yudichev.jiotty.energy.octopus.TestPrices;
@@ -80,6 +82,7 @@ import static net.yudichev.jiotty.common.lang.CompletableFutures.failure;
 import static net.yudichev.jiotty.common.lang.EvenMoreObjects.mapIfNotNull;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.FAILURE_RETRY_DELAY;
 import static net.yudichev.jiotty.energy.octopus.OctopusTariffCode.productCode;
+import static net.yudichev.jiotty.energy.octopus.SmartFlexDevices.ELECTRIC_VEHICLES_DEVICE_TYPE;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.FORWARD_WINDOW_SLOTS;
 import static net.yudichev.jiotty.energy.octopus.TestPrices.createFlatPrices;
@@ -1186,6 +1189,30 @@ class OctopusEnergyProviderServiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    void querySupplierSmartCharging_classifiesTheDevicesThatOctopusControl() {
+        startWithAgileAPricesAndARefreshTime();
+        when(accountService.getSmartFlexDevices()).thenReturn(completedFuture(List.of(SmartFlexDeviceStatus.builder()
+                                                                                                           .setDeviceType(ELECTRIC_VEHICLES_DEVICE_TYPE)
+                                                                                                           .setSuspended(false)
+                                                                                                           .setCurrentState("SMART_CONTROL_CAPABLE")
+                                                                                                           .build())));
+
+        CompletableFuture<SupplierSmartCharging> result = service.querySupplierSmartCharging();
+        clock.tick();
+
+        assertThat(result).succeedsWithin(Duration.ZERO).isEqualTo(SupplierSmartCharging.ON);
+    }
+
+    @Test
+    void querySupplierSmartCharging_failedRead_failsWithTheSameCause() {
+        startWithAgileAPricesAndARefreshTime();
+        var failure = new RuntimeException("Octopus failed");
+        when(accountService.getSmartFlexDevices()).thenReturn(failedFuture(failure));
+
+        assertThat(service.querySupplierSmartCharging()).failsWithin(Duration.ZERO).withThrowableThat().havingRootCause().isSameAs(failure);
+    }
+
     private static Instant costedReadingTailStart() {
         return COSTED_READING_UNTIL.minus(OctopusEnergyProviderService.COSTED_READING_TAIL_LENGTH);
     }
@@ -1232,6 +1259,7 @@ class OctopusEnergyProviderServiceTest {
                          arguments("queryProductDetails", query(service -> service.queryProductDetails(AGILE_PRODUCT))),
                          arguments("queryCostedConsumption", query(service -> service.queryCostedConsumption(MPAN, day, day))),
                          arguments("queryLatestCostedReading", query(service -> service.queryLatestCostedReading(MPAN, day, day.plus(Duration.ofDays(1))))),
+                         arguments("querySupplierSmartCharging", query(OctopusEnergyProviderService::querySupplierSmartCharging)),
                          arguments("latestConsumptionInstant", query(service -> service.latestConsumptionInstant(MPAN, METER_SERIAL))));
     }
 

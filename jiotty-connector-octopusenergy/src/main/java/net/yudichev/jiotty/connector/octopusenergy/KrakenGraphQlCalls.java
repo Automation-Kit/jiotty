@@ -74,12 +74,20 @@ final class KrakenGraphQlCalls {
     /// a cursor. A request without a cursor reads the latest page. The request's variables give the meter point, the range and the cursor. The range
     /// includes its start and excludes its end. A page's `startCursor` names the page before it.
     public static final String LATEST_READINGS_QUERY = createReadingsQuery("last", BEFORE_VARIABLE);
+    /// The GraphQL field that [#DEVICES_QUERY] selects, under which the answer's `data` lists the devices.
+    public static final String DEVICES_FIELD = "devices";
+    /// Reads the type and the smart-control status of every device that Octopus control on an account. The request's variables give the account. The query
+    /// selects no field that identifies a device, such as the device's id, name, make or model.
+    public static final String DEVICES_QUERY = "query($" + ACCOUNT_NUMBER_VARIABLE + ":String!){" + DEVICES_FIELD + "(accountNumber:$"
+                                               + ACCOUNT_NUMBER_VARIABLE + "){deviceType status{isSuspended currentState}}}";
+    public static final StringFormattable DEVICES_LOGGABLE_URL = createLoggableUrl(DEVICES_FIELD);
     /// The `type` of a statistic that prices part of a reading's energy.
     private static final String CONSUMPTION_COST_TYPE = "CONSUMPTION_COST";
     private static final MediaType JSON_MEDIA_TYPE = MediaType.get("application/json");
     private static final ObjectWriter REQUEST_WRITER = Json.createWriterFor(GraphQlRequest.class);
     private static final ObjectReader TOKEN_ANSWER_READER = createAnswerReader(TokenData.class);
     private static final ObjectReader READINGS_ANSWER_READER = createAnswerReader(ReadingsData.class);
+    private static final ObjectReader DEVICES_ANSWER_READER = createAnswerReader(DevicesData.class);
     private static final ObjectReader JWT_CLAIMS_READER = createReader(JwtClaims.class);
     private static final BaseEncoding JWT_PART_ENCODING = BaseEncoding.base64Url().omitPadding();
     /// The position of a page that no other page of readings precedes or follows.
@@ -178,6 +186,27 @@ final class KrakenGraphQlCalls {
         }
         return new ReadingsPageCursors(cursors.hasNextPage() ? Optional.of(requireField(cursors.endCursor(), "endCursor")) : Optional.empty(),
                                        cursors.hasPreviousPage() ? Optional.of(requireField(cursors.startCursor(), "startCursor")) : Optional.empty());
+    }
+
+    /// Reads the devices from `body`, the answer to [#DEVICES_QUERY].
+    ///
+    /// @param operationName names the request in the failures that this method throws
+    /// @return the status of each device, in the answer's order
+    /// @throws KrakenGraphQlException when the answer lists errors
+    /// @throws RuntimeException       when `body` cannot be read, or the answer lacks a device's type or status
+    public static List<SmartFlexDeviceStatus> readDevices(String operationName, String body) {
+        DevicesData data = readData(operationName, readAnswer(DEVICES_ANSWER_READER, body));
+        List<Device> devices = requireField(data.devices(), DEVICES_FIELD);
+        var statuses = ImmutableList.<SmartFlexDeviceStatus>builderWithExpectedSize(devices.size());
+        for (Device device : devices) {
+            DeviceStatus status = requireField(device.status(), "status");
+            statuses.add(SmartFlexDeviceStatus.builder()
+                                              .setDeviceType(requireField(device.deviceType(), "deviceType"))
+                                              .setSuspended(status.isSuspended())
+                                              .setCurrentState(status.currentState())
+                                              .build());
+        }
+        return statuses.build();
     }
 
     private static <D> GraphQlAnswer<D> readAnswer(ObjectReader answerReader, String body) {
@@ -381,6 +410,26 @@ final class KrakenGraphQlCalls {
     ///
     /// @param account the account whose readings the answer holds; `null` when the `data` has no `account`
     private record ReadingsData(@Nullable Account account) {
+    }
+
+    /// The `data` of an answer to [#DEVICES_QUERY].
+    ///
+    /// @param devices the devices on the account; `null` when the `data` has no {@value #DEVICES_FIELD}
+    private record DevicesData(@Nullable List<Device> devices) {
+    }
+
+    /// A device that Octopus control on an account.
+    ///
+    /// @param deviceType Octopus' type of the device, such as `ELECTRIC_VEHICLES`; `null` when the device has no `deviceType`
+    /// @param status     the device's smart-control status; `null` when the device has no `status`
+    private record Device(@Nullable String deviceType, @Nullable DeviceStatus status) {
+    }
+
+    /// The `status` of a device.
+    ///
+    /// @param isSuspended  whether the account holder has suspended Octopus' smart control of the device; `null` when the status has no `isSuspended`
+    /// @param currentState Octopus' state of the device, such as `SMART_CONTROL_OFF`; `null` when the status has no `currentState`
+    private record DeviceStatus(@Nullable Boolean isSuspended, @Nullable String currentState) {
     }
 
     /// The `errors` of an answer. An answer with HTTP status 400 has `errors` and no `data`.

@@ -360,7 +360,7 @@ class OptionsPostHandlerTest {
         verify(alertService).raise(eq(WARNING), any(), any(), any(Throwable.class));
     }
 
-    /// A client that hung up surfaces as the response's writes failing, which is what the container does once the connection is gone.
+    /// A client that hung up surfaces as the response's writes failing, which is what the container does once the connection has closed.
     private void submitToADepartedClient(String name, String value) {
         var brokenPipe = new CapturingServletOutputStream();
         brokenPipe.failWrites(true);

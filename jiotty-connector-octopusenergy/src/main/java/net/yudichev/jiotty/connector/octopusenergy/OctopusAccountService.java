@@ -42,4 +42,10 @@ public interface OctopusAccountService extends Closeable {
     /// @return the reading; empty when Octopus have priced no reading that starts in the range
     /// @throws IllegalArgumentException if `since` is not before `until`
     CompletableFuture<Optional<CostedReading>> getLatestCostedReading(String mpan, Instant since, Instant until);
+
+    /// Fetches the smart-control status of every device that Octopus control on this account, such as a car or a charge point. The outcome leaves the state
+    /// that [#subscribeToAuthState] delivers unchanged.
+    ///
+    /// @return the status of each device; empty when Octopus control no device on the account
+    CompletableFuture<List<SmartFlexDeviceStatus>> getSmartFlexDevices();
 }

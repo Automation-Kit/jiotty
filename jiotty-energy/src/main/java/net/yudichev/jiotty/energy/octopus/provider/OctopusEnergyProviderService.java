@@ -42,6 +42,8 @@ import net.yudichev.jiotty.energy.octopus.OctopusStreams;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffCode;
 import net.yudichev.jiotty.energy.octopus.PriceResults;
 import net.yudichev.jiotty.energy.octopus.RateSchedule;
+import net.yudichev.jiotty.energy.octopus.SmartFlexDevices;
+import net.yudichev.jiotty.energy.octopus.SupplierSmartCharging;
 import net.yudichev.jiotty.energy.octopus.TariffUnitPrices;
 import net.yudichev.jiotty.energy.octopus.UnitPrice;
 import net.yudichev.jiotty.energy.octopus.provider.AccountState.Loaded;
@@ -307,6 +309,13 @@ final class OctopusEnergyProviderService extends BasePanicPassingGraphBasedServe
                                                                   : accountService.getLatestCostedReading(mpan, since, tailStart),
                                                    executor());
         }, CompletableFuture::new, "queryLatestCostedReading");
+    }
+
+    @Override
+    public CompletableFuture<SupplierSmartCharging> querySupplierSmartCharging() {
+        return whenStartedOr(() -> accountService.getSmartFlexDevices().thenApplyAsync(SmartFlexDevices::supplierSmartCharging, executor()),
+                             CompletableFuture::new,
+                             "querySupplierSmartCharging");
     }
 
     @Override

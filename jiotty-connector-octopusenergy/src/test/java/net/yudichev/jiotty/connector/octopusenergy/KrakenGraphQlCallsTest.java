@@ -304,6 +304,73 @@ class KrakenGraphQlCallsTest {
         assertThatThrownBy(() -> readReadingsPage(data)).hasMessage("Octopus' GraphQL answer has no value");
     }
 
+    /// The query selects the type and the smart-control status of each device and no field that identifies a device. GDPR.md's entry for the devices read
+    /// names this test.
+    @Test
+    void devicesQuery_selectsOnlyTheTypeAndTheStatusOfEachDevice() {
+        assertThat(KrakenGraphQlCalls.DEVICES_QUERY)
+                .isEqualTo("query($accountNumber:String!){devices(accountNumber:$accountNumber){deviceType status{isSuspended currentState}}}");
+    }
+
+    @Test
+    void readDevices_readsEachDevice_inTheAnswersOrder_withAStateMissingFromOctopusSchema() {
+        List<SmartFlexDeviceStatus> devices = readDevices("""
+                                                          {"devices": [
+                                                            {"deviceType": "ELECTRIC_VEHICLES", "id": "00000000-0001",
+                                                             "status": {"isSuspended": true, "currentState": "SMART_CONTROL_OFF"}},
+                                                            {"deviceType": "HEAT_PUMPS", "status": {"isSuspended": false, "currentState": "NEW_STATE"}}]}
+                                                          """);
+
+        assertThat(devices).containsExactly(SmartFlexDeviceStatus.builder()
+                                                                 .setDeviceType("ELECTRIC_VEHICLES")
+                                                                 .setSuspended(true)
+                                                                 .setCurrentState("SMART_CONTROL_OFF")
+                                                                 .build(),
+                                            SmartFlexDeviceStatus.builder()
+                                                                 .setDeviceType("HEAT_PUMPS")
+                                                                 .setSuspended(false)
+                                                                 .setCurrentState("NEW_STATE")
+                                                                 .build());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"isSuspended\": null, \"currentState\": null}", "{}"})
+    void readDevices_statusWithANullOrAbsentField_readsItAsEmpty(String status) {
+        List<SmartFlexDeviceStatus> devices = readDevices("{\"devices\": [{\"deviceType\": \"ELECTRIC_VEHICLES\", \"status\": " + status + "}]}");
+
+        assertThat(devices).singleElement().satisfies(device -> {
+            assertThat(device.isSuspended()).isEmpty();
+            assertThat(device.currentState()).isEmpty();
+        });
+    }
+
+    @Test
+    void readDevices_noDevices_isEmpty() {
+        assertThat(readDevices("{\"devices\": []}")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+                                            {"devices": null}                                  | devices
+                                            {"devices": [{"status": {}}]}                      | deviceType
+                                            {"devices": [{"deviceType": "ELECTRIC_VEHICLES"}]} | status
+                                            """)
+    void readDevices_answerWithoutAFieldOfADevice_failsNamingTheField(String data, String missingFieldName) {
+        assertThatThrownBy(() -> readDevices(data)).hasMessage("Octopus' GraphQL answer has no " + missingFieldName);
+    }
+
+    @Test
+    void readDevices_errors_failWithTheErrorCode() {
+        assertThatThrownBy(() -> KrakenGraphQlCalls.readDevices(OPERATION_NAME, """
+                                                                                {"errors": [{"extensions": {"errorCode": "KT-CT-4321"}}]}
+                                                                                """))
+                .isInstanceOfSatisfying(KrakenGraphQlException.class, exception -> assertThat(exception.errorCode()).isEqualTo("KT-CT-4321"));
+    }
+
+    private static List<SmartFlexDeviceStatus> readDevices(String data) {
+        return KrakenGraphQlCalls.readDevices(OPERATION_NAME, createAnswer(data));
+    }
+
     private static KrakenGraphQlCalls.KrakenToken readToken(String data) {
         return KrakenGraphQlCalls.readToken(OPERATION_NAME, createAnswer(data));
     }

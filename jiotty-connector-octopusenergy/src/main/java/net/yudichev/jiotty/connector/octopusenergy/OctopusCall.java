@@ -6,6 +6,7 @@ enum OctopusCall {
     CONSUMPTION("consumption"),
     COSTED_CONSUMPTION("costed_consumption"),
     LATEST_COSTED_READING("latest_costed_reading"),
+    DEVICES("devices"),
     PRODUCTS("products"),
     PRODUCT_DETAILS("product_details"),
     UNIT_RATES("unit_rates"),

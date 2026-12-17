@@ -74,8 +74,8 @@ class AdminAlertServiceTest {
                         .satisfies(event -> assertThat(event.description()).isEqualTo(expectedDescription)));
     }
 
-    /// The labels are the point of this overload: they let a caller find the alert again — or delete it — once the subject it names is gone, which a title
-    /// alone cannot do.
+    /// The labels are the point of this overload. A caller can find or delete the alert by its labels after the alert's subject has been deleted, which
+    /// the title alone cannot do.
     @Test
     void raise_withLabels_carriesThemOntoTheAlertAndKeepsTheSubjectOutOfTheTitle() {
         service.raise(AdminAlertSeverity.WARNING, "Expiring an idle account failed", logger, "the sweep gave up",

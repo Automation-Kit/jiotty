@@ -211,7 +211,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
     }
 
     /// Deletes the given slots (undecodable rows) in one round-trip on the read's own connection, so the wipe shares the read's transaction and the bad bytes
-    /// are gone before the stream recomputes them.
+    /// are deleted before the stream recomputes them.
     private void wipeSlots(Connection connection, TimeSeriesStreamImpl<?> stream, List<Instant> slots) throws SQLException {
         var slotArray = new OffsetDateTime[slots.size()];
         for (int i = 0; i < slots.size(); i++) {

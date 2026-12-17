@@ -266,7 +266,7 @@ public final class SseChannel extends BaseIdempotentCloseable {
             response.flushBuffer();
             client = new SseClient(claim, clientId, idempotent(onStreamClosed::run));
         } catch (IOException e) {
-            // The connection has gone before the stream carried anything.
+            // The connection has closed before the stream carried anything.
             if (logger.isDebugEnabled()) {
                 logger.debug("[SSE {}] could not open stream {}: the client has gone", name, clientIdSeqNum, e);
             }

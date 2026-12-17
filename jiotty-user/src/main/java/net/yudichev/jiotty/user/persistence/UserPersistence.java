@@ -230,7 +230,7 @@ public interface UserPersistence {
         /// Invoked after a committed write deleted every user's activity days before `day`.
         void onDaysPurged(LocalDate day);
 
-        /// Invoked after a committed [#hardDelete] of the user `userId`, including a repeated one for a user who is already gone.
+        /// Invoked after a committed [#hardDelete] of the user `userId`, including a repeated one for a user who has already been deleted.
         ///
         /// @return a future that the future returned by [#hardDelete] waits for: that future completes only after this one completes, and completes
         ///         exceptionally if this one does
@@ -256,7 +256,7 @@ public interface UserPersistence {
         /// found unchanged, so the same state can arrive twice.
         void onChanged(UserProfileWithDeletion user);
 
-        /// Invoked after a committed [#hardDelete] of the user `userId`, including a repeated one for a user who is already gone.
+        /// Invoked after a committed [#hardDelete] of the user `userId`, including a repeated one for a user who has already been deleted.
         ///
         /// @return a future that the future returned by [#hardDelete] waits for: that future completes only after this one completes, and completes
         ///         exceptionally if this one does

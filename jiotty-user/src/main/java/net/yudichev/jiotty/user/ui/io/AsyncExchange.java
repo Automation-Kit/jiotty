@@ -246,7 +246,7 @@ public final class AsyncExchange {
             applyStatusAndHeaders(answer);
             output.start();
         } catch (IOException e) {
-            // The response's output stream could not be opened, as when the client has gone.
+            // The response's output stream could not be opened, as when the client has disconnected.
             if (logger.isDebugEnabled()) {
                 logger.debug("[{}] Could not open the response to answer with {}", id, answer.status(), e);
             }
@@ -309,7 +309,7 @@ public final class AsyncExchange {
         /// @throws IOException if the response's output stream cannot be opened
         public ContainerOutput createOutput(OutputSource source, Consumer<EndReason> endListener) throws IOException {
             var output = new ContainerOutput(this, ContainerStream.of(request(), response), source, endListener);
-            // Recorded, so that a dispatch throwing after this point ends the output rather than leaving it to a holder that has gone.
+            // Recorded, so that a dispatch throwing after this point ends the output rather than leaving the output to a holder that will never end the output.
             phase.compareAndSet(CLAIMED_WITHOUT_OUTPUT, new Claimed(output));
             return output;
         }

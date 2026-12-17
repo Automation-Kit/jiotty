@@ -29,7 +29,7 @@ public interface ContainerStream {
 
     /// Starts writing `buffer`. May be called only when [#isReady()] last returned `true`, or from [WriteListener#onWritePossible()].
     ///
-    /// @throws IOException if the response cannot be written, as when the client has gone
+    /// @throws IOException if the response cannot be written, as when the client has disconnected
     void write(ByteBuffer buffer) throws IOException;
 
     /// Returns the stream of `response`, the response to `request`.

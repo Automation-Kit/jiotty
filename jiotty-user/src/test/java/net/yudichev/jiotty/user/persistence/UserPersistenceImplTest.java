@@ -505,7 +505,7 @@ class UserPersistenceImplTest {
                 .isInstanceOfSatisfying(UserPersistence.IdentityResolution.SoftDeleted.class,
                                         softDeleted -> assertThat(softDeleted.profile().id()).isEqualTo(created.id()));
 
-        // after hard-delete the identity row is gone, so resolution is Absent
+        // after hard-delete the identity row is deleted, so resolution is Absent
         userPersistence.hardDelete(created.id()).get(5, SECONDS);
         assertThat(userPersistence.resolveByIdentity(identity).get(5, SECONDS))
                 .isInstanceOf(UserPersistence.IdentityResolution.Absent.class);
@@ -549,7 +549,7 @@ class UserPersistenceImplTest {
                 .extracting(UserIdentityRecord::identity)
                 .containsExactly(identity);
 
-        // once hard-deleted the rows are physically gone, so even the ignoring-deletion list is empty
+        // once hard-deleted the rows are physically removed, so even the ignoring-deletion list is empty
         userPersistence.hardDelete(created.id()).get(5, SECONDS);
         assertThat(userPersistence.listIdentitiesIgnoringDeletion(created.id()).get(5, SECONDS)).isEmpty();
     }
@@ -1192,7 +1192,7 @@ class UserPersistenceImplTest {
         assertThat(userPersistence.getByIdIgnoringDeletion(created.id()).get(5, SECONDS)).isPresent();
         assertThat(userPersistence.listIdentities(created.id()).get(5, SECONDS)).isEmpty();
         assertThat(userPersistence.resolveByIdentity(identity).get(5, SECONDS)).isInstanceOf(UserPersistence.IdentityResolution.SoftDeleted.class);
-        // A second call reports that the account had already gone, which is a different fact from its owner having come back.
+        // A second call reports that the account had already been soft-deleted, which is a different fact from its owner having come back.
         assertThat(userPersistence.softDeleteIfInactiveSince(created.id(), cutoff).get(5, SECONDS))
                 .isEqualTo(ConditionalSoftDeleteOutcome.ALREADY_SOFT_DELETED);
     }

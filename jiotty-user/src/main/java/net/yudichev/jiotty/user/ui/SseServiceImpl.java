@@ -15,6 +15,8 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.throttling.ThrottlingConsumer;
+import net.yudichev.jiotty.common.observer.ObservableValue;
+import net.yudichev.jiotty.common.observer.SimpleObservableValue;
 import net.yudichev.jiotty.user.ui.options.Option;
 import net.yudichev.jiotty.user.ui.options.OptionDto;
 import net.yudichev.jiotty.user.ui.sse.SseChannel;
@@ -29,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static com.google.common.base.Preconditions.checkArgument;
@@ -45,8 +48,8 @@ import static net.yudichev.jiotty.user.ui.Bindings.UIExecutor;
 import static net.yudichev.jiotty.user.ui.UIServerModule.Dependency;
 import static net.yudichev.jiotty.user.ui.UIServerModule.SubjectId;
 
-/// Streams one user's options and displayables to their open UI clients over the shared [SseChannel] transport.
-public final class SseServiceImpl extends BaseLifecycleComponent implements SseService {
+/// Streams one user's options and displayables to their open UI clients over the shared [SseChannel] transport, and counts the streams that are open.
+public final class SseServiceImpl extends BaseLifecycleComponent implements SseService, OpenStreamCount {
     @VisibleForTesting
     static final String OPTIONS_UPDATE_EVENT = "options-update";
     @VisibleForTesting
@@ -67,6 +70,7 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
     private final Timer headersToSnapshotStartTimer;
     private final Timer displayablesSnapshotTimer;
     private final Timer optionsSnapshotTimer;
+    private final SimpleObservableValue<Integer> openStreamCountValue = ObservableValue.simple(0);
 
     private SchedulingExecutor executor;
     private SseChannel channel;
@@ -125,6 +129,13 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
                              channel);
     }
 
+    /// Delivers to `consumer` on the [UIExecutor] executor.
+    @Override
+    public Closeable subscribe(Consumer<Integer> consumer) {
+        checkNotNull(consumer, "consumer");
+        return whenStartedAndNotLifecycling(() -> openStreamCountValue.subscribe(executor, consumer));
+    }
+
     @Override
     public Closeable startSse(HttpServletRequest request, HttpServletResponse response, Runnable onStreamClosed) {
         Timer.Sample headersToSnapshotStartSample = Timer.start(meterRegistry);
@@ -133,7 +144,17 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
             checkState(channel != null, "%s was asked for a stream before it started", this);
             return channel;
         });
-        return streamChannel.startStream(request, response, onStreamClosed, sink -> sendInitialImageTo(sink, headersToSnapshotStartSample));
+        var countedStream = new CountedStream();
+        return streamChannel.startStream(request,
+                                         response,
+                                         () -> {
+                                             onStreamClosed.run();
+                                             ifNotStopped(countedStream::uncount);
+                                         },
+                                         sink -> {
+                                             ifNotStopped(countedStream::count);
+                                             sendInitialImageTo(sink, headersToSnapshotStartSample);
+                                         });
     }
 
     private void sendInitialImageTo(SseSink sink, Timer.Sample headersToSnapshotStartSample) {
@@ -212,6 +233,28 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
 
     private static String toDomId(String raw) {
         return TAB_NAME_TO_ID_CONVERSION_PATTERN.matcher(raw).replaceAll("-");
+    }
+
+    /// One stream's share of the open-stream count.
+    private final class CountedStream {
+        private boolean counted;
+
+        public void count() {
+            counted = true;
+            changeOpenStreamCount(1);
+        }
+
+        /// Removes the stream from the count if [#count()] added the stream. [SseChannel] also runs the close callback for a stream that it refuses or that
+        /// fails to open.
+        public void uncount() {
+            if (counted) {
+                changeOpenStreamCount(-1);
+            }
+        }
+
+        private void changeOpenStreamCount(int delta) {
+            openStreamCountValue.accept(openStreamCountValue.get() + delta);
+        }
     }
 
     private record OptionsUpdateFrame(List<OptionsTab> tabs) {}

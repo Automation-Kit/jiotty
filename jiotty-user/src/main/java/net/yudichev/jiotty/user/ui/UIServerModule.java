@@ -41,6 +41,7 @@ import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotatio
 import static net.yudichev.jiotty.user.ui.Bindings.UIExecutor;
 
 /// Exposes [UIServer] for the app to register UI components and [UIServerRuntime] for the HTTP server to handle requests and streams against those components.
+/// It also exposes [OpenStreamCount].
 ///
 /// All [UIServer]-scoped sub-components share one per-instance [SchedulingExecutor] bound under [UIExecutor] so their state mutations are serialised through a
 /// single thread.
@@ -50,7 +51,7 @@ import static net.yudichev.jiotty.user.ui.Bindings.UIExecutor;
 /// internally and are not contributed by callers.
 ///
 /// The [AdminAlertService] supplied via [Builder#setAdminAlertService] is required and is consumed by the built-in handlers to surface internal failures as
-/// admin alerts (rather than only logging them).
+/// admin alerts.
 ///
 /// The [UIServer] the app registers with is [UIServerImpl] unless [Builder#withUIServer] names another. The spec is resolved in this module's scope, so a
 /// replacement that wraps the real server takes [UIServerImpl] in its `@Inject` constructor.
@@ -137,7 +138,10 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
         bind(OptionRegistry.class).to(registerLifecycleComponent(OptionRegistryImpl.class));
         expose(OptionRegistry.class);
         bind(DisplayableRegistry.class).to(registerLifecycleComponent(DisplayableRegistryImpl.class));
-        bind(SseService.class).to(registerLifecycleComponent(SseServiceImpl.class));
+        Key<SseServiceImpl> sseServiceKey = registerLifecycleComponent(SseServiceImpl.class);
+        bind(SseService.class).to(sseServiceKey);
+        bind(OpenStreamCount.class).to(sseServiceKey);
+        expose(OpenStreamCount.class);
 
         uiServerSpec.bind(UIServer.class).annotatedWith(Dependency.class).installedBy(this::installLifecycleComponentModule);
         bind(UIServer.class).to(Key.get(UIServer.class, Dependency.class)).in(Singleton.class);

@@ -84,6 +84,8 @@ import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ACC
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.AFTER_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.API_KEY_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.BEFORE_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.DEVICES_LOGGABLE_URL;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.DEVICES_QUERY;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.END_AT_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ERROR_CODE_EXTRACTOR;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.GRAPHQL_URL;
@@ -119,6 +121,9 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     static final String COSTED_CONSUMPTION_OPERATION_NAME = "get Octopus costed consumption";
     @VisibleForTesting
     static final String LATEST_COSTED_READING_OPERATION_NAME = "get Octopus latest costed reading";
+    @VisibleForTesting
+    static final String SMART_FLEX_DEVICES_OPERATION_NAME = "get Octopus smart-flex devices";
+    private static final OctopusRequestTag DEVICES_TAG = new OctopusRequestTag(OctopusCall.DEVICES, RangeBucket.NONE);
     private static final OctopusRequestTag PRODUCTS_TAG = new OctopusRequestTag(OctopusCall.PRODUCTS, RangeBucket.NONE);
     private static final OctopusRequestTag PRODUCT_DETAILS_TAG = new OctopusRequestTag(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE);
     private static final OctopusRequestTag ACCOUNT_TAG = new OctopusRequestTag(OctopusCall.ACCOUNT, RangeBucket.NONE);
@@ -485,6 +490,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         private final String accountUrl;
         private final StringFormattable loggableAccountUrl;
         private final RequestBody tokenRequestBody;
+        private final RequestBody devicesRequestBody;
         /// The token request that is running, or whose token is in use; `null` before the first request and once Octopus have rejected its token.
         @GuardedBy("OctopusEnergyImpl.this.executor")
         private @Nullable CompletableFuture<KrakenToken> tokenRequest;
@@ -494,6 +500,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
             accountUrl = accountUrl(key.accountId());
             loggableAccountUrl = maskPersonalValues(accountUrl, key.accountId());
             tokenRequestBody = createRequestBody(OBTAIN_TOKEN_MUTATION, ImmutableMap.of(API_KEY_VARIABLE, key.apiKey()));
+            devicesRequestBody = createRequestBody(DEVICES_QUERY, ImmutableMap.of(ACCOUNT_NUMBER_VARIABLE, key.accountId()));
         }
 
         @Override
@@ -651,8 +658,19 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                .buildOrThrow();
         }
 
-        /// Sends the readings request `body` with this account's token. When Octopus reject the token, this method obtains a new token and sends the request
-        /// once more.
+        @Override
+        public CompletableFuture<List<SmartFlexDeviceStatus>> getSmartFlexDevices() {
+            return apiMetrics.timeCall(() -> withTokenRetry(token -> post(SMART_FLEX_DEVICES_OPERATION_NAME,
+                                                                          DEVICES_TAG,
+                                                                          DEVICES_LOGGABLE_URL,
+                                                                          devicesRequestBody,
+                                                                          token,
+                                                                          KrakenGraphQlCalls::readDevices)),
+                                       DEVICES_TAG);
+        }
+
+        /// Sends the readings request `body` with this account's token. When Octopus reject the token, this method obtains a new token and sends the
+        /// request once more.
         ///
         /// @param readingSink receives each reading of the page that the answer holds, in time order
         /// @return the cursors of the pages either side of the page that the answer holds
@@ -660,10 +678,16 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                                                      OctopusRequestTag tag,
                                                                      RequestBody body,
                                                                      Consumer<? super CostedReading> readingSink) {
-            return currentToken().thenCompose(token -> postReadings(operationName, tag, body, token, readingSink).exceptionallyCompose(
-                    failure -> isTokenRejection(failure)
-                               ? renewToken(token).thenCompose(renewedToken -> postReadings(operationName, tag, body, renewedToken, readingSink))
-                               : failedFuture(failure)));
+            return withTokenRetry(token -> postReadings(operationName, tag, body, token, readingSink));
+        }
+
+        /// Makes `call` with this account's token. When Octopus reject the token, this method obtains a new token and makes `call` once more.
+        ///
+        /// @param <T>  the type of the call's value
+        /// @param call sends a GraphQL request with the token that is its argument
+        private <T> CompletableFuture<T> withTokenRetry(Function<KrakenToken, CompletableFuture<T>> call) {
+            return currentToken().thenCompose(token -> call.apply(token).exceptionallyCompose(
+                    failure -> isTokenRejection(failure) ? renewToken(token).thenCompose(call) : failedFuture(failure)));
         }
 
         private CompletableFuture<KrakenToken> currentToken() {

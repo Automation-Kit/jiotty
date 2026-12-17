@@ -72,6 +72,7 @@ import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ACC
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.AFTER_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.API_KEY_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.BEFORE_VARIABLE;
+import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.DEVICES_FIELD;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.END_AT_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.MPAN_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.READINGS_FIELD;
@@ -104,7 +105,12 @@ class OctopusEnergyImplTest {
     /// The form of Octopus' GraphQL date-times, such as `2026-12-03T22:30:00+00:00`.
     private static final DateTimeFormatter OCTOPUS_DATE_TIME = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssxxx");
     /// The GraphQL fields that [OctopusEnergyImpl] queries. [#graphQlFieldOf] returns the one of these fields that the query of a request selects.
-    private static final List<String> GRAPHQL_FIELDS = List.of(TOKEN_FIELD, READINGS_FIELD);
+    private static final List<String> GRAPHQL_FIELDS = List.of(TOKEN_FIELD, READINGS_FIELD, DEVICES_FIELD);
+    private static final GraphQlAnswer DEVICES_ANSWER = new GraphQlAnswer(OK_200, """
+                                                                                  {"data": {"devices": [{"deviceType": "ELECTRIC_VEHICLES",
+                                                                                    "status": {"isSuspended": false,
+                                                                                               "currentState": "SMART_CONTROL_IN_PROGRESS"}}]}}
+                                                                                  """);
     private static final Instant READINGS_FROM = Instant.parse("2026-12-03T22:00:00Z");
     private static final Instant READINGS_LAST_SLOT_START = Instant.parse("2026-12-03T22:30:00Z");
     private static final Instant READINGS_END = Instant.parse("2026-12-03T23:00:00Z");
@@ -1372,6 +1378,106 @@ class OctopusEnergyImplTest {
     }
 
     @Test
+    void getSmartFlexDevices_readsTheDevices_withTheAccountNumberAsAVariableAndTheTokenAsTheAuthorization_andRecordsOneCall() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(DEVICES_FIELD, DEVICES_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<SmartFlexDeviceStatus>> devices = account.getSmartFlexDevices();
+            clock.tick();
+
+            assertThat(devices).succeedsWithin(Duration.ZERO)
+                               .asInstanceOf(InstanceOfAssertFactories.list(SmartFlexDeviceStatus.class))
+                               .singleElement()
+                               .satisfies(device -> {
+                                   assertThat(device.deviceType()).isEqualTo("ELECTRIC_VEHICLES");
+                                   assertThat(device.isSuspended()).hasValue(false);
+                                   assertThat(device.currentState()).hasValue("SMART_CONTROL_IN_PROGRESS");
+                               });
+        }
+        assertThat(graphQlRequests(DEVICES_FIELD)).singleElement().satisfies(request -> {
+            assertThat(request.header(AUTHORIZATION)).isEqualTo(TOKEN);
+            JsonNode body = Json.parse(bodyOf(request));
+            assertThat(body.path("variables").path(ACCOUNT_NUMBER_VARIABLE).asText()).isEqualTo(ACCOUNT_ID);
+            assertThat(body.path("query").asText()).doesNotContain(ACCOUNT_ID);
+        });
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.DEVICES.tagValue(),
+                                                          RangeBucket.NONE.tagValue(),
+                                                          OctopusApiMetrics.SUCCESS_OUTCOME,
+                                                          1L));
+    }
+
+    @Test
+    void getSmartFlexDevices_rejectedToken_isRenewedOnce_andTheQuerySentAgain() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN), createTokenAnswer(RENEWED_TOKEN));
+        stubGraphQl(DEVICES_FIELD, createErrorsAnswer(OK_200, "KT-CT-1143"), DEVICES_ANSWER);
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<SmartFlexDeviceStatus>> devices = account.getSmartFlexDevices();
+            clock.tick();
+
+            assertThat(devices).succeedsWithin(Duration.ZERO).asInstanceOf(InstanceOfAssertFactories.list(SmartFlexDeviceStatus.class)).hasSize(1);
+        }
+        assertThat(graphQlRequests(DEVICES_FIELD)).extracting(request -> request.header(AUTHORIZATION)).containsExactly(TOKEN, RENEWED_TOKEN);
+    }
+
+    @Test
+    void getSmartFlexDevices_keepsTheAccountNumberTheKeyAndTheTokenOutOfTheLogAndTheFailure() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(DEVICES_FIELD, DEVICES_ANSWER, createErrorsAnswer(OK_200, "KT-CT-4321"));
+
+        try (LogCapture connectorLog = LogCapture.capture(OctopusEnergyImpl.class, Level.DEBUG);
+             LogCapture restLog = LogCapture.capture(RestClients.class, Level.DEBUG);
+             OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<SmartFlexDeviceStatus>> devices = account.getSmartFlexDevices();
+            clock.tick();
+            assertThat(devices).succeedsWithin(Duration.ZERO);
+            CompletableFuture<List<SmartFlexDeviceStatus>> refusedDevices = account.getSmartFlexDevices();
+            clock.tick();
+
+            assertThat(refusedDevices).failsWithin(Duration.ZERO)
+                                      .withThrowableThat()
+                                      .satisfies(failure -> {
+                                          assertThat(getCausalChain(failure)).hasAtLeastOneElementOfType(KrakenGraphQlException.class);
+                                          assertCausalChainOmits(failure, ACCOUNT_ID, API_KEY, TOKEN);
+                                      });
+            assertLinesOmit(connectorLog, restLog, ACCOUNT_ID, API_KEY, TOKEN, "SMART_CONTROL_IN_PROGRESS");
+        }
+    }
+
+    @Test
+    void getSmartFlexDevices_unreadableAnswer_keepsTheDevicesAndIdentifiersOutOfTheFailureAndTheLog() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+        stubGraphQl(DEVICES_FIELD, new GraphQlAnswer(OK_200, """
+                                                             {"data": {"devices": [{"deviceType": "HEAT_PUMPS",
+                                                               "status": {"isSuspended": "sometimes", "currentState": "SMART_CONTROL_CAPABLE"}}]}}
+                                                             """));
+
+        try (LogCapture connectorLog = LogCapture.capture(OctopusEnergyImpl.class, Level.DEBUG);
+             LogCapture restLog = LogCapture.capture(RestClients.class, Level.DEBUG);
+             OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<SmartFlexDeviceStatus>> devices = account.getSmartFlexDevices();
+            clock.tick();
+
+            assertThat(devices).failsWithin(Duration.ZERO)
+                               .withThrowableThat()
+                               .satisfies(failure -> {
+                                   assertThat(getCausalChain(failure)).extracting(Throwable::getMessage)
+                                                                      .anySatisfy(message -> assertThat(message).startsWith(
+                                                                              "Octopus' GraphQL answer cannot be read"));
+                                   assertCausalChainOmits(failure,
+                                                          ACCOUNT_ID,
+                                                          API_KEY,
+                                                          TOKEN,
+                                                          "HEAT_PUMPS",
+                                                          "sometimes",
+                                                          "SMART_CONTROL_CAPABLE");
+                               });
+            assertLinesOmit(connectorLog, restLog, ACCOUNT_ID, API_KEY, TOKEN, "HEAT_PUMPS", "sometimes", "SMART_CONTROL_CAPABLE");
+        }
+    }
+
+    @Test
     void getConsumption_twoPages_recordsOneCall() {
         Instant from = Instant.parse("2024-01-15T00:00:00Z");
         Instant to = Instant.parse("2024-01-15T01:00:00Z");
@@ -1787,12 +1893,14 @@ class OctopusEnergyImplTest {
         try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
             account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
             account.getLatestCostedReading(MPAN, READINGS_FROM, READINGS_END);
+            account.getSmartFlexDevices();
             clock.tick();
         }
 
         assertThat(retryExecutor.operationNames()).containsExactlyInAnyOrder(OctopusEnergyImpl.TOKEN_OPERATION_NAME,
                                                                              OctopusEnergyImpl.COSTED_CONSUMPTION_OPERATION_NAME,
-                                                                             OctopusEnergyImpl.LATEST_COSTED_READING_OPERATION_NAME);
+                                                                             OctopusEnergyImpl.LATEST_COSTED_READING_OPERATION_NAME,
+                                                                             OctopusEnergyImpl.SMART_FLEX_DEVICES_OPERATION_NAME);
     }
 
     private void stubGraphQl(String field, GraphQlAnswer... answers) {

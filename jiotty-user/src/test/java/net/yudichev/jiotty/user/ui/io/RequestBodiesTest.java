@@ -225,7 +225,7 @@ class RequestBodiesTest {
         assertThat(result).failsWithin(Duration.ZERO).withThrowableThat().withCauseInstanceOf(IOException.class);
     }
 
-    /// The container aborts an exchange whose client has gone, and invokes no read callback for it.
+    /// The container aborts an exchange whose client has disconnected, and invokes no read callback for it.
     @Test
     void aReadEndsWhenItsExchangeIsAborted() {
         withPartialInputStream();

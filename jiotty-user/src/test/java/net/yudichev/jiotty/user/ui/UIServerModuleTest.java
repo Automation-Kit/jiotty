@@ -113,6 +113,12 @@ class UIServerModuleTest {
         assertThat(moduleInjector.getInstance(Key.get(Integer.class, SseServiceImpl.MaxStreams.class))).isEqualTo(3);
     }
 
+    /// [OpenStreamCount] is the [SseService] instance. [OpenStreamCount#subscribe] therefore counts every displayables stream that [UIServerModule] serves.
+    @Test
+    void exposesTheOpenStreamCountOfTheStreamingService() {
+        assertThat(injector.getInstance(OpenStreamCount.class)).isSameAs(moduleInjectorOf(injector).getInstance(SseService.class));
+    }
+
     @Test
     void bindsTheNoOpOptionValueListenerWhenNoneIsNamed() {
         assertThat(optionValueListenerOf(injector)).isSameAs(OptionValueListener.NO_OP);

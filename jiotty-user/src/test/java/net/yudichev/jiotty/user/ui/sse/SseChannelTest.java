@@ -289,8 +289,8 @@ class SseChannelTest {
                          arguments(named("completion", (ContainerEvent) FakeAsyncContext::complete)));
     }
 
-    /// When a client has gone before its headers went out, the channel, which holds the exchange's claim, completes the exchange and gives the client's slots
-    /// back.
+    /// The channel holds the exchange's claim. When a client has disconnected before the client's headers were written, the channel completes the exchange
+    /// and gives the client's slots back.
     @Test
     void aClientWhoseHeadersCannotBeWrittenGivesItsCapacitySlotBack() {
         SseCapture capture = newCapture("host1", 1111);

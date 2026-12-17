@@ -23,7 +23,7 @@ import java.util.function.Consumer;
 /// Beyond the shutdown contract of [EnergyPriceService], from the moment its shutdown begins:
 /// - [#subscribeToAuthState] and [#subscribeToAccountDetails] deliver nothing to their consumer and return a [Closeable] that does nothing;
 /// - [#queryConsumption], [#queryUnitPrices], [#queryStandingCharges], [#queryProducts], [#queryProductDetails], [#queryCostedConsumption],
-///   [#queryLatestCostedReading] and [#latestConsumptionInstant] return a future that never completes.
+///   [#queryLatestCostedReading], [#querySupplierSmartCharging] and [#latestConsumptionInstant] return a future that never completes.
 ///
 /// A caller that may hold the service while its shutdown begins must bound each wait on such a future, for example with a timeout. That caller must not
 /// share such a future with a later call, whether by caching the future or by letting a later call join a query that is still in flight.
@@ -34,7 +34,8 @@ import java.util.function.Consumer;
 /// forward [PriceProfile] delivered through [EnergyPriceService#subscribeToPrices] fetches the tariff's few rate rows directly. A rate with no end date
 /// covers future slots, and the cache must never hold those slots as final. That retrieval returns prices for the slots ahead, never rows for a slot that the
 /// cache holds as settled. [#queryCostedConsumption] and [#queryLatestCostedReading] MUST NOT be served from a cache. The provider prices a
-/// reading some hours after the reading arrives. A cache would hold an unpriced reading as settled.
+/// reading some hours after the reading arrives. A cache would hold an unpriced reading as settled. [#querySupplierSmartCharging] MUST NOT be served from a
+/// cache either: its answer changes as soon as the customer turns the provider's smart charging on or off.
 public interface EnergyProviderService extends EnergyPriceService {
     /// Subscribes to authentication-state changes for the account's credentials. The current state is delivered to the new subscriber immediately. The
     /// returned [Closeable] cancels the subscription.
@@ -89,6 +90,9 @@ public interface EnergyProviderService extends EnergyPriceService {
     /// @return the reading; empty when the provider has priced none of the readings in that range
     /// @throws IllegalArgumentException if `since` is not before `until`
     CompletableFuture<Optional<CostedReading>> queryLatestCostedReading(String mpan, Instant since, Instant until);
+
+    /// Reads whether the provider's own smart charging controls a car on the account now.
+    CompletableFuture<SupplierSmartCharging> querySupplierSmartCharging();
 
     /// Finds the latest half-hourly consumption slot that the provider has *published* for the meter `meterSerial` of the meter point `mpan`, among the
     /// slots that start within a period ending now. The implementation sets the length of that period. The provider publishes smart-meter consumption from a

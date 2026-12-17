@@ -684,7 +684,81 @@ class SseServiceImplTest {
 
     // endregion
 
+    // region OpenStreamCount
+
+    @Test
+    void openStreamCount_isDeliveredOnSubscription_andAfterEachOpenAndClose() {
+        List<Integer> counts = subscribeToOpenStreamCount();
+        var capture = new SseCapture(LOCAL_HOST, LOCAL_PORT);
+
+        Closeable stream = capture.startOn(sseService);
+        clock.tick();
+        stream.close();
+        clock.tick();
+
+        assertThat(counts).containsExactly(0, 1, 0);
+    }
+
+    /// A client that returns before the server has seen its old stream close opens a second stream, and the open-stream count rises.
+    @Test
+    void openStreamCount_secondStreamWhileTheFirstIsOpen_rises() {
+        List<Integer> counts = subscribeToOpenStreamCount();
+
+        connectSseClient("host0", 1000);
+        connectSseClient("host1", 1001);
+
+        assertThat(counts).containsExactly(0, 1, 2);
+    }
+
+    @Test
+    void openStreamCount_subscriberAfterAStreamOpened_receivesTheCurrentCount() {
+        connectSseClient();
+
+        assertThat(subscribeToOpenStreamCount()).containsExactly(1);
+    }
+
+    @Test
+    void openStreamCount_refusedStream_isNeverCounted() {
+        for (int i = 0; i < MAX_STREAMS; i++) {
+            connectSseClient("host" + i, 1000 + i);
+        }
+        List<Integer> counts = subscribeToOpenStreamCount();
+
+        SseCapture refusedCapture = connectSseClient("host-refused", 2000);
+
+        verify(refusedCapture.onStreamClosed).run();
+        assertThat(counts).containsExactly(MAX_STREAMS);
+    }
+
+    @Test
+    void openStreamCount_closedSubscription_receivesNothingMore() {
+        var counts = new ArrayList<Integer>();
+        Closeable subscription = sseService.subscribe(counts::add);
+        clock.tick();
+
+        subscription.close();
+        connectSseClient();
+
+        assertThat(counts).containsExactly(0);
+    }
+
+    @Test
+    void openStreamCount_subscriptionBeforeStarting_fails() {
+        SseServiceImpl unstartedService = newService(() -> clock.createSingleThreadedSchedulingExecutor("unstarted"), optionRegistry, MAX_STREAMS);
+
+        assertThatThrownBy(() -> unstartedService.subscribe(_ -> {})).isInstanceOf(IllegalStateException.class);
+    }
+
+    // endregion
+
     // region helpers
+
+    private List<Integer> subscribeToOpenStreamCount() {
+        var counts = new ArrayList<Integer>();
+        sseService.subscribe(counts::add);
+        clock.tick();
+        return counts;
+    }
 
     private SseServiceImpl newService(Provider<SchedulingExecutor> executorProvider, OptionRegistry serviceOptionRegistry, int maxStreams) {
         return new SseServiceImpl(executorProvider,

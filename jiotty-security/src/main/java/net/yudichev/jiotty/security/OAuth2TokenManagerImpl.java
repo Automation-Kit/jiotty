@@ -59,8 +59,8 @@ import static net.yudichev.jiotty.security.Bindings.TokenUrl;
 
 @SuppressWarnings({"FieldAccessNotGuarded", "NonFinalGuard"}) // @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see
 public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OAuth2TokenManager {
-    /// Token-endpoint error codes that report the grant itself as gone. No refresh can succeed after one of them, and the user has to authorise again. The
-    /// set holds these codes:
+    /// Token-endpoint error codes that report the grant itself as invalid. No refresh can succeed after one of them, and the user has to authorise again.
+    /// The set holds these codes:
     /// - `invalid_grant` (RFC 6749 §5.2), for an expired, revoked or already-consumed grant, which is what a password change produces;
     /// - the OpenID Connect §3.1.2.6 codes that mean the end user must interact.
     ///

@@ -897,8 +897,8 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
         });
     }
 
-    /// Why the conditional statement matched nothing: the row is gone, it is already soft-deleted, or the user has been active since the cutoff. Only the last
-    /// of those is about their activity, so the three cannot be collapsed.
+    /// Why the conditional statement matched nothing: the row has been deleted, the user is already soft-deleted, or the user has been active since the
+    /// cutoff. Only the last of those is about their activity, so the three cannot be collapsed.
     private ConditionalSoftDeleteOutcome classifyMissedConditionalDelete(Connection connection, String userId) throws SQLException {
         try (PreparedStatement stmt = connection.prepareStatement(selectUserDeletedAtSql)) {
             stmt.setString(1, userId);

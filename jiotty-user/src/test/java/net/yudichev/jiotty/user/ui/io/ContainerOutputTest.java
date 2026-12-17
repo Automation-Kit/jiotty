@@ -253,7 +253,7 @@ class ContainerOutputTest {
         assertThat(endReasons).singleElement().isInstanceOf(EndReason.Failed.class);
     }
 
-    /// The container aborts an exchange whose client has gone; its end ends the output, which then has nothing to complete.
+    /// The container aborts an exchange whose client has disconnected; its end ends the output, which then has nothing to complete.
     @Test
     void anExchangeTheContainerAbortsEndsTheOutput() {
         output.start();
