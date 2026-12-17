@@ -62,7 +62,7 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
     private final BindingSpec<UIServer> uiServerSpec;
     private final BindingSpec<SseAdmission> sseAdmissionSpec;
     private final BindingSpec<Integer> maxSseStreamsSpec;
-    private final BindingSpec<OptionSaveListener> optionSaveListenerSpec;
+    private final BindingSpec<OptionValueListener> optionValueListenerSpec;
     private final List<BindingSpec<ApiPathHandler>> apiPathHandlerSpecs;
 
     private UIServerModule(BindingSpec<String> threadNameSuffixSpec,
@@ -72,7 +72,7 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
                            BindingSpec<UIServer> uiServerSpec,
                            BindingSpec<SseAdmission> sseAdmissionSpec,
                            BindingSpec<Integer> maxSseStreamsSpec,
-                           BindingSpec<OptionSaveListener> optionSaveListenerSpec,
+                           BindingSpec<OptionValueListener> optionValueListenerSpec,
                            List<BindingSpec<ApiPathHandler>> apiPathHandlerSpecs) {
         this.threadNameSuffixSpec = checkNotNull(threadNameSuffixSpec);
         this.optionsThrottlingPeriodSpec = checkNotNull(optionsThrottlingPeriodSpec);
@@ -81,7 +81,7 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
         this.uiServerSpec = checkNotNull(uiServerSpec);
         this.sseAdmissionSpec = checkNotNull(sseAdmissionSpec);
         this.maxSseStreamsSpec = checkNotNull(maxSseStreamsSpec);
-        this.optionSaveListenerSpec = checkNotNull(optionSaveListenerSpec);
+        this.optionValueListenerSpec = checkNotNull(optionValueListenerSpec);
         this.apiPathHandlerSpecs = ImmutableList.copyOf(apiPathHandlerSpecs);
     }
 
@@ -131,9 +131,9 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
                                    .annotatedWith(SseServiceImpl.OptionsThrottlingPeriod.class)
                                    .installedBy(this::installLifecycleComponentModule);
 
-        optionSaveListenerSpec.bind(OptionSaveListener.class)
-                              .annotatedWith(Dependency.class)
-                              .installedBy(this::installLifecycleComponentModule);
+        optionValueListenerSpec.bind(OptionValueListener.class)
+                               .annotatedWith(Dependency.class)
+                               .installedBy(this::installLifecycleComponentModule);
         bind(OptionRegistry.class).to(registerLifecycleComponent(OptionRegistryImpl.class));
         expose(OptionRegistry.class);
         bind(DisplayableRegistry.class).to(registerLifecycleComponent(DisplayableRegistryImpl.class));
@@ -197,7 +197,7 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
         private BindingSpec<UIServer> uiServerSpec = boundTo(UIServerImpl.class);
         private BindingSpec<SseAdmission> sseAdmissionSpec = literally(SseAdmission.unlimited());
         private BindingSpec<Integer> maxSseStreamsSpec = literally(SseChannel.UNBOUNDED);
-        private BindingSpec<OptionSaveListener> optionSaveListenerSpec = literally(OptionSaveListener.NO_OP);
+        private BindingSpec<OptionValueListener> optionValueListenerSpec = literally(OptionValueListener.NO_OP);
 
         private Builder() {
         }
@@ -236,9 +236,10 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
             return this;
         }
 
-        /// Binds the [OptionSaveListener] that is invoked with each option that the [OptionRegistry] saves. The default is [OptionSaveListener#NO_OP].
-        public Builder withOptionSaveListener(BindingSpec<OptionSaveListener> optionSaveListenerSpec) {
-            this.optionSaveListenerSpec = checkNotNull(optionSaveListenerSpec);
+        /// Binds the [OptionValueListener] that the [OptionRegistry] invokes with each option when the option is registered and after each change. The default
+        /// is [OptionValueListener#NO_OP].
+        public Builder withOptionValueListener(BindingSpec<OptionValueListener> optionValueListenerSpec) {
+            this.optionValueListenerSpec = checkNotNull(optionValueListenerSpec);
             return this;
         }
 
@@ -257,7 +258,7 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
                                       uiServerSpec,
                                       sseAdmissionSpec,
                                       maxSseStreamsSpec,
-                                      optionSaveListenerSpec,
+                                      optionValueListenerSpec,
                                       apiPathHandlerSpecs);
         }
     }

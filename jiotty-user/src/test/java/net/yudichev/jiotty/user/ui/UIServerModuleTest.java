@@ -114,20 +114,20 @@ class UIServerModuleTest {
     }
 
     @Test
-    void bindsTheNoOpOptionSaveListenerWhenNoneIsNamed() {
-        assertThat(optionSaveListenerOf(injector)).isSameAs(OptionSaveListener.NO_OP);
+    void bindsTheNoOpOptionValueListenerWhenNoneIsNamed() {
+        assertThat(optionValueListenerOf(injector)).isSameAs(OptionValueListener.NO_OP);
     }
 
     @Test
-    void bindsTheOptionSaveListenerItIsGiven() {
-        OptionSaveListener saveListener = _ -> {};
-        Injector listeningInjector = injectorWith(moduleBuilder().withOptionSaveListener(literally(saveListener)));
+    void bindsTheOptionValueListenerItIsGiven() {
+        OptionValueListener valueListener = _ -> {};
+        Injector listeningInjector = injectorWith(moduleBuilder().withOptionValueListener(literally(valueListener)));
 
-        assertThat(optionSaveListenerOf(listeningInjector)).isSameAs(saveListener);
+        assertThat(optionValueListenerOf(listeningInjector)).isSameAs(valueListener);
     }
 
-    private static OptionSaveListener optionSaveListenerOf(Injector injector) {
-        return moduleInjectorOf(injector).getInstance(Key.get(OptionSaveListener.class, UIServerModule.Dependency.class));
+    private static OptionValueListener optionValueListenerOf(Injector injector) {
+        return moduleInjectorOf(injector).getInstance(Key.get(OptionValueListener.class, UIServerModule.Dependency.class));
     }
 
     private static Injector moduleInjectorOf(Injector injector) {

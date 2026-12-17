@@ -28,20 +28,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class OptionRegistryImplTest {
     private static final String OPTION_KEY = "test.registry";
 
-    /// The value of each option that the registry passes to the [OptionSaveListener], in call order. A test may add its own entries between these values to
+    /// The value of each option that the registry passes to the [OptionValueListener], in call order. A test may add its own entries between these values to
     /// check the order of calls.
-    private final List<String> savedValues = new ArrayList<>();
+    private final List<String> receivedValues = new ArrayList<>();
     private ProgrammableClock clock;
     private SchedulingExecutor executor;
     @Mock
     private OptionPersistence persistence;
-    /// The exception that the [OptionSaveListener] throws after it records a value. `null` when the listener returns normally.
-    private @Nullable RuntimeException saveListenerFailure;
+    /// The exception that the [OptionValueListener] throws after it records a value. `null` when the listener returns normally.
+    private @Nullable RuntimeException valueListenerFailure;
     /// `null` until [#setUp] constructs the registry.
     private @Nullable OptionRegistryImpl registry;
 
@@ -50,9 +52,9 @@ class OptionRegistryImplTest {
         clock = new ProgrammableClock();
         executor = clock.createSingleThreadedSchedulingExecutor("option-registry-test");
         registry = new OptionRegistryImpl(persistence, option -> {
-            savedValues.add((String) option.value());
-            if (saveListenerFailure != null) {
-                throw saveListenerFailure;
+            receivedValues.add((String) option.value());
+            if (valueListenerFailure != null) {
+                throw valueListenerFailure;
             }
         });
         registry.start();
@@ -67,51 +69,72 @@ class OptionRegistryImplTest {
     }
 
     @Test
-    void theSaveListenerReceivesAnOptionWhenItIsRegisteredAndAfterEachChange() {
+    void theValueListenerReceivesAnOptionWhenItIsRegisteredAndAfterEachChange() {
         TestTextOption option = registerOptionHolding("first");
 
         option.setValue("second");
         clock.tick();
 
-        assertThat(savedValues).containsExactly("first", "second");
+        assertThat(receivedValues).containsExactly("first", "second");
     }
 
     @Test
-    void theSaveListenerReceivesAnOptionOnlyOnceItIsSaved() {
+    void theValueListenerReceivesAChangedOptionOnlyOnceTheChangeIsSaved() {
         doAnswer(_ -> {
-            savedValues.add("persisted");
+            receivedValues.add("persisted");
             return null;
         }).when(persistence).save(any());
+        TestTextOption option = registerOptionHolding("first");
 
-        registerOptionHolding("first");
+        option.setValue("second");
+        clock.tick();
 
-        assertThat(savedValues).containsExactly("persisted", "first");
+        assertThat(receivedValues).containsExactly("first", "persisted", "second");
     }
 
-    /// After a registration is closed, an option registered again under the same key is passed to the [OptionSaveListener] when the option is registered and
+    @Test
+    void registeringAnOptionSavesNothing() {
+        registerOptionHolding("first");
+
+        verify(persistence, never()).save(any());
+    }
+
+    @Test
+    void aChangeMadeBetweenRegisteringAndTheFirstValueListenerCallIsSaved() {
+        TestTextOption option = newOptionHolding("first");
+        registry().register(option);
+
+        option.setValueSync("changed");
+        clock.tick();
+
+        verify(persistence).save(option);
+        assertThat(receivedValues).containsExactly("changed");
+    }
+
+    /// After a registration is closed, an option registered again under the same key is passed to the [OptionValueListener] when the option is registered and
     /// after each change.
     @Test
-    void theSaveListenerReceivesAnOptionRegisteredAgainUnderTheSameKey() {
+    void theValueListenerReceivesAnOptionRegisteredAgainUnderTheSameKey() {
         Closeable registration = registry().register(newOptionHolding("first"));
         clock.tick();
         registration.close();
-        savedValues.clear();
+        receivedValues.clear();
 
         TestTextOption replacement = registerOptionHolding("replacement");
         replacement.setValue("changed");
         clock.tick();
 
-        assertThat(savedValues).containsExactly("replacement", "changed");
+        assertThat(receivedValues).containsExactly("replacement", "changed");
     }
 
     @ParameterizedTest
     @MethodSource
-    void aSaveListenerThatThrowsStillLeavesTheSnapshotSubscribersNotified(RuntimeException failure, LogCapture.CapturedLine expectedLogLine) {
+    void aValueListenerThatThrowsStillLeavesTheSnapshotSubscribersNotified(RuntimeException failure, LogCapture.CapturedLine expectedLogLine) {
         var snapshotChanges = new ArrayList<String>();
         registry().subscribeToSnapshotChanges(() -> snapshotChanges.add("changed"));
         TestTextOption option = registerOptionHolding("first");
         snapshotChanges.clear();
-        saveListenerFailure = failure;
+        valueListenerFailure = failure;
 
         try (LogCapture log = LogCapture.capture(OptionRegistryImpl.class, Level.DEBUG)) {
             option.setValue("second");
@@ -119,18 +142,17 @@ class OptionRegistryImplTest {
 
             assertThat(log.lines()).containsExactly(expectedLogLine);
         }
-        assertThat(savedValues).containsExactly("first", "second");
+        assertThat(receivedValues).containsExactly("first", "second");
         assertThat(snapshotChanges).containsExactly("changed");
         assertThat(option.getValue()).contains("second");
     }
 
-    static Stream<Arguments> aSaveListenerThatThrowsStillLeavesTheSnapshotSubscribersNotified() {
-        var failure = new IllegalStateException("save listener boom");
-        var rejection = new RejectedExecutionException("save listener queue full");
-        return Stream.of(arguments(failure,
-                                   new LogCapture.CapturedLine(Level.INFO, "The save listener failed on option " + OPTION_KEY, List.of(failure.toString()))),
-                         arguments(rejection,
-                                   new LogCapture.CapturedLine(Level.INFO, "The save listener failed on option " + OPTION_KEY, List.of(rejection.toString()))));
+    static Stream<Arguments> aValueListenerThatThrowsStillLeavesTheSnapshotSubscribersNotified() {
+        var failure = new IllegalStateException("value listener boom");
+        var rejection = new RejectedExecutionException("value listener queue full");
+        String expectedMessage = "The value listener failed on option " + OPTION_KEY;
+        return Stream.of(arguments(failure, new LogCapture.CapturedLine(Level.INFO, expectedMessage, List.of(failure.toString()))),
+                         arguments(rejection, new LogCapture.CapturedLine(Level.INFO, expectedMessage, List.of(rejection.toString()))));
     }
 
     private TestTextOption registerOptionHolding(String value) {

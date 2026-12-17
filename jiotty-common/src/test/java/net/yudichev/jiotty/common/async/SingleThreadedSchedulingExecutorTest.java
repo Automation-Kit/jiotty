@@ -28,6 +28,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SingleThreadedSchedulingExecutorTest {
+    private static final Duration LONGER_THAN_LONGEST_NANOSECOND_COUNT = Duration.ofNanos(Long.MAX_VALUE).plusDays(1);
+
     private static final Logger logger = LogManager.getLogger(SingleThreadedSchedulingExecutorTest.class);
 
     private ListenerBackedTaskExceptionHandlerRegistry exceptionHandler;
@@ -417,6 +419,26 @@ class SingleThreadedSchedulingExecutorTest {
     @Test
     void aClosedScheduleReleasesItsHandle() {
         Closeable schedule = executor.schedule(Duration.ofHours(1), () -> {});
+
+        schedule.close();
+
+        assertThat(executor.scheduledHandleCount()).isZero();
+    }
+
+    @Test
+    void schedulesADelayLongerThanTheLongestNanosecondCount() {
+        Closeable schedule = executor.schedule(LONGER_THAN_LONGEST_NANOSECOND_COUNT, () -> {});
+        assertThat(executor.scheduledHandleCount()).isOne();
+
+        schedule.close();
+
+        assertThat(executor.scheduledHandleCount()).isZero();
+    }
+
+    @Test
+    void schedulesAPeriodicTaskWhoseDelaysAreLongerThanTheLongestNanosecondCount() {
+        Closeable schedule = executor.scheduleAtFixedRate(LONGER_THAN_LONGEST_NANOSECOND_COUNT, LONGER_THAN_LONGEST_NANOSECOND_COUNT, () -> {});
+        assertThat(executor.scheduledHandleCount()).isOne();
 
         schedule.close();
 

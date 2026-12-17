@@ -187,6 +187,8 @@ public final class SingleThreadedSchedulingExecutor extends BaseIdempotentClosea
 
     @Override
     public Closeable schedule(Duration delay, Runnable command) {
+        // A delay longer than Long.MAX_VALUE nanoseconds (about 292 years) is scheduled at Long.MAX_VALUE nanoseconds.
+        long delayNanos = NANOSECONDS.convert(delay);
         var handle = new ScheduledHandle();
         scheduleHandles.add(handle);
         try {
@@ -194,7 +196,7 @@ public final class SingleThreadedSchedulingExecutor extends BaseIdempotentClosea
             handle.setFuture(executor.schedule(guard("scheduled task", () -> {
                 scheduleHandles.remove(handle);
                 command.run();
-            }), delay.toNanos(), NANOSECONDS));
+            }), delayNanos, NANOSECONDS));
         } catch (RuntimeException e) {
             scheduleHandles.remove(handle);
             throw e;
@@ -205,7 +207,10 @@ public final class SingleThreadedSchedulingExecutor extends BaseIdempotentClosea
     @Override
     public Closeable scheduleAtFixedRate(Duration initialDelay, Duration period, Runnable command) {
         var handle = new ScheduledHandle();
-        handle.setFuture(executor.scheduleAtFixedRate(guard("scheduled task", command), initialDelay.toNanos(), period.toNanos(), NANOSECONDS));
+        handle.setFuture(executor.scheduleAtFixedRate(guard("scheduled task", command),
+                                                      NANOSECONDS.convert(initialDelay),
+                                                      NANOSECONDS.convert(period),
+                                                      NANOSECONDS));
         scheduleHandles.add(handle);
         return handle;
     }

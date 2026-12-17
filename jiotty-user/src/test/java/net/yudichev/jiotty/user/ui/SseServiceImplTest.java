@@ -89,7 +89,7 @@ class SseServiceImplTest {
     void setUp() {
         clock = new ProgrammableClock();
         Provider<SchedulingExecutor> executorProvider = () -> clock.createSingleThreadedSchedulingExecutor("test");
-        optionRegistry = new OptionRegistryImpl(persistence, OptionSaveListener.NO_OP);
+        optionRegistry = new OptionRegistryImpl(persistence, OptionValueListener.NO_OP);
         displayableRegistry = new DisplayableRegistryImpl(executorProvider);
         meterRegistry = new SimpleMeterRegistry();
         sseService = newService(executorProvider, optionRegistry, MAX_STREAMS);
@@ -806,7 +806,7 @@ class SseServiceImplTest {
         final Semaphore arrivals = new Semaphore(0);
         final Semaphore departures = new Semaphore(0);
         final SingleThreadedSchedulingExecutor executor = new SingleThreadedSchedulingExecutor("sse-teardown-race");
-        final OptionRegistryImpl registry = new OptionRegistryImpl(persistence, OptionSaveListener.NO_OP);
+        final OptionRegistryImpl registry = new OptionRegistryImpl(persistence, OptionValueListener.NO_OP);
         final SseServiceImpl service = newService(() -> executor, registry, MAX_STREAMS);
 
         TeardownRace(Option<String> parkingOption, OptionDto parkingOptionDto) {

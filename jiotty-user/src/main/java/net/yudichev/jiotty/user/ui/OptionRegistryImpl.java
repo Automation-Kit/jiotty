@@ -9,13 +9,16 @@ import net.yudichev.jiotty.user.ui.options.Option;
 import net.yudichev.jiotty.user.ui.options.OptionPersistence;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -30,12 +33,12 @@ public final class OptionRegistryImpl extends BaseLifecycleComponent implements 
     private final List<Closeable> optionsPersistenceRegistrations = new ArrayList<>();
     private final Listeners<Void> snapshotChangeListeners = new Listeners<>();
     private final OptionPersistence persistence;
-    private final OptionSaveListener saveListener;
+    private final OptionValueListener valueListener;
 
     @Inject
-    public OptionRegistryImpl(OptionPersistence persistence, @Dependency OptionSaveListener saveListener) {
+    public OptionRegistryImpl(OptionPersistence persistence, @Dependency OptionValueListener valueListener) {
         this.persistence = checkNotNull(persistence, "persistence");
-        this.saveListener = checkNotNull(saveListener, "saveListener");
+        this.valueListener = checkNotNull(valueListener, "valueListener");
     }
 
     @Override
@@ -45,15 +48,7 @@ public final class OptionRegistryImpl extends BaseLifecycleComponent implements 
             checkArgument(!optionsByKey.containsKey(option.meta().key()), "Option for key %s already registered: %s", option.meta().key(), option);
             persistence.load(option);
             optionsByKey.put(option.meta().key(), option);
-            Closeable persistenceRegistration = option.addChangeListener(theOption -> {
-                persistence.save(theOption);
-                try {
-                    saveListener.onSaved(theOption);
-                } catch (RuntimeException e) {
-                    logger.info("The save listener failed on option {}", theOption.meta().key(), e);
-                }
-                snapshotChangeListeners.notify(null);
-            });
+            Closeable persistenceRegistration = addPersistingListener(option);
             optionsPersistenceRegistrations.add(persistenceRegistration);
             logger.info("Registered option {}", option.meta().key());
             snapshotChangeListeners.notify(null);
@@ -94,5 +89,43 @@ public final class OptionRegistryImpl extends BaseLifecycleComponent implements 
     @Override
     protected void doStop() {
         Closeable.closeSafelyIfNotNull(logger, forCloseables(optionsPersistenceRegistrations));
+    }
+
+    private <T> Closeable addPersistingListener(Option<T> option) {
+        return option.addChangeListener(new PersistingChangeListener<>(option.value()));
+    }
+
+    /// A change listener of one registered option. Each delivery does the following, in order:
+    ///
+    /// - saves the option if the option's value differs from the value last loaded or saved;
+    /// - invokes the [OptionValueListener];
+    /// - notifies [#snapshotChangeListeners].
+    ///
+    /// The first delivery comes when the listener is added.
+    ///
+    /// @param <T> the type of the option's value
+    private final class PersistingChangeListener<T> implements Consumer<Option<T>> {
+        /// The option's value as last loaded or saved, `null` where the option held none.
+        private @Nullable T persistedValue;
+
+        /// @param loadedValue the option's value after loading, `null` where the option holds none
+        PersistingChangeListener(@Nullable T loadedValue) {
+            persistedValue = loadedValue;
+        }
+
+        @Override
+        public void accept(Option<T> option) {
+            T value = option.value();
+            if (!Objects.equals(value, persistedValue)) {
+                persistence.save(option);
+                persistedValue = value;
+            }
+            try {
+                valueListener.onValue(option);
+            } catch (RuntimeException e) {
+                logger.info("The value listener failed on option {}", option.meta().key(), e);
+            }
+            snapshotChangeListeners.notify(null);
+        }
     }
 }
