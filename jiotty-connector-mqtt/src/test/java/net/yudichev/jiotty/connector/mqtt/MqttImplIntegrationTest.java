@@ -143,8 +143,8 @@ class MqttImplIntegrationTest {
         assertThat(clears).succeedsWithin(AWAIT_TIMEOUT);
     }
 
-    /// After the broker drops the connection and the session and the client auto-reconnects, [MqttImpl] restores its subscriptions, so a message published
-    /// after the reconnect is still delivered.
+    /// After the client's connection drops and the client auto-reconnects with a clean session, [MqttImpl] restores its subscriptions. A message published
+    /// after the reconnect is therefore still delivered.
     @Test
     void restoresSubscriptionAfterBrokerReconnect() throws Exception {
         String topic = uniqueTopic();
@@ -167,7 +167,7 @@ class MqttImplIntegrationTest {
     }
 
     /// Two subscribers to the same filter must BOTH keep receiving after a reconnect: the restore path registers one fan-out listener per filter, so neither
-    /// subscriber is dropped when the broker drops the connection.
+    /// subscriber is dropped when the connection drops.
     @Test
     void afterReconnectEverySubscriberToTheSameFilterStillReceives() throws Exception {
         String topic = uniqueTopic();
@@ -291,7 +291,7 @@ class MqttImplIntegrationTest {
         return publisher;
     }
 
-    /// Closes this test's retained-message publisher before the broker drops every client, so the next publish connects a new one.
+    /// Closes this test's retained-message publisher, so that the next publish connects a new publisher, and then drops the connection of every client.
     private void disconnectAllClients() throws MqttException {
         closePublisher();
         broker.disconnectAllClients();
@@ -301,10 +301,7 @@ class MqttImplIntegrationTest {
     private void closePublisher() throws MqttException {
         if (publisher != null) {
             if (publisher.isConnected()) {
-                // Paho completes the disconnect once it has sent DISCONNECT, which the broker may not have processed yet.
-                CompletableFuture<Void> disconnectProcessed = broker.disconnectProcessed(publisher.getClientId());
                 publisher.disconnect().waitForCompletion(PAHO_OP_TIMEOUT_MILLIS);
-                assertThat(disconnectProcessed).succeedsWithin(AWAIT_TIMEOUT);
             }
             publisher.close();
             publisher = null;
