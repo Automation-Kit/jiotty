@@ -10,8 +10,8 @@ import java.time.ZonedDateTime;
 
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.UK_ZONE;
 
-/// Octopus' schedule for publishing Agile prices. An Agile day runs from 23:00 to 23:00 UK time, and Octopus publish the prices of each Agile day from 16:00 UK
-/// time on the day before, usually within minutes and occasionally as late as 20:00.
+/// Octopus' schedule for publishing Agile prices. An Agile day runs from 23:00 to 23:00 UK time. Octopus publish the prices of each Agile day from 16:00 UK
+/// time on the day before. Publication usually comes within minutes, and occasionally as late as 20:00.
 public final class AgilePublicationWindow {
     /// The earliest time of day, UK time, at which Octopus publish the next Agile day's prices.
     static final LocalTime WINDOW_START = LocalTime.of(16, 0);

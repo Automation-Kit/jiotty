@@ -7,8 +7,8 @@ import java.util.Optional;
 
 /// One fully-rendered message to one recipient.
 ///
-/// The recipient's address and name are [Value.Redacted] so that a value accidentally logged, or embedded in an exception message, renders as the style's mask
-/// rather than the address itself — where the sender fields are our own published identity rather than personal data, and are left plain.
+/// The recipient's address and name are [Value.Redacted]. A recipient value that is accidentally logged, or embedded in an exception message, renders as the
+/// style's mask. The sender fields are our own published identity, hold no personal data, and render in full.
 @Value.Immutable
 @PublicImmutablesStyle
 public interface BaseBrevoEmail {

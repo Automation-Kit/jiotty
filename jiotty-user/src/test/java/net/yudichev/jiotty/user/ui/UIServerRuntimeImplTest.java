@@ -22,9 +22,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/// Tests for the pure request dispatcher [UIServerRuntimeImpl]: handlers are resolved by longest-prefix-wins, the route-name attribute is set before the
-/// handler runs, prefix validation rejects malformed or colliding prefixes at start, and a stopped runtime degrades to [DispatchResult#UNAVAILABLE] rather
-/// than throwing.
+/// Tests for the pure request dispatcher [UIServerRuntimeImpl]:
+/// - the handler with the longest matching prefix wins;
+/// - the route-name attribute is set before the handler runs;
+/// - prefix validation at start rejects malformed or colliding prefixes;
+/// - a stopped runtime returns [DispatchResult#UNAVAILABLE] and does not throw.
 @ExtendWith(MockitoExtension.class)
 class UIServerRuntimeImplTest {
     @Mock

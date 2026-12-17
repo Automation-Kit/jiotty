@@ -59,8 +59,8 @@ final class ManualOctopusEnergyRunner {
             account.getAccount().whenComplete((data, throwable) -> {
                 if (data != null) {
                     System.out.println("ACCOUNT: " + data);
-                    // Print MPAN/meter serial directly — `toString()` redacts both per the Task-3 PII policy, but the raw fields are needed for the
-                    // human running this to confirm the new Task-4 types parsed correctly from the live payload.
+                    // Print the MPAN and the meter serial directly. toString() redacts both, and the person who runs this needs the raw fields to
+                    // confirm that ElectricityMeterPoint and ElectricityMeter parsed correctly from the live payload.
                     data.properties().forEach(property ->
                                                       property.electricityMeterPoints().forEach(meterPoint -> {
                                                           System.out.println("MPAN (raw): " + meterPoint.mpan());

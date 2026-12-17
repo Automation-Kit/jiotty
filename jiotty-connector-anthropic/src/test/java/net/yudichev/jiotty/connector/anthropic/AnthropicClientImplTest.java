@@ -87,8 +87,8 @@ class AnthropicClientImplTest {
         assertThat(response.usage().inputTokens()).isEqualTo(3L);
     }
 
-    /// The service's own error envelope is the most useful thing about a rejected call, so it must survive into the exception rather than being replaced by a
-    /// bare status code — and the call must fail, not come back as an empty-looking success.
+    /// The service's own error envelope is the most useful thing about a rejected call, so the exception must carry the envelope, beside the status code. The
+    /// call must fail, and must never come back as an empty-looking success.
     @Test
     void failsWithTheServiceErrorBodyOnANonSuccessStatus() {
         stubbedStatus = BAD_REQUEST_400;

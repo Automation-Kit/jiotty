@@ -294,8 +294,11 @@ class OctopusAgilePriceServiceImplTest {
         assertPricesAvailable(time(1, 16, 00), time(2, 23, 00));
     }
 
-    /// The refresh expectation is what lets a consumer tell a shortfall that is about to be filled from one that will stand, so it tracks the three states the
-    /// service can be in: everything published, a publication due, and a hole no publication reaches.
+    /// The refresh expectation lets a consumer tell a shortfall that is about to be made up from a shortfall that will stand. The expectation therefore tracks
+    /// the three states of the service:
+    /// - everything is published;
+    /// - a publication is due;
+    /// - the prices have a hole that no publication reaches.
     @Test
     void nextRefreshTimeReportsWhetherTheProfileIsAboutToGrow() {
         var received = new ArrayList<Instant>();
@@ -315,8 +318,8 @@ class OctopusAgilePriceServiceImplTest {
                             .containsExactly(time(1, 16, 00), time(1, 16, 05));
     }
 
-    /// A profile stopping short of the supplier day's end has a hole that the day now being published starts after, so waiting for that publication would not
-    /// close it and the profile grows no earlier than the next window.
+    /// A profile that stops short of the supplier day's end has a hole before the day now being published. Waiting for that publication would not close the
+    /// hole, so the profile grows no earlier than the next window.
     @Test
     void nextRefreshTimeIsTheNextWindowWhenNoPublicationReachesTheGap() {
         when(regionService.getStandardUnitRates(eq(PRODUCT_CODE), eq(TARIFF_CODE), any(), any()))

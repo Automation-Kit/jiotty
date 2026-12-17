@@ -62,8 +62,8 @@ public final class UIServerRuntimeImpl extends BaseLifecycleComponent implements
     }
 
     // TODO O(n) scan on the dispatch hot path with per-iteration `prefix + "/"` concatenation. Reachable optimisation: build a `Map<String, ApiPathHandler>`
-    //  keyed by exact path-prefix at start time, then dispatch by truncating `pathInfo` at successive trailing `/` and looking up each truncation — O(d)
-    //  where d is the segment count of the request path, independent of handler count. Relies on the invariant that registered prefixes are segment-aligned
+    //  keyed by exact path-prefix at start time. Dispatch then truncates `pathInfo` at successive trailing `/` and looks up each truncation. That costs
+    //  O(d), where d is the segment count of the request path, whatever the handler count. Relies on the invariant that registered prefixes are segment-aligned
     //  (start with `/`, do not end with `/`), which is already enforced by the `pathPrefix` contract. Skipped until either a profile flags this or handler
     //  counts climb out of single digits.
     private @Nullable ApiPathHandler findMatchingHandler(String pathInfo) {

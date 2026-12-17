@@ -65,8 +65,8 @@ public abstract class BaseUserRecordContractTest extends BaseUserPersistenceCont
         assertThatRecord(userId).hasValueSatisfying(record -> assertThat(record.activityDaysByKind()).isEqualTo(expectedDaysByKind));
     }
 
-    /// [UserPersistence#recordActivity] moves the user's most recent activity forward to the start of the recorded day, and never back to an earlier day, so
-    /// [UserPersistence#listInactiveSince] never returns the user for a cutoff at or before the start of a day recorded for them.
+    /// [UserPersistence#recordActivity] moves the user's most recent activity forward to the start of the recorded day, and never back to an earlier day.
+    /// [UserPersistence#listInactiveSince] therefore never returns the user for a cutoff at or before the start of a day recorded for the user.
     @Test
     void recordingADayMovesTheMostRecentActivityForwardAndNeverBack() {
         String userId = createUser(IDENTITY, "Alex").id();

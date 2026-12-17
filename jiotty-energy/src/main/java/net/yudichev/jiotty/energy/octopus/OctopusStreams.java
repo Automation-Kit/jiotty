@@ -55,9 +55,10 @@ public final class OctopusStreams {
     private static final Duration HALF_HOUR = Duration.ofMinutes(30);
     private static final Duration ONE_DAY = Duration.ofDays(1);
     // Cache schema versions for the Octopus connector DTOs cached by these streams. The DTOs live in jiotty-connector-octopusenergy, which must not depend on
-    // the cache module to carry a @CacheSchemaVersion, so the version is declared here at stream-definition. Bump the relevant one when that DTO's serialised
-    // shape changes (a renamed/removed/retyped field), or when the mapping from response rows to slots changes, so the old cached rows recompute instead of
-    // mis-decoding or keeping a wrong row. They version independently.
+    // the cache module to carry a @CacheSchemaVersion, so the version is declared here at stream-definition. Bump a DTO's version when:
+    // - the DTO's serialised shape changes, such as a renamed, removed or retyped field;
+    // - the mapping from response rows to slots changes.
+    // The old cached rows then recompute, and are never decoded with the new shape or mapping. Each DTO's version is independent of the others.
     private static final int STANDING_CHARGES_SCHEMA_VERSION = 2;
     private static final int CONSUMPTION_SCHEMA_VERSION = 1;
     private static final TypeToken<UnitPrice> UNIT_PRICE_TYPE = TypeToken.of(UnitPrice.class);
@@ -244,9 +245,9 @@ public final class OctopusStreams {
     }
 
     /// Returns a handle on the `octopus.consumption:<mpan>:<meterSerial>` stream backed by [OctopusAccountService#getConsumption]. The stream is
-    /// scoped to the supplied `userId` since consumption data is per-account. Requested slots with no matching consumption row are tombstoned (negative-cached)
-    /// so a future call does not re-request them — this stream is only ever read for settled past days, so a slot with no published reading is definitively
-    /// empty.
+    /// scoped to the supplied `userId` since consumption data is per-account. A requested slot with no matching consumption row is negative-cached as a
+    /// tombstone, so a later call does not request the slot again. This stream is read only for settled past days, so a slot with no published reading is
+    /// definitively empty.
     ///
     /// @param accountService the Octopus API of the user's account. This static factory takes the service as an argument because the factory serves
     ///                       components that each hold the service of their own account.
@@ -283,9 +284,9 @@ public final class OctopusStreams {
     /// matching row carries [Optional#of] that row; a requested slot with no matching row carries [Optional#empty] — a negative-cache tombstone, so the slot is
     /// not re-requested. Rows whose key falls outside `slots` are dropped.
     private static <T> Map<Instant, Optional<T>> indexByTombstoningMisses(SortedSet<Instant> slots, List<T> rows, Function<T, Instant> slotKeyExtractor) {
-        // Seed every requested slot with a tombstone, then overwrite the slots a row lands on. One map, O(slots + rows): after seeding, the result's keys ARE
-        // the requested slots, so replace() updates a seeded slot in a single O(1) lookup and no-ops for a row whose key isn't a requested slot — no separate
-        // index, no per-row O(log) SortedSet membership probe.
+        // Seed every requested slot with a tombstone, then overwrite each slot that a row's key matches. One map costs O(slots + rows). After seeding, the
+        // result's keys are the requested slots. replace() therefore updates a seeded slot in one O(1) lookup, and does nothing for a row whose key is not a
+        // requested slot.
         var result = HashMap.<Instant, Optional<T>>newHashMap(slots.size());
         for (Instant slot : slots) {
             result.put(slot, Optional.empty());

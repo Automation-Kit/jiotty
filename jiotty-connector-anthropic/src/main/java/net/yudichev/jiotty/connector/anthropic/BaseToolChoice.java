@@ -9,10 +9,10 @@ import java.util.Optional;
 
 import static com.fasterxml.jackson.annotation.JsonInclude.Include.NON_ABSENT;
 
-/// Whether the model may answer in prose or must call one of the tools.
+/// Whether the model may answer with a `text` block or must call one of the tools.
 ///
-/// `any` is the one that changes a caller's design rather than its cost: with it there is no text path out of a turn, so a caller whose tools are its whole
-/// output contract stops having to detect prose it cannot use — provided the tools cover every outcome, including "I cannot do this".
+/// With `any`, a turn always ends in a tool call and never in a `text` block. A caller whose tools are the caller's whole output contract then never has to
+/// detect a `text` block that the caller cannot use. The tools must cover every outcome for that, "I cannot do this" included.
 @Value.Immutable
 @PublicImmutablesStyle
 @JsonSerialize

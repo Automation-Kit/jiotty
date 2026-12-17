@@ -46,8 +46,8 @@ public class AnthropicClientImpl extends BaseLifecycleComponent implements Anthr
     private final String baseUrl;
     private final Duration timeout;
     private final UpstreamHealthHandler healthHandler;
-    /// Rides out the transient shared-outage failures (`overloaded_error`, a dropped connection) that every caller of this API sees at once, so only a
-    /// sustained outage reaches [#healthHandler] — and, because a user is waiting on the reply, over a deliberately short window.
+    /// Retries the transient shared-outage failures that every caller of this API sees at once, such as `overloaded_error` or a dropped connection. Only a
+    /// sustained outage then reaches [#healthHandler]. The retry window is deliberately short, because a user is waiting on the reply.
     private final RetryableOperationExecutor retryableOperationExecutor;
 
     private OkHttpClient client;

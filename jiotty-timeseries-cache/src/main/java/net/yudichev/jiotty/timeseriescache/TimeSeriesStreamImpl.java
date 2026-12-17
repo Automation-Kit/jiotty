@@ -33,13 +33,13 @@ final class TimeSeriesStreamImpl<T> implements TimeSeriesStream<T> {
     private final long resolutionStepSeconds;
     private final String logPrefix;
 
-    TimeSeriesStreamImpl(TimeSeriesCacheImpl cache,
-                         String streamId,
-                         Scope scope,
-                         Resolution resolution,
-                         TypeToken<T> type,
-                         int schemaVersion,
-                         Function<SortedSet<Instant>, CompletableFuture<Map<Instant, Optional<T>>>> slotsComputation) {
+    public TimeSeriesStreamImpl(TimeSeriesCacheImpl cache,
+                                String streamId,
+                                Scope scope,
+                                Resolution resolution,
+                                TypeToken<T> type,
+                                int schemaVersion,
+                                Function<SortedSet<Instant>, CompletableFuture<Map<Instant, Optional<T>>>> slotsComputation) {
         this.cache = checkNotNull(cache, "cache");
         this.streamId = checkNotNull(streamId, "streamId");
         this.scope = checkNotNull(scope, "scope");
@@ -52,23 +52,19 @@ final class TimeSeriesStreamImpl<T> implements TimeSeriesStream<T> {
         logPrefix = "[" + scope + "][" + streamId + "]";
     }
 
-    String streamId() {
+    public String streamId() {
         return streamId;
     }
 
-    Scope scope() {
+    public Scope scope() {
         return scope;
     }
 
-    Resolution resolution() {
-        return resolution;
-    }
-
-    TypeToken<T> type() {
+    public TypeToken<T> type() {
         return type;
     }
 
-    int schemaVersion() {
+    public int schemaVersion() {
         return schemaVersion;
     }
 
@@ -129,8 +125,8 @@ final class TimeSeriesStreamImpl<T> implements TimeSeriesStream<T> {
         return slots;
     }
 
-    /// Alignment guard. A slot Instant must have no sub-second component and sit on a multiple of the configured resolution's step in epoch seconds — the same
-    /// grid that range reads iterate over, so every accepted slot is reachable on subsequent reads.
+    /// Alignment guard. A slot [Instant] must have no sub-second component, and must sit on a multiple of the configured resolution's step in epoch seconds.
+    /// Range reads iterate over the same grid, so every accepted slot is reachable on later reads.
     private void checkSlotAligned(Instant slot, String name) {
         checkNotNull(slot, name);
         checkArgument(slot.getNano() == 0 && slot.getEpochSecond() % resolutionStepSeconds == 0,

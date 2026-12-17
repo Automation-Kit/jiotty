@@ -221,7 +221,7 @@ class GoogleCalendarServiceTest {
         assertThat(fetchEvents(retrieveCalendars().getFirst())).isEmpty();
     }
 
-    /// A refresh asked for while another is in flight must see the outcome of a sync that began after it was asked for — the one in flight may already have
+    /// A refresh requested while another sync is in flight must see the outcome of a sync that began after the request. The sync in flight may already have
     /// missed the change that prompted the request.
     @Test
     void retrieveCalendars_whileASyncIsInFlight_syncsAgainOnceItFinishes() {
@@ -584,9 +584,9 @@ class GoogleCalendarServiceTest {
 
     @Test
     void retrieveCalendars_notAuthenticated_reportsNotYetAuthenticatedWithoutApiCall() {
-        // Before the token exchange completes the service has no access token: it must not issue an unauthenticated API call (which Google would reject with
-        // 401, and the service would misread as a permanent credential rejection and tear the integration down), but report the not-yet-authenticated state —
-        // never a successful empty list, which callers would trust as "the account has no calendars" — leaving the credential untouched.
+        // Before the token exchange completes, the service has no access token. The service must report the not-yet-authenticated state, and leave the
+        // credential untouched. An unauthenticated API call would get a 401 from Google. The service would misread the 401 as a permanent credential
+        // rejection, and tear the integration down. A successful empty list would be trusted as "the account has no calendars".
         startService(new FakeOAuth2TokenManager(new AuthState.TransientFailure("Initialising")));
 
         CompletableFuture<CalendarsResult> future = service.retrieveCalendars();
@@ -657,8 +657,8 @@ class GoogleCalendarServiceTest {
         assertThat(tokenManager.invalidations()).isEmpty();
     }
 
-    /// A quota limit or a failure confined to one calendar leaves in place the credential every calendar is read with, and the failure names no calendar id
-    /// and none of Google's own message, which can quote it.
+    /// A quota limit, or a failure confined to one calendar, leaves in place the credential with which every calendar is read. The failure names no calendar
+    /// id. The failure also omits Google's own message, which can quote the calendar id.
     ///
     /// @param reason the error reason the response lists, or `null` for a response listing none
     @ParameterizedTest(name = "{0}")

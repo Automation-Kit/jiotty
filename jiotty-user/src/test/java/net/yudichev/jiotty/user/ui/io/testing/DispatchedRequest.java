@@ -14,9 +14,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 /// A test's request as one dispatch sees it, recording every call made on it once that dispatch has returned.
 ///
-/// After the dispatch, the container may recycle the request the moment the exchange completes, so only the holder of the exchange's claim may touch it, and
-/// only through [AsyncExchange.Claim#request()], which reaches the stubbed request the [FakeAsyncContext] was given, not the recording view [#dispatch]
-/// passes to the handler.
+/// After the dispatch, the container may recycle the request the moment the exchange completes. Only the holder of the exchange's claim may then touch the
+/// request, through [AsyncExchange.Claim#request()]. That call reaches the stubbed request given to the [FakeAsyncContext], and not the recording view that
+/// [#dispatch] passes to the handler.
 public final class DispatchedRequest {
     private final HttpServletRequest recordingView;
     /// Appended by whichever thread reads the request late, and read by the test.

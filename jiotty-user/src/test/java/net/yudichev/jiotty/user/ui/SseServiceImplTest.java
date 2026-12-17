@@ -59,8 +59,13 @@ import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/// End-to-end pipeline test: real [OptionRegistryImpl] + [DisplayableRegistryImpl] + [SseServiceImpl] wired together, covering option/displayable lifecycle
-/// events, throttling, per-client snapshot delivery, snapshot timers, and option persistence. The transport carrying them is covered by [SseChannel]'s test.
+/// End-to-end pipeline test of a real [OptionRegistryImpl], [DisplayableRegistryImpl] and [SseServiceImpl] wired together. It covers:
+/// - option and displayable lifecycle events;
+/// - throttling;
+/// - per-client snapshot delivery and snapshot timers;
+/// - saving options through [OptionPersistence].
+///
+/// The transport that carries the events is covered by [SseChannel]'s test.
 @ExtendWith(MockitoExtension.class)
 class SseServiceImplTest {
     private static final Duration THROTTLING_PERIOD = Duration.ofMillis(100);
@@ -421,8 +426,9 @@ class SseServiceImplTest {
         // Enqueue the initial-image task but do not tick, so it stays queued on the executor.
         capture.startOn(sseService);
 
-        // Tear down in reverse dependency order — the SSE service first, then the registries it reads — mirroring per-user injector teardown, and only now
-        // tick, so the queued initial-image task drains after every component has stopped and must close the new client without reading the registries.
+        // Tear down in reverse dependency order, as the per-user injector does: the SSE service first, then the registries that the service reads. The clock
+        // ticks after that. The queued initial-image task then drains after every component has stopped, and must close the new client without reading the
+        // registries.
         sseService.stop();
         displayableRegistry.stop();
         optionRegistry.stop();
@@ -728,8 +734,8 @@ class SseServiceImplTest {
                                             .build());
     }
 
-    /// Stubs `option` so its [Option#toDto()] — the step [SseServiceImpl] runs right after reading the registry — signals `arrivals` and then parks until a
-    /// `departures` permit frees it, holding the read that triggered it inside the SSE service's lifecycle lock.
+    /// Stubs [Option#toDto()] of `option`, which [SseServiceImpl] calls right after reading the registry. The stub signals `arrivals`, then parks until a
+    /// `departures` permit frees the stub. The registry read that called the stub stays inside the SSE service's lifecycle lock meanwhile.
     private static void stubParkingOnDto(Option<String> option, OptionDto dto, Semaphore arrivals, Semaphore departures) {
         lenient().when(dto.tabName()).thenReturn("Tab");
         when(option.meta()).thenReturn(OptionMeta.<String>builder()

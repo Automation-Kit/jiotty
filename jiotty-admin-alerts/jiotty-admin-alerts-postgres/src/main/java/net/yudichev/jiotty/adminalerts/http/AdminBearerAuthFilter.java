@@ -35,8 +35,9 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 /// Validates the `Authorization: Bearer TOKEN` header on admin endpoints and stows the `X-Grafana-User` value as a request attribute consumed by downstream
 /// servlets for audit (`resolved_by`).
 ///
-/// `X-Grafana-User` is asserted by whoever holds the bearer token and no hop on its path can vouch for it, so it is stowed as an unverified claim about who
-/// acted: bounded in length, restricted to the characters a login uses, and replaced by {@value #DEFAULT_GRAFANA_USER} otherwise.
+/// Whoever holds the bearer token asserts `X-Grafana-User`, and no hop on the header's path can vouch for the value. The value is therefore stowed as an
+/// unverified claim about who acted. A value is stowed only when the value is non-empty, at most {@value #MAX_CLAIMED_ACTOR_LENGTH} characters long, and
+/// made only of the characters of a login. Any other value is replaced by {@value #DEFAULT_GRAFANA_USER}.
 public final class AdminBearerAuthFilter implements Filter {
     static final String GRAFANA_USER_REQUEST_ATTRIBUTE = AdminBearerAuthFilter.class.getName() + ".grafanaUser";
     static final String DEFAULT_GRAFANA_USER = "unknown@grafana";

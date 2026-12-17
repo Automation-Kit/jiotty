@@ -36,8 +36,8 @@ class AuthenticatedHttpServerModuleTest {
         assertThat(injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})).isNotEmpty();
     }
 
-    /// The deployed server overrides every admission limit and adds its own mounts, so the builder has to accept them all and still produce a resolvable
-    /// graph — each added mount is bound under its own annotation, which is where a duplicate-binding mistake would surface.
+    /// The deployed server overrides every admission limit and adds mounts of its own. The builder has to accept all of them and still produce a resolvable
+    /// graph. Each added mount is bound under an annotation of its own, which is where a duplicate-binding mistake would surface.
     @Test
     void bindsItsLifecycleComponentsWithConfiguredLimitsAndMounts(@Mock UserTokenAuthoriser userTokenAuthoriser,
                                                                   @Mock ServletMount servletMount,

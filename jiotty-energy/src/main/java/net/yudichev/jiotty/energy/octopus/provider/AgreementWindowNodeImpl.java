@@ -21,8 +21,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 
-/// An [AgreementWindowNode] that wakes at the next instant at which its value changes: the end of an agreement in the forward window, or the instant at
-/// which the forward window first overlaps the first agreement that starts after it.
+/// An [AgreementWindowNode] that wakes at the next instant at which the node's value changes. That instant is the earlier of:
+/// - the end of an agreement in the forward window;
+/// - the instant at which the forward window first overlaps the first agreement that starts after the window.
 final class AgreementWindowNodeImpl extends BaseServerNode implements AgreementWindowNode {
     private static final Comparator<Tariff> BY_VALID_FROM = Comparator.comparing(Tariff::validFrom);
 

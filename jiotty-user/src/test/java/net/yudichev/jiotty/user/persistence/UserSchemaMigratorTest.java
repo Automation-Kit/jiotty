@@ -19,8 +19,8 @@ class UserSchemaMigratorTest {
                                                       .contains("email SET NOT NULL");
     }
 
-    /// The default exists only to date the rows already in the table, and must not survive the migration: every insert supplies `last_active_at` from the
-    /// app's clock, so a column left with a default would silently fall back to the database's whenever one did not.
+    /// The default exists to date the rows already in the table, and must not survive the migration. Every insert supplies `last_active_at` from the app's
+    /// clock. With the default left in place, an insert that missed the column would silently take the database's clock.
     @Test
     void addsLastActiveAtAndDropsItsBackfillDefaultAtVersion3() {
         assertThat(migrator.getMigrationStatements(3)).satisfiesExactly(
@@ -42,8 +42,8 @@ class UserSchemaMigratorTest {
                 attachmentTableStatement -> assertThat(attachmentTableStatement).isEqualTo(UserPersistenceImpl.ATTACHMENT_TABLE_DDL));
     }
 
-    /// Every version up to [UserSchemaMigrator#BASE_SCHEMA_VERSION] must be reachable, or an app on an older store cannot be migrated forward at all — which
-    /// is what makes bumping that constant without adding statements fail here rather than at a deployed environment's startup.
+    /// Every version up to [UserSchemaMigrator#BASE_SCHEMA_VERSION] must be reachable, or an app on an older store cannot be migrated forward at all. A bump
+    /// of that constant without new statements therefore fails here, before it can fail a deployed environment's startup.
     @Test
     void knowsEveryVersionUpToTheOneTheInitStatementsCreate() {
         assertThat(IntStream.rangeClosed(2, UserSchemaMigrator.BASE_SCHEMA_VERSION).boxed())

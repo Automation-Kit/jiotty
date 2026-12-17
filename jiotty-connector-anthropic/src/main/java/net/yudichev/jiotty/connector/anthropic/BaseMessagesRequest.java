@@ -21,8 +21,8 @@ import static com.google.common.base.Preconditions.checkState;
 interface BaseMessagesRequest {
     String model();
 
-    /// Hard ceiling on generated tokens. Anthropic requires it, and it doubles as the cost cap for a single call: a response that hits the ceiling comes back
-    /// with `stop_reason` `max_tokens` rather than `end_turn`, which callers should treat as a truncated (therefore untrustworthy) answer.
+    /// Hard ceiling on generated tokens. Anthropic requires the ceiling, and the ceiling is also the cost cap for a single call. A response that hits the
+    /// ceiling comes back with `stop_reason` `max_tokens`. A caller should treat such a response as a truncated, and therefore untrustworthy, answer.
     @JsonProperty("max_tokens")
     int maxTokens();
 

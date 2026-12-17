@@ -195,9 +195,9 @@ class UIHttpServerImplTest {
                 .isNotNull();
     }
 
-    /// Unlike every other timing test here, this path is answered by the server-wide error handler rather than by a mount, so Jetty never writes through the
-    /// events-handler's response wrapper and the timer is registered by the request's completion listener instead — after the client already holds the body.
-    /// Hence awaiting the meter rather than reading it: the request returning says nothing about the recording having happened.
+    /// [JsonErrorHandler] writes the response for this path, where a mount writes the response in every other timing test here. Jetty therefore never
+    /// writes through the events handler's response wrapper. The request's completion listener registers the timer, after the client already holds the body.
+    /// The test awaits the meter, because the timer can still be unregistered when the request returns.
     @Test
     void unhandledRootPath_taggedAsUnmatched() {
         var ttfbTimerRegistered = new CompletableFuture<Meter>();

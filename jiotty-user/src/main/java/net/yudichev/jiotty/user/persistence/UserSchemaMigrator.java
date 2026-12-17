@@ -11,8 +11,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 
 /// Migrations for the base user schema, for an app whose own schema version is [#BASE_SCHEMA_VERSION].
 ///
-/// An app that adds its own tables through the module's init statements versions them on the same counter, so it wraps this rather than replacing it: delegate
-/// here for a version this knows, and answer for its own.
+/// An app that adds tables of its own through the module's init statements versions those tables on the same counter. Such an app wraps this migrator. The
+/// app's migrator delegates to this migrator for versions up to [#BASE_SCHEMA_VERSION], and returns the app's own statements for later versions.
 public final class UserSchemaMigrator implements PersistenceDomainMigrator {
     /// Version of the schema [UserPersistenceImpl]'s init statements create. An app supplying a lower number gets a store this code cannot read.
     public static final int BASE_SCHEMA_VERSION = 4;

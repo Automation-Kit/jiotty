@@ -26,9 +26,8 @@ public interface EnergyPriceService {
     /// Subscribes to results. The current result (if any) is delivered to the new subscriber immediately. The returned [Closeable] cancels the subscription.
     Closeable subscribeToPrices(Consumer<PriceResult> consumer);
 
-    /// Subscribes to the instant at which this provider expects to hold prices reaching further ahead than the ones it holds now, so a consumer can tell a
-    /// shortfall that is about to be filled from one that will stand. The current value (if any) is delivered immediately; nothing is delivered before the
-    /// provider can answer.
+    /// Subscribes to the instant at which this provider expects to hold prices that reach further ahead than the prices it holds now. The current value, if
+    /// any, is delivered immediately. Nothing is delivered before the provider has a value.
     Closeable subscribeToNextRefreshTime(Consumer<Instant> consumer);
 
     /// Subscribes to the account's [TariffTimeline]. The current value (if any) is delivered immediately; nothing is delivered until the tariff of every

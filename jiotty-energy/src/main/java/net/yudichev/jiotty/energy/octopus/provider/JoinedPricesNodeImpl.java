@@ -30,8 +30,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 
-/// A [JoinedPricesNode] that joins the prices with [AgreementPrices#join] at the wave time, and wakes at the next start or end of an agreement inside the
-/// forward window, where the agreement in force, and so the join, changes.
+/// A [JoinedPricesNode] that joins the prices with [AgreementPrices#join] at the wave time. The node wakes at the next start or end of an agreement inside the
+/// forward window, because the agreement in force changes there, and so does the join.
 final class JoinedPricesNodeImpl extends BaseServerNode implements JoinedPricesNode {
     private final Duration forwardWindow;
     private final AccountNode accountNode;

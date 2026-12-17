@@ -43,8 +43,8 @@ public final class ContainerOutput {
     private final ContainerStream stream;
     private final OutputSource source;
     private final Consumer<EndReason> endListener;
-    /// Moved by the source owner's thread offering bodies and by the container threads draining them, which no single thread can own: the owner's thread
-    /// must never write, and the container's callbacks arrive on whichever pool thread it picks.
+    /// Moved by the thread that offers bodies to [OutputSource], and by the container threads that drain the bodies. No single thread can own this state.
+    /// The thread that offers bodies must never write, and the container's callbacks arrive on whichever pool thread the container picks.
     private final AtomicReference<DrainState> state = new AtomicReference<>(IDLE);
     /// Drains only when it takes the stream from [DrainState.Phase#QUEUED]: by the time a container thread runs it, a callback or an end may have moved the
     /// state on.

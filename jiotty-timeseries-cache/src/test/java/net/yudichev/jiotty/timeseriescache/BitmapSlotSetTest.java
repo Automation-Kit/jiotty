@@ -131,4 +131,10 @@ class BitmapSlotSetTest {
         assertThatThrownBy(set::first).isInstanceOf(NoSuchElementException.class);
         assertThatThrownBy(set::last).isInstanceOf(NoSuchElementException.class);
     }
+
+    @Test
+    void rejectsANonPositiveStepAndANegativeCapacity() {
+        assertThatThrownBy(() -> new BitmapSlotSet(BASE, 0, 5)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BitmapSlotSet(BASE, HALF_HOUR_SECONDS, -1)).isInstanceOf(IllegalArgumentException.class);
+    }
 }

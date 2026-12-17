@@ -45,8 +45,8 @@ final class MessagesWireFormatTest {
                                                                              }"""));
     }
 
-    /// The tool half of the request: Anthropic reads the argument schema as JSON Schema, so a misplaced nesting level or a dropped `required` entry leaves the
-    /// model guessing at arguments the server then fails to parse.
+    /// The tool half of the request. Anthropic reads the argument schema as JSON Schema. A misplaced nesting level or a dropped `required` entry leaves the
+    /// model guessing at the arguments, and the server then fails to parse the arguments.
     @Test
     void toolDefinitionsSerialiseAsJsonSchema() {
         var request = MessagesRequest.builder()
@@ -163,8 +163,8 @@ final class MessagesWireFormatTest {
                                                                             }"""));
     }
 
-    /// A reply asking for tools is a *complete* reply that happens to end in a request, not a truncated one — and its calls must come back in the order the
-    /// model made them, since that is the order it reasons in.
+    /// A reply that asks for tools is a *complete* reply that ends in a request, and is not truncated. The reply's calls must come back in the order in which
+    /// the model made the calls, because the model reasons in that order.
     @Test
     void toolUseReplyIsRecognisedAndItsCallsAreReadable() {
         var response = Json.parse("""
@@ -275,8 +275,8 @@ final class MessagesWireFormatTest {
         assertThat(response.textLength()).isEqualTo("answer".length());
     }
 
-    /// A thinking model's reasoning comes back ahead of its calls, and Anthropic rejects the next request unless the assistant turn replays it field for field,
-    /// signature included — even where the reasoning text itself is empty.
+    /// A thinking model's reasoning comes back ahead of the model's calls. Anthropic rejects the next request unless the assistant turn replays the reasoning
+    /// field for field, signature included. That holds even where the reasoning text itself is empty.
     @Test
     void thinkingBlocksReplayUnaltered() {
         var response = Json.parse("""

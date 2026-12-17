@@ -19,9 +19,7 @@ import static com.google.common.base.Preconditions.checkArgument;
 import static java.lang.StrictMath.toIntExact;
 import static java.util.Comparator.comparing;
 
-/// Validates a fetched forecast and converts it to [Prices]. Forecast payloads come from third-party services, so beyond requiring a contiguous half-hourly
-/// grid this rejects payloads whose size, price scale or time coverage indicate the source is broken — served prices feed charge planning, so a plausible but
-/// wrong payload is worse than none.
+/// A utility for validating a price forecast that a third-party service published, and converting the forecast to [Prices].
 final class ForecastPriceProfiles {
     /// A 13-day forecast is 624 slots; anything past this bounds a runaway payload.
     @VisibleForTesting
@@ -50,11 +48,16 @@ final class ForecastPriceProfiles {
     private ForecastPriceProfiles() {
     }
 
-    /// Validates `prices` against the rules above and converts them to a half-hourly all-predicted [Prices] profile, interpolating over a single 1-hour gap.
+    /// Validates `prices` and converts them to a half-hourly all-predicted [Prices] profile, interpolating over a single 1-hour gap. The forecast is rejected
+    /// when:
+    /// - the forecast is not a contiguous half-hourly grid;
+    /// - the forecast's size, price scale or time coverage shows that the source is broken.
+    ///
+    /// A plausible but wrong forecast is worse than none.
     ///
     /// @param logContext prefix identifying the region and source in log lines
     /// @throws IllegalArgumentException if the payload is empty, oversized, non-contiguous, implausibly priced or covers the wrong time window
-    static Prices toPrices(List<ForecastPrice> prices, Instant now, String logContext) {
+    public static Prices toPrices(List<ForecastPrice> prices, Instant now, String logContext) {
         checkArgument(!prices.isEmpty(), "empty list of prices");
         checkArgument(prices.size() <= MAX_SLOT_COUNT, "%s slots exceed the maximum of %s", prices.size(), MAX_SLOT_COUNT);
 

@@ -18,11 +18,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 ///
 /// Wire layout of every framed value: `[MAGIC, formatId, versionHi, versionLo, ...payload]`. The single-byte [#MAGIC] is a parity check that detects "this
 /// column was not written by our codec" (corruption, hand-inserted rows, unrelated bytes). The 1-byte `formatId` selects the codec. The 2-byte big-endian
-/// unsigned `version` records the value type's [CacheSchemaVersion] at write time; a read whose expected version differs is discarded (and the slot
-/// recomputes) rather than mis-decoded. A *tombstone* frame is the 2-byte `[MAGIC, FMT_TOMBSTONE]` (no version, no payload) — a negative-cache marker.
+/// unsigned `version` records the value type's [CacheSchemaVersion] at write time. A read whose expected version differs is discarded, and the slot
+/// recomputes. A *tombstone* frame is the 2-byte `[MAGIC, FMT_TOMBSTONE]` (no version, no payload) — a negative-cache marker.
 ///
-/// [#decode] classifies every frame as a [DecodeOutcome] (present value / empty tombstone / discard), so a single corrupt or stale row surfaces as a discard
-/// the read path can wipe and recompute while the rest of the range read succeeds.
+/// [#decode] classifies every frame as a [DecodeOutcome]: a present value, an empty tombstone or a discard. A single corrupt or stale row is then a discard,
+/// which the read path can wipe and recompute. The rest of the range read succeeds.
 ///
 /// The registry holds one *write codec* (chosen at the cache-instance binding) plus the full set of known *read codecs*. Writes always go through the write
 /// codec; reads dispatch to any codec whose `formatId` matches the per-row marker. This is what makes encoding-format changes incremental: switch the write

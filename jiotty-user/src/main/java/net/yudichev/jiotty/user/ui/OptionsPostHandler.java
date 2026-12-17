@@ -45,8 +45,8 @@ import static net.yudichev.jiotty.user.ui.UIServerModule.SubjectId;
 
 /// Handles `POST /ui/api/options` — option form submission. Responds with 405 on any other HTTP method.
 ///
-/// A rejected value comes back as a JSON body naming the case — see [OptionRejection] — never as exception text, because an option value carries whatever the
-/// user typed into the form, up to a third-party account password.
+/// A rejected value comes back as a JSON body that names the case, never as exception text, because an option value carries whatever the user typed into the
+/// form, up to a third-party account password. [OptionRejection] lists the cases.
 public final class OptionsPostHandler extends BaseLifecycleComponent implements ApiPathHandler {
     /// The form field naming the option submitted.
     public static final String NAME_FIELD = "name";

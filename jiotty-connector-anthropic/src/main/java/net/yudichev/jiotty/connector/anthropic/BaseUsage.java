@@ -6,8 +6,10 @@ import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import net.yudichev.jiotty.common.lang.PublicImmutablesStyle;
 import org.immutables.value.Value;
 
-/// Token counts for one call. The four buckets are billed at different rates, so callers that meter spend must keep them apart rather than summing them:
-/// cache reads are roughly a tenth of the ordinary input rate, cache writes are dearer than it, and output is dearer again.
+/// Token counts for one call. The four buckets are billed at different rates, so a caller that meters spend must keep the buckets apart:
+/// - cache reads cost roughly a tenth of the ordinary input rate;
+/// - cache writes cost more than the ordinary input rate;
+/// - output costs more again.
 @Value.Immutable
 @PublicImmutablesStyle
 @JsonDeserialize

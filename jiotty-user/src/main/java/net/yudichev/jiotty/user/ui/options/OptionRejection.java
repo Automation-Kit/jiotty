@@ -8,8 +8,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 /// A submitted value an option refused, naming the case rather than describing it, so no response carries a sentence frozen in one language.
 ///
-/// Nothing here is derived from what was submitted: an option value carries whatever the user typed into the form, up to a third-party account password, so a
-/// rejection that quoted it would put it into a response and a log line alike.
+/// Nothing here is derived from what was submitted. An option value carries whatever the user typed into the form, up to a third-party account password. A
+/// rejection that quoted the value would put the value into a response and a log line alike.
 ///
 /// @param reason the case, from the vocabulary in [OptionRejectionReasons]
 /// @param params the values behind the case — a bound, a limit — as data rather than as formatted text

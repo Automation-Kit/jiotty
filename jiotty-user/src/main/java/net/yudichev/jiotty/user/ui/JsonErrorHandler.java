@@ -10,11 +10,10 @@ import org.eclipse.jetty.util.Callback;
 
 import java.util.Locale;
 
-/// JSON error responder. Installed as the server-wide error handler in [UIHttpServerImpl] (invoked by [Response#writeError] for requests not matching any
-/// mount, with the status pre-set to 404) and as the per-context error handler in [StaticResourceServletMount] for any error the static SPA mount emits (where
-/// the upstream servlet has already set the status — 404 for a missing file, 405 for an unsupported method, 416 for a bad range, 5xx for an internal failure,
-/// etc.). Writes `{"error":"<reason>"}` matching the in-mount envelope used by [ApiServlet#writeUnknownPath]; the reason is the sentence-case form of the
-/// standard HTTP status phrase for the current status code.
+/// JSON error responder. Writes `{"error":"<reason>"}`, the envelope that [ApiServlet#writeUnknownPath] also writes. The reason is the sentence-case form of
+/// the standard HTTP status phrase for the current status code. The status is already set when this handler runs:
+/// - 404 for a request that matches no mount, through [Response#writeError];
+/// - whatever error status a servlet set before this handler runs, such as 404 for a missing file or 416 for a bad range.
 final class JsonErrorHandler implements Request.Handler {
     @Override
     public boolean handle(Request request, Response response, Callback callback) {

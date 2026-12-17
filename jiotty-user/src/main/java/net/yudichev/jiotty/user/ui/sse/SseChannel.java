@@ -230,9 +230,9 @@ public final class SseChannel extends BaseIdempotentCloseable {
         if (isClosed()) {
             return new Refused(Refusal.CLOSED);
         }
-        // The two admissions are separate counters, so a stream refused by the shared budget holds its per-channel slot for a moment, and a concurrent open
-        // of the same channel can be refused CHANNEL_FULL meanwhile, counted under user_at_capacity. That open would have met the spent budget a moment
-        // later, so only the code of its 503 differs.
+        // The two admissions are separate counters, so a stream refused by the shared budget holds its per-channel slot for a moment. Meanwhile, a
+        // concurrent open of the same channel can be refused CHANNEL_FULL, counted under user_at_capacity. That open would have met the spent budget a
+        // moment later, so only the code of its 503 differs.
         if (!admitClient()) {
             admission.recordChannelFull();
             return new Refused(Refusal.CHANNEL_FULL);

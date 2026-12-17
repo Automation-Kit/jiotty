@@ -98,8 +98,8 @@ public final class OctopusAgilePriceServiceImpl extends BaseOctopusTariffPriceSe
         return AgilePublicationWindow.WINDOW_START;
     }
 
-    /// Reads two days of rates from the slot of `from` through the cache-backed [TimeSeriesStream]: a slot that the cache does not hold is fetched from
-    /// Octopus once, and a cached slot is read from the cache. The returned future completes with the rates assembled into [Prices].
+    /// Reads two days of rates from the slot of `from` through the cache-backed [TimeSeriesStream]. A slot that the cache does not hold is fetched from
+    /// Octopus once. A cached slot is read from the cache. The returned future completes with the rates assembled into [Prices].
     @Override
     public CompletableFuture<Prices> fetch(Instant from) {
         Instant alignedFrom = floorToSlot(from);
@@ -159,8 +159,8 @@ public final class OctopusAgilePriceServiceImpl extends BaseOctopusTariffPriceSe
                         tariffCode(), endOfNewestPricePeriod, expectedCoverage, delay);
         }
         Instant pollAt = now.plus(delay);
-        // Octopus publish one Agile day at a time. If the prices end before the start of the last Agile day that Octopus should have published by now,
-        // that day's prices do not join on to them, so the next refresh time is the start of the next publication window.
+        // Octopus publish one Agile day at a time. The prices may end before the start of the last Agile day that Octopus should have published by now.
+        // That day's prices then do not join on to the prices, so the next refresh time is the start of the next publication window.
         return RetrievalPlan.builder()
                             .setAttempt(RetrievalAttempt.builder().setAt(pollAt).setFrom(requestedFrom).build())
                             .setNextRefreshTime(endOfNewestPricePeriod.isBefore(AgilePublicationWindow.expectedPublicationStart(now))

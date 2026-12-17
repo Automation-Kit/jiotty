@@ -43,15 +43,18 @@ import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.UK_ZONE;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.floorToSlot;
 import static net.yudichev.jiotty.energy.octopus.OctopusPriceSlots.nextUkTimeOfDayAfter;
 
-/// The price service of a tariff whose rates Octopus publish ahead: a flat rate per price-cap period (Octopus Flexible), bands by time of day (Octopus Go,
-/// the older Intelligent Octopus Go products), or day and night rates (the Intelligent Octopus Go `IOG-SMB-` products). One instance per
-/// `(productCode, tariffCode)`, serving every subscriber on that tariff.
+/// The price service of a tariff whose rates Octopus publish ahead. Such a tariff has one of these rate shapes:
+/// - a flat rate per price-cap period, as Octopus Flexible has;
+/// - bands by time of day, as Octopus Go and the older Intelligent Octopus Go products have;
+/// - day and night rates, as the Intelligent Octopus Go `IOG-SMB-` products have.
+///
+/// One instance per `(productCode, tariffCode)`, serving every subscriber on that tariff.
 ///
 /// Each retrieval reads far enough ahead that the prices reach the period set with [OctopusTariffPriceServiceRegistryModule.Builder#setForwardWindow]
-/// ahead of now until the next retrieval. The rate rows are read straight from Octopus: they are few, and a rate with no end date covers future slots, so
-/// they must not be cached slot by slot. The rows are turned into priced stretches of time and laid on the half-hour grid. Octopus publish the bands of a
-/// time-of-use tariff only a day or two ahead, so each slot after the last published row takes the price at the same UK clock time on the last fully
-/// published day. Every price is actual, the repeated ones included: the bands are the tariff's own schedule, and they change only at a price-cap change.
+/// ahead of now until the next retrieval. The rate rows are few, and are read straight from Octopus. A rate with no end date covers future slots, so the
+/// rate rows must not be cached slot by slot. The rows are turned into priced stretches of time and laid on the half-hour grid. Octopus publish the bands of
+/// a time-of-use tariff only a day or two ahead. Each slot after the last published row therefore takes the price at the same UK clock time on the last
+/// fully published day. Every price is actual, the repeated prices included. The bands are the tariff's own schedule, and change only at a price-cap change.
 ///
 /// Retrieval runs on start and daily at 18:00 UK time; a failure is retried 15 minutes later. A failure is published at once when the latest published
 /// result is not [Prices]; otherwise the published prices are left unchanged, and the failure is published at the next daily retrieval if it persists.

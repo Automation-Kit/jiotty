@@ -24,8 +24,8 @@ final class TimeSeriesCacheSchema {
                 created_at   timestamptz NOT NULL,
                 updated_at   timestamptz NOT NULL
             );""",
-            // Postgres rejects nullable columns in a PRIMARY KEY, so the row uniqueness lives in a UNIQUE INDEX with NULLS NOT DISTINCT (PG 15+): two
-            // rows whose scope_value is both NULL collide as expected, matching the User/Region case where two rows with the same non-null value collide.
+            // Postgres rejects nullable columns in a PRIMARY KEY, so the row uniqueness lives in a UNIQUE INDEX with NULLS NOT DISTINCT (PG 15+). Two rows
+            // whose scope_value is NULL then collide, as two User or Region rows with the same non-null value collide.
             "CREATE UNIQUE INDEX IF NOT EXISTS " + DOMAIN_PREFIX_PLACEHOLDER + "entry_uk " +
             "ON " + DOMAIN_PREFIX_PLACEHOLDER + "entry (scope_kind, scope_value, stream_id, slot_start) NULLS NOT DISTINCT;",
             // Secondary index supports cleanup-by-stream (deleteAllForStream) without scanning the full UK btree.

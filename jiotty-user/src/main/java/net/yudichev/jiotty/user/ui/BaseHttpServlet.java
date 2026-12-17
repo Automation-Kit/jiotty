@@ -16,10 +16,10 @@ import java.io.Serializable;
 
 /// Base for every servlet in these applications. It exists to take [Serializable] back off them.
 ///
-/// [HttpServlet] implements [Serializable] because the Servlet API lets a container passivate a servlet instance, and none of ours may be: they are built by
-/// the injector and hold their collaborators directly, so an instance restored from a stream would be a working servlet whose service, store or rendered page
-/// came from that stream. Both hooks below refuse, and refuse on behalf of every subclass — serialisation runs them once per class in the hierarchy, so the
-/// one declared here fires for the subclass's stream too.
+/// [HttpServlet] implements [Serializable] because the Servlet API lets a container passivate a servlet instance. None of our servlets may be passivated.
+/// The injector builds each servlet, and each servlet holds its collaborators directly. A servlet restored from a stream would be a working servlet whose
+/// service, store or rendered page came from that stream. Both hooks below refuse, on behalf of every subclass. Serialisation runs the hooks once per class
+/// in the hierarchy, so the hooks declared here fire for every subclass's stream.
 ///
 /// Extend this rather than [HttpServlet] directly. A servlet holding no injected state is no exception: it is one edit away from holding some, and the edit
 /// that adds the field is not the one that remembers this.

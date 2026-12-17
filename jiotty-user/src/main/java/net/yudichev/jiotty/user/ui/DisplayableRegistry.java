@@ -27,7 +27,7 @@ public interface DisplayableRegistry {
 
     /// Subscribes to registration events. `onRegistered` fires when a new displayable joins.
     ///
-    /// Late-joiner contract: on subscribe the consumer is fired once for each already-registered displayable (so a subscriber that arrives after some
-    /// registrations have happened receives the full set retroactively), then fires going forward for every subsequent registration.
+    /// Late-joiner contract: on subscribe, `onRegistered` fires once for each displayable that is already registered. A subscriber that arrives after some
+    /// registrations therefore receives the full set. `onRegistered` then fires for every later registration.
     Closeable subscribeToRegistrations(Consumer<Displayable> onRegistered);
 }

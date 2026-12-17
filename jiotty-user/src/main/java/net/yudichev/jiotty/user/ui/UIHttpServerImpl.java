@@ -42,8 +42,8 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 
-/// Thin Jetty host. Composes all injected [ServletMount]s into a single [ContextHandlerCollection] (which routes by longest matching context path) and installs
-/// [JsonErrorHandler] as the server-wide error handler so requests not matching any mount return a JSON `{"error":"Not found"}` envelope via
+/// Thin Jetty host. Composes all injected [ServletMount]s into a single [ContextHandlerCollection], which routes by the longest matching context path. Installs
+/// [JsonErrorHandler] as the server-wide error handler. A request that matches no mount then gets a JSON `{"error":"Not found"}` envelope through
 /// [Response#writeError].
 ///
 /// The handler chain is wrapped in an [EventsHandler] subclass that publishes two request-level timers to Micrometer, tagged by `method`, `status`, and
@@ -126,9 +126,9 @@ final class UIHttpServerImpl extends BaseLifecycleComponent implements UIHttpSer
         connector.setIdleTimeout(idleTimeout.toMillis());
         if (listenPort == EPHEMERAL_PORT) {
             // SO_REUSEADDR earns its keep on a configured port, where it allows a restart to re-bind while old connections linger in TIME_WAIT. An
-            // ephemeral port has nothing to re-bind, and on BSD the flag lets this wildcard bind coexist with a process already listening on
-            // 127.0.0.1 at the same port — the kernel then routes localhost connections to that more specific listener, so callers reach it instead
-            // of this server.
+            // ephemeral port has nothing to re-bind. On BSD the flag lets this wildcard bind coexist with a process already listening on 127.0.0.1 at
+            // the same port. The kernel then routes localhost connections to that more specific listener, and callers reach that process in place of
+            // this server.
             connector.setReuseAddress(false);
         }
         // Binding one address rather than the wildcard is what makes the port exclusively ours: nothing can then take the same port on that address behind us.

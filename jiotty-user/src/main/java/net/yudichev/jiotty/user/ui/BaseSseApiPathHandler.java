@@ -30,8 +30,10 @@ public abstract class BaseSseApiPathHandler implements ApiPathHandler {
         return path;
     }
 
-    /// @implNote two threads can act on the state below — the servlet thread running this method (T1), and the thread `onStreamClosed` fires on (T2): the
-    /// channel's [SchedulingExecutor], or, once that executor has shut down, the container thread that ended the stream.
+    /// @implNote two threads can act on the state below:
+    /// - T1, the servlet thread that runs this method;
+    /// - T2, the thread on which `onStreamClosed` fires. T2 is the channel's [SchedulingExecutor], or the container thread that ended the stream once that
+    ///   executor has shut down.
     ///
     /// Shared state:
     ///   - `streamClosed` ([AtomicBoolean]): written by T2 in `onStreamClosed`, read by T1 at the end.

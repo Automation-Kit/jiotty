@@ -2,8 +2,8 @@ package net.yudichev.jiotty.connector.brevo;
 
 import java.util.concurrent.CompletableFuture;
 
-/// Minimal client for Brevo's transactional email API. A send carries one message to one recipient — no templates held at Brevo, no contact lists, no
-/// campaign features: the caller supplies fully-rendered subject and body, so the wording lives in the calling repository rather than in a vendor console.
+/// Minimal client for Brevo's transactional email API. A send carries one fully rendered message to one recipient. The caller supplies the subject and the
+/// body, so the wording lives in the calling repository.
 public interface BrevoClient {
     /// Sends `email`, completing once Brevo has accepted it for delivery — not that it was delivered, since a bounce arrives later and is not observed here.
     ///

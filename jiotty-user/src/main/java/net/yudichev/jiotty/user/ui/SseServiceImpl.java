@@ -158,8 +158,8 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
         });
     }
 
-    /// Runs `action` unless this service has stopped, deciding under the lifecycle lock. Teardown runs on a thread of its own and stops the registries
-    /// `action` reads immediately after this service, so holding the lock across the read is what makes that verdict hold for the whole of it.
+    /// Runs `action` unless this service has stopped, deciding under the lifecycle lock. Teardown runs on a thread of its own. Teardown stops the registries
+    /// that `action` reads immediately after this service. The lock is held across the read, so the decision holds until the read completes.
     private void ifStartedAndNotLifecycling(Runnable action) {
         whenNotLifecycling(() -> {
             if (isStartedPlain()) {

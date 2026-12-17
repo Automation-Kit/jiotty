@@ -65,8 +65,8 @@ class AgilePublicationWindowTest {
                 .isEqualTo(Instant.parse("2024-01-10T23:00:00Z"));
     }
 
-    /// Crossing the boundary must not move the goalposts: the day that rolls over at 23:00 is the one the window just published, so a poll still chasing it
-    /// keeps chasing the same instant rather than jumping to a day Octopus has not published yet.
+    /// Crossing the boundary must leave [AgilePublicationWindow#expectedCoverage] where it was. The day that rolls over at 23:00 is the day that the window
+    /// just published. A poll that still waits for that day keeps waiting for the same instant, and never moves on to a day that Octopus has not published yet.
     @Test
     void expectedCoverageIsContinuousAcrossTheDayBoundary() {
         Instant boundary = AgilePublicationWindow.closesAt(Instant.parse("2024-01-10T18:00:00Z"));

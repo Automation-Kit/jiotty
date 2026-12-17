@@ -8,15 +8,15 @@ import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.SortedSet;
 
+import static com.google.common.base.Preconditions.checkArgument;
+
 /// [SortedSet] view of a contiguous slot grid `slot(i) = base + i × stepSeconds` for `i ∈ [0, capacity)`. Membership is a [BitSet], so [#contains], [#clearAt],
 /// [#setAll] are O(1) per slot and [#first] / [#last] are O(words). Iteration walks set bits in ascending order, which preserves the natural-order contract of
 /// [SortedSet] since `stepSeconds > 0`.
 ///
-/// Used by the substrate to represent missing-slot sets: a contiguous grid is a perfect bitmap, so the typical TreeSet<Instant> shape (RB-tree of 17 520
-/// Instants for a year of half-hour slots) collapses to ~2 KB of bits.
+/// A contiguous grid of slots is a perfect bitmap. A year of half-hour slots, 17 520 instants, takes about 2 KB of bits.
 ///
-/// The mutation methods are package-private — callers outside this package see only the immutable [SortedSet] surface. Mutation is performed by the substrate
-/// during construction; once the set is handed to a `slotsComputation` lambda, the bits are not changed again.
+/// [#setAll] and [#clearAt] change the set. The set must not change after it is handed out as a [SortedSet].
 ///
 /// `subSet` / `headSet` / `tailSet` throw [UnsupportedOperationException] — no caller uses them.
 final class BitmapSlotSet extends AbstractSet<Instant> implements SortedSet<Instant> {
@@ -25,24 +25,27 @@ final class BitmapSlotSet extends AbstractSet<Instant> implements SortedSet<Inst
     private final int capacity;
     private final BitSet bits;
 
-    BitmapSlotSet(Instant base, long stepSeconds, int capacity) {
+    /// @throws IllegalArgumentException if `stepSeconds` is not positive, or `capacity` is negative
+    public BitmapSlotSet(Instant base, long stepSeconds, int capacity) {
+        checkArgument(stepSeconds > 0, "stepSeconds must be positive: %s", stepSeconds);
+        checkArgument(capacity >= 0, "capacity must not be negative: %s", capacity);
         baseEpochSecond = base.getEpochSecond();
         this.stepSeconds = stepSeconds;
         this.capacity = capacity;
         bits = new BitSet(capacity);
     }
 
-    /// Marks every slot in `[0, capacity)` as present. Used by the substrate to seed the missing-set with the full range, then [#clearAt] each cache hit.
-    void setAll() {
+    /// Marks every slot in `[0, capacity)` as present.
+    public void setAll() {
         bits.set(0, capacity);
     }
 
-    void clearAt(int index) {
+    public void clearAt(int index) {
         bits.clear(index);
     }
 
     /// Returns the ordinal of `slot` in this grid, or `-1` if `slot` is off-grid (wrong nanos, out-of-range, or not aligned to `stepSeconds`).
-    int indexOf(Instant slot) {
+    public int indexOf(Instant slot) {
         if (slot.getNano() != 0) {
             return -1;
         }

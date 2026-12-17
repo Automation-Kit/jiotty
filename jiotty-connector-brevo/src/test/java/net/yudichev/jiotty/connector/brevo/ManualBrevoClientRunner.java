@@ -15,12 +15,14 @@ import java.util.concurrent.CompletableFuture;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 
-/// Exercises [BrevoClientModule] against the real Brevo API by hand: `<apiKey> <senderAddress> <senderName> <recipientAddress> [recipientName]` sends one
-/// message, and {@value #CHECK_COMMAND} calls [BrevoClient#checkAccess()] with the key read from the {@value #API_KEY_VARIABLE} environment variable,
-/// which keeps the key off the command line and so out of the process list. Omitting the recipient name exercises the absent-name path, which Brevo
-/// rejects if it is ever serialised as an explicit null.
-// A hand-run main with no logger and no test harness: the console is its only output, a non-zero exit is how it reports a rejected call, and the
-// environment is where the check form reads its key.
+/// Exercises [BrevoClientModule] against the real Brevo API by hand. The command forms are:
+/// - `<apiKey> <senderAddress> <senderName> <recipientAddress> [recipientName]` sends one message;
+/// - {@value #CHECK_COMMAND} calls [BrevoClient#checkAccess()] with the key read from the {@value #API_KEY_VARIABLE} environment variable.
+///
+/// The environment variable keeps the key off the command line, and so out of the process list. Omitting the recipient name exercises the absent-name path.
+/// Brevo rejects an absent name that is serialised as an explicit null.
+// A hand-run main with no logger and no test harness. The console is the runner's only output, and a non-zero exit reports a rejected call. The check form
+// reads the key from the environment.
 @SuppressWarnings({"UseOfSystemOutOrSystemErr", "CallToSystemExit", "CallToSystemGetenv"})
 final class ManualBrevoClientRunner {
     private static final String CHECK_COMMAND = "check";

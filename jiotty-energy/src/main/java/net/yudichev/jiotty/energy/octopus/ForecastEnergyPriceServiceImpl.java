@@ -35,10 +35,10 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static net.yudichev.jiotty.common.lang.FilteringConsumer.filtering;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
+import static net.yudichev.jiotty.common.lang.FilteringConsumer.filtering;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
 import static net.yudichev.jiotty.energy.octopus.Bindings.Dependency;
 import static net.yudichev.jiotty.energy.octopus.Bindings.PriceForecast;
@@ -144,8 +144,6 @@ public final class ForecastEnergyPriceServiceImpl extends BaseLifecycleComponent
         int generation = sweepGeneration;
         CompletableFuture<SweepSuccess> sweep = retryExecutor.withBackOffAndRetry("priceForecast.sweep." + region, () -> sweepSources(generation));
         inFlightSweep = sweep;
-        // The retry executor completes the sweep on its own thread and keeps doing so past this component's stop, so the hop back is guarded on both ends:
-        // tryExecute drops the task once the executor is closed, ifNotStopped drops it once teardown has begun.
         sweep.whenComplete((sweepSuccess, throwable) -> executor.tryExecute("handleSweepResult", () -> ifNotStopped(() -> {
             if (throwable == null) {
                 handleSweepSuccess(sweepSuccess);

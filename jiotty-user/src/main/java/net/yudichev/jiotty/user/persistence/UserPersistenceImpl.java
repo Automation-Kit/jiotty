@@ -517,9 +517,9 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
             throw new RuntimeException("Failed creating user for identity " + identity, PersistenceDomainHandle.toReportableFailure(e));
         }
 
-        // Either unique constraint can land here, so the re-read decides which one fired. It resolves rather than selects,
-        // because both constraints span soft-deleted rows while the plain select hides them: a soft-deleted user holding
-        // this identity would otherwise look like an absent identity and be misreported as an email conflict.
+        // A violation of either unique constraint reaches this point, so the re-read decides which constraint was violated. The re-read resolves the identity,
+        // because both constraints span soft-deleted rows and the plain select hides those rows. With the plain select, a
+        // soft-deleted user holding this identity would look like an absent identity, and be misreported as an email conflict.
         return switch (doResolveByIdentity(identity)) {
             // A concurrent call created the very user we wanted between our select and our insert, so both callers get it.
             case IdentityResolution.Active(UserProfile concurrentlyCreated) -> new UserCreationResult.Resolved(concurrentlyCreated, false);
@@ -1192,8 +1192,8 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
                      stmt.setString(4, profile.timezone().getId());
                      stmt.setTimestamp(5, Timestamp.from(now));
                      stmt.setTimestamp(6, Timestamp.from(now));
-                     // Creating the account is itself activity, so a new row starts current rather than at the epoch — to the day, as every writer of this
-                     // column is, so no reader has to ask which one produced a given value.
+                     // Creating the account is itself activity, so a new row's activity is the current day. Every writer of this column writes a whole
+                     // day, so no reader has to ask which writer produced a given value.
                      stmt.setTimestamp(7, Timestamp.from(now.truncatedTo(ChronoUnit.DAYS)));
                  });
     }

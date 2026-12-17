@@ -30,10 +30,10 @@ import java.util.function.Consumer;
 ///
 /// @implSpec A slot-level cache backs the `query*` methods over time-series data: [#queryConsumption], [#queryUnitPrices] and [#queryStandingCharges].
 /// Historical slots, once fetched, are served from cache forever after, so repeated or overlapping queries only ever hit the provider for slots not yet
-/// cached. Implementations MUST NOT expose any path that fetches this data bypassing that cache, with one exception: the retrieval of the forward
-/// [PriceProfile] delivered through [EnergyPriceService#subscribeToPrices] for a tariff with published rates fetches its few rate rows directly, because a
-/// rate with no end date covers future slots that the cache must never hold as final. That retrieval returns prices for the slots ahead, never rows for a
-/// slot that the cache holds as settled. [#queryCostedConsumption] and [#queryLatestCostedReading] MUST NOT be served from a cache. The provider prices a
+/// cached. Implementations MUST NOT expose any path that fetches this data past that cache, with one exception. For a tariff with published rates, the
+/// forward [PriceProfile] delivered through [EnergyPriceService#subscribeToPrices] fetches the tariff's few rate rows directly. A rate with no end date
+/// covers future slots, and the cache must never hold those slots as final. That retrieval returns prices for the slots ahead, never rows for a slot that the
+/// cache holds as settled. [#queryCostedConsumption] and [#queryLatestCostedReading] MUST NOT be served from a cache. The provider prices a
 /// reading some hours after the reading arrives. A cache would hold an unpriced reading as settled.
 public interface EnergyProviderService extends EnergyPriceService {
     /// Subscribes to authentication-state changes for the account's credentials. The current state is delivered to the new subscriber immediately. The

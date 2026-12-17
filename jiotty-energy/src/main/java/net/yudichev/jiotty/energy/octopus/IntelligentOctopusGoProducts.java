@@ -30,9 +30,14 @@ public final class IntelligentOctopusGoProducts {
         return OctopusPriceSlots.isInDailyWindow(instant.atZone(ZONE).toLocalTime(), OFF_PEAK_START, OFF_PEAK_END);
     }
 
-    /// @return whether the product with this code and name is an Intelligent Octopus Go product: it is an Intelligent Octopus product, by its code or its
-    ///         name, and a Go one, by its code or its name. Intelligent Octopus Flux, where Octopus manages a home battery, is an Intelligent Octopus product
-    ///         by its name but a Go one by neither its code nor its name, so it does not match.
+    /// Whether a product is a Go product of the Intelligent Octopus family, which holds when both of these hold:
+    /// - the product's code or name marks an Intelligent Octopus product;
+    /// - the product's code or name marks a Go product.
+    ///
+    /// Intelligent Octopus Flux, where Octopus manages a home battery, has an Intelligent Octopus name. Neither the code nor the name of Intelligent Octopus
+    /// Flux marks a Go product, so Intelligent Octopus Flux does not match.
+    ///
+    /// @return `true` when the product with this code and name is a Go product of the Intelligent Octopus family
     public static boolean isIntelligentOctopusGo(String productCode, String productName) {
         String code = productCode.toUpperCase(Locale.ROOT);
         String name = productName.toUpperCase(Locale.ROOT);

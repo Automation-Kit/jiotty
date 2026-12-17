@@ -25,8 +25,8 @@ class UserRecordTest {
     private static final String ATTACHMENT = "devices";
     private static final String JSON = "{\"platform\":\"ios\",\"appVersion\":\"1.4.2\"}";
 
-    /// [UserRecord#toString()] and [UserRecord#formatTo(Appendable)] write a record into log lines, alerts and exception messages, so their text holds the
-    /// number of activity days and the number of attachments, and none of the days, activity kinds, attachment names or attachment values.
+    /// [UserRecord#toString()] and [UserRecord#formatTo(Appendable)] write a record into log lines, alerts and exception messages. The text therefore holds
+    /// the number of activity days and the number of attachments. The text holds none of the days or activity kinds, and no attachment names or values.
     @Test
     void toStringRendersTheNumberOfDaysAndAttachmentsAndKeepsThePseudonymousId() {
         var record = new UserRecord(USER_ID, ImmutableSetMultimap.of(KIND, DAY, OTHER_KIND, DAY.plusDays(1)), true, Map.of(ATTACHMENT, JSON));

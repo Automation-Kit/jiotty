@@ -104,11 +104,11 @@ import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.toK
 @SuppressWarnings({"WeakerAccess", "FieldAccessNotGuarded", "NonFinalGuard"})
 public class OctopusEnergyImpl extends BaseLifecycleComponent implements OctopusEnergy {
     static final String BASE_URL = "https://api.oegb-kraken.energy/v1";
-    /// Page size requested on every ranged half-hourly fetch (consumption / rates). Octopus defaults to 100 rows per page, which turns a year of half-hourly
-    /// data (~17 500 rows) into ~176 sequential page requests taking minutes — the long sequential sweep is what eventually catches a transient gateway 502 and
-    /// fails the whole fetch. Requesting the maximum collapses a year of consumption into a single request (~1 s) and a year of rates into ~12 pages (the rates
-    /// endpoint caps each page at 1 500 regardless), so the request count — and the 502 exposure window — shrinks by ~100×. Pagination still follows `next`, so
-    /// multi-year ranges beyond one page are handled normally.
+    /// Page size requested on every ranged half-hourly fetch of consumption or rates. Octopus defaults to 100 rows per page. A year of half-hourly data, about
+    /// 17 500 rows, then takes about 176 sequential page requests and minutes. A sweep that long eventually meets a transient gateway 502, which fails the
+    /// whole fetch. With the maximum page size, a year of consumption takes a single request of about 1 s. A year of rates takes about 12 pages, because the
+    /// rates endpoint caps each page at 1 500 rows. Both the request count and the time in which a 502 can fail the fetch shrink about 100 times.
+    /// Pagination follows `next`, so a multi-year range beyond one page is handled normally.
     @VisibleForTesting
     static final int MAX_PAGE_SIZE = 25_000;
     @VisibleForTesting
@@ -455,8 +455,8 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                                        createApiHostNextUrlReader(StandingChargesPage::nextUrl)));
         }
 
-        /// The trailing letter of `tariffCode` MUST match this service's region — otherwise the caller is asking the wrong service, and the rates / standing
-        /// charges returned would not correspond to the region they think they're scoped to.
+        /// Whether `tariffCode` is empty or ends in a letter other than this service's region. A mismatch means that the caller called another region's
+        /// service, whose prices belong to a region other than the one the caller expects.
         private boolean tariffRegionMismatch(String tariffCode) {
             return tariffCode.isEmpty() || tariffCode.charAt(tariffCode.length() - 1) != regionLetter;
         }

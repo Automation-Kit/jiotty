@@ -22,8 +22,11 @@ import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 
 /// Admission control for requests that have presented a bearer token but have not been authenticated yet. Token verification is the most expensive thing the
-/// server does for a caller who has proven nothing, so this bounds two things ahead of it: how fast one source may ask, and how many verifications may be in
-/// flight at once. Both rejections are cheap and terminal — the request never reaches the authenticator.
+/// server does for a caller who has proven nothing. This class therefore bounds two things ahead of verification:
+/// - how fast one source may ask;
+/// - how many verifications may be in flight at once.
+///
+/// Both rejections are cheap and terminal, and the request never reaches the authenticator.
 ///
 /// Every [#tryAdmit] returning [Outcome#ADMITTED] takes an in-flight permit that the caller must return via [#releaseInFlight], on every completion path
 /// including failure and timeout. A leaked permit is never recovered and permanently shrinks the pool.
@@ -46,11 +49,11 @@ final class PreAuthAdmissionControl {
     private final Counter verifySaturatedCounter;
 
     @Inject
-    PreAuthAdmissionControl(CurrentDateTimeProvider currentDateTimeProvider,
-                            @RequestsPerSecond double permitsPerSecond,
-                            @MaxInFlightVerifications int maxInFlightVerifications,
-                            @TrustProxyHeaders boolean trustProxyHeaders,
-                            MeterRegistry meterRegistry) {
+    public PreAuthAdmissionControl(CurrentDateTimeProvider currentDateTimeProvider,
+                                   @RequestsPerSecond double permitsPerSecond,
+                                   @MaxInFlightVerifications int maxInFlightVerifications,
+                                   @TrustProxyHeaders boolean trustProxyHeaders,
+                                   MeterRegistry meterRegistry) {
         checkArgument(maxInFlightVerifications > 0, "max in-flight verifications must be positive: %s", maxInFlightVerifications);
         this.trustProxyHeaders = trustProxyHeaders;
         inFlightVerifications = new Semaphore(maxInFlightVerifications);
@@ -69,7 +72,7 @@ final class PreAuthAdmissionControl {
     }
 
     /// Decides whether `request` may proceed to token verification, taking an in-flight permit when it may.
-    Outcome tryAdmit(HttpServletRequest request) {
+    public Outcome tryAdmit(HttpServletRequest request) {
         if (!perSourceRateLimiter.tryAcquire(sourceOf(request))) {
             rateLimitedCounter.increment();
             return Outcome.RATE_LIMITED;
@@ -81,7 +84,7 @@ final class PreAuthAdmissionControl {
         return Outcome.ADMITTED;
     }
 
-    void releaseInFlight() {
+    public void releaseInFlight() {
         inFlightVerifications.release();
     }
 
@@ -103,7 +106,7 @@ final class PreAuthAdmissionControl {
         return remoteAddr == null ? "unknown" : remoteAddr;
     }
 
-    enum Outcome {
+    public enum Outcome {
         /// The request may proceed to token verification, and holds an in-flight permit that the caller must return via [#releaseInFlight].
         ADMITTED,
         /// This request's source has spent its allowance. The allowance refills continuously, so the same source is admitted again once enough time passes.

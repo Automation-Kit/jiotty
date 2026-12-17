@@ -15,8 +15,8 @@ public final class SseFrames {
     private SseFrames() {
     }
 
-    /// The `data:` payload of the most recent `eventName` event in `frames` — the most recent one, because a channel re-sends an event every time the state
-    /// behind it changes, and a test asserts on the latest.
+    /// The `data:` payload of the most recent `eventName` event in `frames`. A channel re-sends an event every time the state behind the event changes, and a
+    /// test asserts on the latest state.
     public static String dataOf(String frames, String eventName) {
         int eventAt = frames.lastIndexOf(eventLine(eventName));
         checkArgument(eventAt >= 0, "no %s event in the captured frames: %s", eventName, frames);

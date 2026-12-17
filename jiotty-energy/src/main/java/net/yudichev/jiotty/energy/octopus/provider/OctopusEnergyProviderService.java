@@ -81,11 +81,16 @@ import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
 import static net.yudichev.jiotty.energy.octopus.Bindings.ExecutorProvider;
 import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 
-/// The single source of truth for the prices and account details of one Octopus account. It runs a graph of the account ([AccountNode]), the agreements in
-/// the forward window ([AgreementWindowNode]), where the prices of each tariff of those agreements come from ([TariffSourcesNode]), the prices of each
-/// tariff ([TariffPricesNode]), the forecast that extends dynamic prices ([ForecastNode]), the [TariffTimeline] ([TariffTimelineNode]) and the prices
-/// joined across the switches between the agreements ([JoinedPricesNode]). The forward window is the period ahead of now set with
-/// [OctopusEnergyPriceServiceModule.Builder#setForwardWindow].
+/// The single source of truth for the prices and account details of one Octopus account. The service runs a graph of these nodes:
+/// - [AccountNode], the account;
+/// - [AgreementWindowNode], the agreements in the forward window;
+/// - [TariffSourcesNode], where the prices of each tariff of those agreements come from;
+/// - [TariffPricesNode], the prices of each tariff;
+/// - [ForecastNode], the forecast that extends dynamic prices;
+/// - [TariffTimelineNode], the [TariffTimeline];
+/// - [JoinedPricesNode], the prices joined across the switches between the agreements.
+///
+/// The forward window is the period ahead of now set with [OctopusEnergyPriceServiceModule.Builder#setForwardWindow].
 ///
 /// After each wave it publishes the [TariffTimeline], then the joined [Prices] or the failure published in their place, then the next refresh time, then
 /// the trimmed [OctopusAccountDetails] to [#subscribeToAccountDetails] subscribers. Until a fetch has succeeded, each failed attempt publishes

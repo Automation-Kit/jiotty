@@ -75,7 +75,7 @@ class CodecRegistryTest {
         byte[] jsonFrame = jsonRegistry.encode(Optional.of(new Sample("x", 0, false)), V1);
         byte[] smileFrame = smileRegistry.encode(Optional.of(new Sample("x", 0, false)), V1);
 
-        // [MAGIC, formatId, versionHi, versionLo, ...payload]
+        // `[MAGIC, formatId, versionHi, versionLo, ...payload]`
         assertThat(jsonFrame[0]).isEqualTo(CodecRegistry.MAGIC);
         assertThat(jsonFrame[1]).isEqualTo(CodecRegistry.FMT_JSON_UTF8);
         assertThat(jsonFrame[2]).isEqualTo((byte) 0x00);
@@ -91,7 +91,7 @@ class CodecRegistryTest {
         var registry = new CodecRegistry(SMILE, List.of(SMILE));
         byte[] frame = registry.encode(Optional.of(new Sample("x", 0, false)), V1);
 
-        // Framed shape: [MAGIC, FMTID, versionHi, versionLo, ...payload]. Header is 4 bytes; payload is non-empty for any non-trivial value.
+        // Framed shape: `[MAGIC, FMTID, versionHi, versionLo, ...payload]`. The header is 4 bytes, and the payload is non-empty for any non-trivial value.
         assertThat(frame).hasSizeGreaterThan(4);
     }
 
@@ -212,8 +212,12 @@ class CodecRegistryTest {
     void tooShortValueFrameIsAlarmingDiscard() {
         var registry = new CodecRegistry(SMILE, List.of(SMILE));
 
-        // Frames too short to be a value frame (≥4 bytes) and not a tombstone (exactly [MAGIC, FMT_TOMBSTONE]) — all alarming discards:
-        // empty; 3-byte (right magic + format but missing the second version byte); 2-byte right-magic-wrong-second-byte; 2-byte wrong-magic.
+        // Each of these frames is too short to be a value frame of 4 bytes or more, and is no tombstone of exactly `[MAGIC, FMT_TOMBSTONE]`. Each is an
+        // alarming discard:
+        // - an empty frame;
+        // - 3 bytes: the right magic and format, with the second version byte missing;
+        // - 2 bytes: the right magic and a wrong second byte;
+        // - 2 bytes: a wrong magic.
         assertThat(decodeDiscard(registry, new byte[0]).reason()).contains("too short");
         assertThat(decodeDiscard(registry, new byte[]{CodecRegistry.MAGIC, CodecRegistry.FMT_SMILE, 0x00}).reason()).contains("too short");
         assertThat(decodeDiscard(registry, new byte[]{CodecRegistry.MAGIC, CodecRegistry.FMT_SMILE, 0x00}).alarming()).isTrue();

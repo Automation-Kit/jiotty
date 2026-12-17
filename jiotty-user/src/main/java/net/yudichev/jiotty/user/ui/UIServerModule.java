@@ -158,8 +158,9 @@ public final class UIServerModule extends BaseLifecycleComponentModule {
         expose(UIServerRuntime.class);
     }
 
-    /// Binds [ApiPathHandler] under a unique annotation in this module's scope to the given built-in handler key and returns a [BindingSpec] resolving to it,
-    /// so the runtime module can gather it via [UIServerRuntimeModule.Builder#addApiPathHandler] while the handler stays constructed in this scope.
+    /// Binds [ApiPathHandler] under a unique annotation in this module's scope to `handlerKey`. The handler is constructed in this scope.
+    ///
+    /// @return a [BindingSpec] that resolves to the handler, for [UIServerRuntimeModule.Builder#addApiPathHandler]
     private BindingSpec<ApiPathHandler> boundToBuiltInHandler(Key<? extends ApiPathHandler> handlerKey) {
         Annotation handlerAnnotation = uniqueAnnotation();
         Key<ApiPathHandler> annotatedKey = Key.get(ApiPathHandler.class, handlerAnnotation);

@@ -108,8 +108,8 @@ public abstract class BaseOption<T> implements Option<T>, StringFormattable {
         return submitJson(body, type, value -> value);
     }
 
-    /// Applies a value submitted as a JSON body. A body that is absent or will not parse is refused rather than failed: a client sending the wrong shape is
-    /// not a fault of ours, and the body is whatever the form held, so nothing of it is quoted back.
+    /// Applies a value submitted as a JSON body. A body that is absent or will not parse is refused, and is not reported as a failure, because a client that
+    /// sends the wrong shape is not a fault of ours. The body is whatever the form held, so the refusal quotes nothing of the body.
     ///
     /// @param type        what the body is expected to hold
     /// @param valueMapper turns that into this option's own value, on this option's executor

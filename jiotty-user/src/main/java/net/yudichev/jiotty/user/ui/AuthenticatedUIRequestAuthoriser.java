@@ -223,8 +223,9 @@ final class AuthenticatedUIRequestAuthoriser implements UIRequestAuthoriser {
         UIServerRuntime boundRuntime = tokenAuthenticated.uiServerRuntime();
         return new UIRequestContext(boundRuntime,
                                     onInvalidated -> userTokenAuthoriser.subscribeToTokenState(token, state -> {
-                                        // Close the stream when the token is no longer authenticated, or when a later authenticated state carries a different
-                                        // runtime than the one this request was bound to — the bound runtime is superseded, so the client must reconnect.
+                                        // Close the stream when the token stops being authenticated. Also close the stream when a later authenticated
+                                        // state carries a runtime other than the one bound to this request. The bound runtime is then superseded, and the
+                                        // client must reconnect.
                                         switch (state) {
                                             case TokenAuthenticated authenticated when authenticated.uiServerRuntime() == boundRuntime -> {
                                             }
@@ -261,9 +262,13 @@ final class AuthenticatedUIRequestAuthoriser implements UIRequestAuthoriser {
         }
     }
 
-    /// Returns an admitted request's verification permit to [PreAuthAdmissionControl] exactly once. The token state's callback, a failure to deliver it and
-    /// the end of the request's exchange each release it, on different threads, and a second release would return a permit the request never took, growing
-    /// the pool without bound.
+    /// An admitted request's verification permit, released to [PreAuthAdmissionControl] exactly once. Three events each release the permit, on different
+    /// threads:
+    /// - the token state's callback;
+    /// - a failure to deliver the token state;
+    /// - the end of the request's exchange.
+    ///
+    /// A second release would return a permit that the request never took, and the pool would grow without bound.
     private static final class SingleUseInFlightPermit {
         private final PreAuthAdmissionControl admissionControl;
         private final AtomicBoolean released = new AtomicBoolean();

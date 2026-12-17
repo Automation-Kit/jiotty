@@ -17,8 +17,7 @@ import java.util.Optional;
 @JsonDeserialize
 @JsonIgnoreProperties(ignoreUnknown = true)
 interface BaseMessagesResponse {
-    /// The all-zero counts a reply reports when it carries no `usage` object. Shared rather than built per reply: [Usage] is immutable and every such reply
-    /// means the same thing, so a [Value.Default] body that called the builder would allocate one identical object for every reply that omits the field.
+    /// The all-zero counts that a reply reports when the reply carries no `usage` object. Every reply without a `usage` object shares this one instance.
     Usage NO_USAGE = Usage.builder().build();
 
     List<ContentBlock> content();
@@ -43,8 +42,8 @@ interface BaseMessagesResponse {
         }
     }
 
-    /// How many characters [#appendText] will append. A caller assembling the reply into a [StringBuilder] sizes it with this — a reply runs to hundreds or
-    /// thousands of characters, so a buffer left at the default capacity would reallocate and copy its way up to that length several times over.
+    /// How many characters [#appendText] will append. A reply runs to hundreds or thousands of characters. A [StringBuilder] sized with this length never
+    /// reallocates while [#appendText] appends to it.
     default int textLength() {
         int length = 0;
         for (ContentBlock block : content()) {
@@ -82,8 +81,8 @@ interface BaseMessagesResponse {
     /// Every `tool_use` block in the reply, in the order the model made them, whatever the stop reason — a reply cut short mid-call still carries the call,
     /// with arguments only [#isAwaitingToolResults] makes safe to trust.
     ///
-    /// Every one of these must be answered — with a result or an error — in the turn the caller sends back, and the assistant turn replayed before it must
-    /// carry these same blocks, or Anthropic rejects the next request.
+    /// The next request must answer every one of these blocks with a result or an error. The assistant turn replayed before that answer must carry these same
+    /// blocks. Anthropic rejects the next request otherwise.
     default List<ContentBlock> toolUses() {
         var toolUses = ImmutableList.<ContentBlock>builderWithExpectedSize(content().size());
         for (ContentBlock block : content()) {

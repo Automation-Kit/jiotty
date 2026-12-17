@@ -149,8 +149,8 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
                                     .header("accept", "application/json");
     }
 
-    /// Renders `email` into Brevo's wire shape. Package-private so a test can pin that shape — the nesting of `sender` and the `to` array is the part Brevo
-    /// silently rejects when it is wrong, and reading it back off the built [RequestBody] would need an okio dependency this module otherwise has no use for.
+    /// Renders `email` into Brevo's wire shape. A test pins the shape through this method, because Brevo silently rejects a wrong nesting of `sender` or of
+    /// the `to` array. Reading the shape from the built [RequestBody] would need an okio dependency, which this module has no other use for.
     @VisibleForTesting
     static String toWireJson(BrevoEmail email) {
         return Json.stringify(new SendEmailRequest(new Party(email.senderAddress(), email.senderName()),
@@ -163,10 +163,9 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
     /// Runs `call` through [UpstreamHealthReporting#reportingHealth], so one sustained Brevo outage is reported once rather than once per call.
     ///
     /// @param <T>  the type of the call's value
-    /// @param call issues the request, and must do so through [RestClients#callSuppressingResponseBody(Call, Class, int)] or one of its overloads, not
-    ///             `call`: Brevo quotes the offending value back in its rejection bodies, so a rejected recipient comes back as a message naming that
-    ///             address. Suppression keeps it out of the DEBUG log line, out of HttpResponseException, and so out of the failure alert the caller raises
-    ///             from it — while leaving the status code, which is what decides whether the failure is retried.
+    /// @param call issues the request, and must do so through [RestClients#callSuppressingResponseBody(Call, Class, int)] or one of its overloads. Brevo
+    ///             quotes the offending value back in its rejection bodies, so a rejected recipient comes back as a message that names the address. The
+    ///             suppression keeps the body out of the DEBUG log line and out of [HttpResponseException], and keeps the status code.
     private <T> CompletableFuture<T> callApi(String operationName, String failureMessage, Supplier<CompletableFuture<T>> call) {
         return whenNotLifecycling(() -> isStartedPlain()
                                         ? reportingHealth(retryableOperationExecutor, healthHandler, operationName, failureMessage, call)

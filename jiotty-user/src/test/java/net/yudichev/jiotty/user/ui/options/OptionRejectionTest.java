@@ -17,8 +17,8 @@ final class OptionRejectionTest {
         assertThat(rejection.params()).isEmpty();
     }
 
-    /// A client reads these as raw strings, so the constants are only half the contract: a rename that stayed consistent across every reference here would
-    /// still leave the app showing its generic wording for a bound it cannot find.
+    /// A client reads these as raw strings, so the constants are only half the contract. A rename that stayed consistent across every reference here would
+    /// still break the app. The app would show its generic wording for a bound that the app cannot find.
     @Test
     void parameterNamesAreTheSpellingsAClientReads() {
         assertThat(OptionRejection.PARAM_MIN).isEqualTo("min");

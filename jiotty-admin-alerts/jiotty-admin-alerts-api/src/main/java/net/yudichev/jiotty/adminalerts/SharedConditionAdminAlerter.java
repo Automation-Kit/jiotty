@@ -15,8 +15,9 @@ import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.huma
 /// instance represents one condition (fixed title and severity, which also fix the [alert key][AdminAlertData#key()]); subjects report their observations
 /// into it, and the instance aggregates them so the operator sees one alert bundle regardless of how many subjects are affected.
 ///
-/// The bundle carries one event per distinct cause, keyed on the cause's [HumanReadableExceptionMessage#humanReadableMessage(Throwable)] footprint: a
-/// thousand subjects hitting the same 502 add one event carrying that 502, and a subject hitting a different failure adds a second event carrying that one.
+/// The bundle carries one event per distinct cause, keyed on the cause's [HumanReadableExceptionMessage#humanReadableMessage(Throwable)] footprint. A
+/// thousand subjects that meet the same 502 add one event, which carries that 502. A subject that meets a different failure adds a second event, which
+/// carries the different failure.
 /// Every report is logged, so the per-subject occurrences remain in the log.
 ///
 /// Safe to call from any thread: every report and clear is handed to the executor, which applies the state change and the raise or resolve it produces as one

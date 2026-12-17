@@ -223,8 +223,8 @@ class TimeSeriesStreamTest {
 
     @Test
     void emptyOptionalIsTombstoned_andNotRecomputed() {
-        // A slot the lambda resolves to Optional.empty() is a negative-cache tombstone: it is excluded from the composed output (no value), but unlike an
-        // omitted slot it IS cached, so a later compose does not re-query it. Slots 2 and 4 get values; slots 1, 3, 5 get tombstones.
+        // A slot that the lambda resolves to Optional.empty() is a negative-cache tombstone. The composed output has no value for the slot. An omitted slot is
+        // not cached, but a tombstone is, so a later compose does not query the slot again. Slots 2 and 4 get values; slots 1, 3 and 5 get tombstones.
         var receivedSets = new ArrayList<SortedSet<Instant>>();
         var streamId = uniqueStreamId();
         var stream = cache.defineStream(streamId, SCOPE, Resolution.daily(), TYPE, missingSlots -> {

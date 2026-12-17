@@ -282,8 +282,8 @@ public interface UserPersistence {
         ///
         /// @param profile the resolved user, whether this call created it or found it already there
         /// @param created `true` only when this call performed the insert. Two concurrent calls for the same brand-new identity both resolve, and exactly one
-        ///                of them created — so anything that must happen once per account, rather than once per resolution, keys off this rather than off
-        ///                having reached this variant.
+        ///                of them has `created` set. Anything that must happen once per account must key off `created`, because every resolution reaches
+        ///                this variant.
         record Resolved(UserProfile profile, boolean created) implements UserCreationResult {
             public Resolved {
                 checkNotNull(profile, "profile");

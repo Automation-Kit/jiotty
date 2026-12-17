@@ -321,8 +321,8 @@ class OptionsPostHandlerTest {
         verifyNoInteractions(alertService);
     }
 
-    /// The other arm: a response of ours that will not serialise is nobody's to retry, so it alerts — and carries the failure that actually occurred, which is
-    /// the only thing naming the response that could not be written.
+    /// The other arm: a response of ours that will not serialise is nobody's to retry, so the handler raises an alert. The alert carries the failure that
+    /// occurred, because that failure is the only thing that names the response that could not be written.
     @Test
     void anUnserialisableResponseAlertsWithTheFailure(@Mock Option<?> option) {
         register(option, "opt");

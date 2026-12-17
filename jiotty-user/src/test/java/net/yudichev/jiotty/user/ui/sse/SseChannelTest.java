@@ -62,9 +62,15 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/// Transport-level behaviour of the shared SSE channel: headers, wire format, hello and heartbeat frames, per-client and broadcast delivery, frames
-/// superseding each other for a slow reader, the client and budget caps, and the close paths. What is streamed over a channel is covered by each feature's own
-/// test.
+/// Transport-level behaviour of the shared [SseChannel]:
+/// - headers and wire format;
+/// - hello and heartbeat frames;
+/// - per-client and broadcast delivery;
+/// - frames that supersede each other for a slow reader;
+/// - the client and budget caps;
+/// - the close paths.
+///
+/// What is streamed over a channel is covered by each feature's own test.
 @ExtendWith(MockitoExtension.class)
 class SseChannelTest {
     /// Rooted at [Object], as every channel's writer is, so each frame is serialised from its own type.

@@ -9,9 +9,9 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.lang.Sha256Digests.encodeUrl;
 import static net.yudichev.jiotty.common.lang.Sha256Digests.resetDigest;
 
-/// Canonical key derivation for [AdminAlertData]. The key is a stable function of the alert's identity-bearing accessors ([AdminAlertData#title()],
-/// [AdminAlertData#severity()], [AdminAlertData#labels()]) — the same inputs always produce the same key, regardless of label-map iteration order, so two
-/// raises with the same identity coalesce onto the same alert bundle.
+/// Canonical key derivation for [AdminAlertData]. The key is a stable function of the alert's identity-bearing accessors: [AdminAlertData#title()],
+/// [AdminAlertData#severity()] and [AdminAlertData#labels()]. The same inputs always produce the same key, whatever the label map's iteration order. Two
+/// raises with the same identity therefore coalesce onto the same alert bundle.
 public final class AdminAlertKeys {
     private static final String AUTO_PREFIX = "auto:";
 

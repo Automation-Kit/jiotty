@@ -19,8 +19,8 @@ interface BaseToolProperty {
     @Value.Parameter
     String type();
 
-    /// What the argument means. The model has nothing else to go on, so this is where a constraint the schema cannot express (one of the ids listed in the
-    /// system prompt, a bound on how many to ask for) has to be stated.
+    /// What the argument means. The model has nothing else to go on, so the description must state every constraint that the schema cannot express. "One of
+    /// the ids listed in the system prompt" and a bound on how many items to ask for are such constraints.
     @Value.Parameter
     Optional<String> description();
 

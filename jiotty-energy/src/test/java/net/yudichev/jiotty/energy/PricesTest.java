@@ -40,8 +40,8 @@ class PricesTest {
         assertThat(limitedPrices.profile().pricePerInterval()).isEmpty();
     }
 
-    /// The index one past the last slot answers the profile's end, and does so on a freshly built profile — the end is memoised, so a caller that asks for it
-    /// before anything else has must still get it.
+    /// [Prices#startOfProfileIndex(int)] returns the profile's end for the index one past the last slot, also on a freshly built profile. The end is
+    /// memoised, and a call for the end before any other call must still return the end.
     @Test
     void startOfProfileIndexAcceptsTheIndexPastTheLastSlotAndReturnsTheEnd() {
         var prices = new Prices(Instant.EPOCH, new PriceProfile(60, 0, List.of(0.1, 0.2, 0.3)));

@@ -12,21 +12,23 @@ import java.util.stream.Stream;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Strings.emptyToNull;
 
-// Although google photos java API natively supports pages, in my case operations that return thousands of items fail with 502 Bad Gateway
-// but work fine if pagination is implemented manually, which is what this class does
+/// A Google Photos request paginated by hand. With the Java API's own paging, an operation that returns thousands of items fails with 502 Bad Gateway.
+/// The same operation succeeds with manual pagination.
+///
+/// @param <T> the type of the items that the pages hold
 final class PagedRequest<T> {
     @SuppressWarnings("NonConstantLogger") // as designed
     private final Logger logger;
     private final IntConsumer itemCountProgressCallback;
     private final Function<Optional<String>, PagedListResponse<T>> requestInvoker;
 
-    PagedRequest(Logger logger, IntConsumer itemCountProgressCallback, Function<Optional<String>, PagedListResponse<T>> requestInvoker) {
+    public PagedRequest(Logger logger, IntConsumer itemCountProgressCallback, Function<Optional<String>, PagedListResponse<T>> requestInvoker) {
         this.logger = checkNotNull(logger);
         this.itemCountProgressCallback = checkNotNull(itemCountProgressCallback);
         this.requestInvoker = checkNotNull(requestInvoker);
     }
 
-    Stream<T> getAll() {
+    public Stream<T> getAll() {
         String pageToken = null;
         Stream.Builder<T> streamBuilder = Stream.builder();
         int totalCount = 0;

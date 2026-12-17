@@ -4,10 +4,15 @@ package net.yudichev.jiotty.timeseriescache;
 ///
 /// - [Present] — the frame decoded to a value.
 /// - [Empty] — a tombstone frame: the slot is definitively empty (negative-cache hit), not recomputed.
-/// - [Discard] — the row cannot be used and must be wiped (then the slot recomputes). [Discard#alarming] separates the *expected* case — a schema-version
-/// mismatch after a deploy, which is routine and silent — from a genuinely *corrupt* row (bad magic, unknown format, truncated frame, or a payload that failed
-/// to decode), which warrants an admin alert. [Discard#reason] is built from frame metadata only (magic / format id / version / length / failure category) and
-/// never contains payload bytes, so it is safe to surface in a (PII-free) alert.
+/// - [Discard] — the row cannot be used and must be wiped, and the slot then recomputes.
+///
+/// [Discard#alarming] separates two cases:
+/// - the *expected* case, a schema-version mismatch after a deploy, which is routine and silent;
+/// - a genuinely *corrupt* row, which warrants an admin alert. Such a row has a bad magic, an unknown format or a truncated frame, or a payload that failed
+///   to decode.
+///
+/// [Discard#reason] is built from frame metadata only: the magic, format id, version, length and failure category. The reason never contains payload bytes,
+/// so the reason is safe to surface in a PII-free alert.
 // T is unused by Empty/Discard themselves, but is required so they remain subtypes of DecodeOutcome<T> and the read-path switch can stay generic.
 @SuppressWarnings("unused")
 sealed interface DecodeOutcome<T> {

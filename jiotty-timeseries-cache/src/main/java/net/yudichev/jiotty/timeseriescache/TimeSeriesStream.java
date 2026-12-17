@@ -10,11 +10,13 @@ import java.util.concurrent.CompletableFuture;
 /// element type, and miss-fill `slotsComputation`. Reads through [#readRange] iterate cache hits and fall back to the `slotsComputation` argument passed to
 /// [TimeSeriesCache#defineStream] for misses, writing successful computations back to cache.
 public interface TimeSeriesStream<T> {
-    /// Returns a future that completes with a map of `slotStart -> value` for every slot in `[fromInclusive, toInclusive]` (inclusive both) where either the
-    /// cache has a hit or the `slotsComputation` argument passed to [TimeSeriesCache#defineStream] returned a value for it. Map keys are in chronological
-    /// order. Slots omitted from the lambda's returned map are absent from the result; the cache stores only values the lambda actually returned, so subsequent
-    /// calls re-request the same slots.
+    /// Reads the slots in the range from the cache, and computes the missing slots with the `slotsComputation` argument passed to
+    /// [TimeSeriesCache#defineStream]. A slot that `slotsComputation` omits from its result is absent from this method's result. The cache stores only the
+    /// values that `slotsComputation` returned, so later calls compute the omitted slots again.
     ///
+    /// @return a future that completes with a map of `slotStart -> value`, in chronological order, for every slot in `[fromInclusive, toInclusive]` that
+    ///         has a value. Both ends are inclusive. A slot has a value when the cache holds a value for the slot, or when `slotsComputation` returned a
+    ///         value for the slot.
     /// @throws IllegalArgumentException if `fromInclusive` or `toInclusive` is not on a multiple of the configured resolution's step (including sub-second
     /// precision), or if `fromInclusive` is after `toInclusive`
     /// @implSpec Implementations MUST enforce the slot-alignment precondition on every call so off-grain rows can never be written into the cache.

@@ -67,8 +67,8 @@ public final class PriceForecastServiceRegistryModule extends BaseExposedKeyModu
             sourcesModuleBuilder.withUserAgent(userAgentSpec);
         }
         installLifecycleComponentModule(sourcesModuleBuilder.build());
-        // Retry the whole failover sweep on any failure: with several heterogeneous sources there is no failure class worth giving up on early, and
-        // exhausting this window is the "every source kept failing" signal reported to the health handler. The window ends well before the next refresh
+        // Retry the whole failover sweep on any failure. With several heterogeneous sources, no failure class is worth giving up on early. Exhausting this
+        // window is the "every source kept failing" signal reported to the health handler. The window ends well before the next refresh
         // is due, so one refresh's retries always conclude before the next refresh starts.
         var sweepBackoffConfig = BackOffConfig.builder()
                                               .setInitialInterval(Duration.ofMinutes(1))

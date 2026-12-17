@@ -53,8 +53,8 @@ public final class PushDeviceStoreImpl extends BaseLifecycleComponent implements
         executor = executorProvider.get();
     }
 
-    /// Stores `record` under its device id, keeping the push token unique across the store: a device that re-registers under a fresh device id — which it
-    /// does whenever its secure storage is reset — keeps one record, so each notification reaches it once.
+    /// Stores `record` under the record's device id, and keeps the push token unique across the store. A device re-registers under a fresh device id
+    /// whenever the device's secure storage is reset. Such a device keeps one record, so each notification reaches the device once.
     @Override
     public CompletableFuture<Void> upsert(PushDeviceRecord record) {
         return whenStartedAndNotLifecycling(() -> executor.submit(() -> {

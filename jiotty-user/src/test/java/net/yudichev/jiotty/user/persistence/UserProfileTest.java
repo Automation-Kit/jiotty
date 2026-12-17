@@ -91,10 +91,10 @@ class UserProfileTest {
         assertThat(profile.displayName()).contains("Alexey");
     }
 
-    /// The profile is what every reader of a user gets — an admin listing, a data export, a log line — so what it carries is the whole of what those can
-    /// disclose. The activity instant behind the retention policy is deliberately not among them: it answers only whether an account may be expired, and
-    /// widening this record is how it would quietly become a record of when each person opens their app. Adding a component here is a privacy decision, and
-    /// this test is where it has to be taken deliberately.
+    /// Every reader of a user gets the profile: an admin listing, a data export, a log line. The profile's components are therefore everything that those
+    /// readers can disclose. The profile has no component for the activity instant behind the retention policy. That instant decides whether an account may
+    /// be expired. In the profile, the instant would quietly become a record of when each person opens the app. Adding a component here is a privacy
+    /// decision, and this test is where that decision has to be taken deliberately.
     @Test
     void carriesNothingBeyondTheDeclaredProfileFields() {
         assertThat(UserProfile.class.getRecordComponents())

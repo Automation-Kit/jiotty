@@ -226,9 +226,12 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
         }
     }
 
-    /// Raises a single PII-free admin alert for a batch of genuinely-corrupt rows (a stale schema version is *not* alarming and never reaches here). The alert
-    /// carries only the stream *family* (the prefix before the first `:`, which is PII-free even when the full streamId embeds an MPAN / meter serial), the
-    /// scope kind (never the userId / region value), the discarded-row count, and a frame-metadata-only reason — never row contents.
+    /// Raises a single PII-free admin alert for a batch of genuinely corrupt rows. A stale schema version is not alarming, and never reaches this method. The
+    /// alert carries only:
+    /// - the stream family from [#streamFamily], which is PII-free even when the full streamId embeds an MPAN or a meter serial;
+    /// - the [#scopeKind] value, never the user id or region value;
+    /// - the discarded-row count;
+    /// - a reason built from frame metadata only, never from row contents.
     private void raiseUndecodableRowsAlert(TimeSeriesStreamImpl<?> stream, int discardedCount, String firstReason) {
         String family = streamFamily(stream.streamId());
         String scopeKind = scopeKind(stream.scope());
@@ -250,8 +253,8 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
         };
     }
 
-    /// The PII-free prefix of a streamId — the part before the first `:`, which by convention is the stream family (e.g. `octopus.consumption`,
-    /// `octopus.rates`, `savings`) and never the variant suffix that may embed an MPAN / meter serial / region code.
+    /// The PII-free prefix of a streamId: the part before the first `:`. By convention that part names the stream's family, such as `octopus.consumption` or
+    /// `savings`. The variant suffix after the `:` may embed an MPAN, a meter serial or a region code.
     private static String streamFamily(String streamId) {
         int colon = streamId.indexOf(':');
         return colon < 0 ? streamId : streamId.substring(0, colon);

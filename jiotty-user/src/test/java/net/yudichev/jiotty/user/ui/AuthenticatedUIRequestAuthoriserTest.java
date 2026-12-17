@@ -153,8 +153,8 @@ class AuthenticatedUIRequestAuthoriserTest {
         assertThat(control.tryAdmit(laterRequest)).as("the verification slot returns even though the user was rate-limited").isEqualTo(ADMITTED);
     }
 
-    /// However the request's exchange ends without its token state, the admitted request's verification slot goes back to the pool: a slot that leaked on
-    /// any of these paths would be lost for the life of the process and permanently shrink the pool.
+    /// However the request's exchange ends without the request's token state, the admitted request's verification slot goes back to the pool. A slot that
+    /// leaked on any of these paths would be lost for the life of the process, and the pool would shrink for good.
     @ParameterizedTest
     @MethodSource
     void returnsTheVerificationSlotWhenTheExchangeEnds(String endingName, Consumer<FakeAsyncContext> ending, @Mock HttpServletRequest laterRequest)
@@ -176,8 +176,8 @@ class AuthenticatedUIRequestAuthoriserTest {
                          arguments("abort", (Consumer<FakeAsyncContext>) FakeAsyncContext::abort));
     }
 
-    /// The token state's callback and the exchange's end both release the slot, so releasing per path would hand back permits the request never took,
-    /// growing the pool past its bound and driving the occupancy gauge negative.
+    /// The token state's callback and the exchange's end both release the slot. A release on each path would return permits that the request never took.
+    /// The pool would then grow past its bound, and the occupancy gauge would go negative.
     @Test
     void returnsTheVerificationSlotAtMostOnce(@Mock HttpServletRequest laterRequest) throws Exception {
         // Its own registry: a gauge name registered by the fixture's control would otherwise win, and this case asserts on occupancy.
@@ -198,8 +198,8 @@ class AuthenticatedUIRequestAuthoriserTest {
                 .isEqualTo(1.0);
     }
 
-    /// The slot bounds verification, not the request: a handler may hold the request open for hours (an SSE stream does), and holding its slot for that
-    /// whole time would exhaust the pool after a handful of streams.
+    /// The slot bounds verification, not the request. A handler may hold the request open for hours, as an SSE stream does. A request that held the slot
+    /// for that whole time would exhaust the pool after a handful of streams.
     @Test
     void returnsTheVerificationSlotOnceTheTokenStateIsActedOn(@Mock HttpServletRequest laterRequest) throws Exception {
         PreAuthAdmissionControl control = admissionControlWith(1000.0, 1);
@@ -236,8 +236,8 @@ class AuthenticatedUIRequestAuthoriserTest {
                                    any(Throwable.class));
     }
 
-    /// An [Error] means the JVM is in no state to serve this request, so it propagates untouched rather than being reported as a failed authorisation — but
-    /// the slot still comes back on the way out.
+    /// An [Error] means the JVM is in no state to serve this request. The [Error] propagates untouched, and is not reported as a failed authorisation. The
+    /// slot comes back to the pool on the way out.
     @Test
     void propagatesAnErrorAndReturnsTheVerificationSlot(@Mock HttpServletRequest laterRequest) {
         PreAuthAdmissionControl control = admissionControlWith(1000.0, 1);

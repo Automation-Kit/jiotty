@@ -323,8 +323,8 @@ class UserPersistenceImplTest {
         var winner = createUser(identity, createProfileInput("winner@example.com", "Winner", UTC));
         competitorCommitted.countDown();
 
-        // The racer loses the insert and adopts the winner's user rather than failing or creating a second one — and reports created=false, which lets
-        // a caller do something once per account rather than once per resolution.
+        // The racer loses the insert and adopts the winner's user. The racer neither fails nor creates a second user, and reports created=false. A caller
+        // can then do something once per account, where a resolution can happen many times.
         assertThat(racerCreation).succeedsWithin(Duration.ofSeconds(10)).isEqualTo(new UserCreationResult.Resolved(winner, false));
         // Its own half-written user row was rolled back, so the race leaves no orphan behind.
         assertThat(userPersistence.listAllProfiles()).succeedsWithin(Duration.ofSeconds(5)).asInstanceOf(list(UserProfile.class)).containsExactly(winner);
@@ -574,8 +574,8 @@ class UserPersistenceImplTest {
         assertThat(userPersistence.getById(created.id()).get(5, SECONDS)).isEmpty();
     }
 
-    /// `created` separates "this call inserted the row" from "the row was already there", which a caller doing something once per account — sending a welcome
-    /// email, raising a registration alert — needs and the variant alone does not give it.
+    /// `created` separates "this call inserted the row" from "the row was already there". A caller that does something once per account needs that
+    /// distinction, and the variant alone does not give it. Sending a welcome email and raising a registration alert are such actions.
     @Test
     void reportsWhetherTheCallActuallyCreatedTheUser() throws Exception {
         startUserPersistence(dataSourceFactory, List.of());
@@ -588,8 +588,8 @@ class UserPersistenceImplTest {
                 .isInstanceOfSatisfying(UserCreationResult.Resolved.class, resolved -> assertThat(resolved.created()).isFalse());
     }
 
-    /// The soft-deleted window is the whole reason this read exists: an account scheduled for deletion is soft-deleted at once, and anything that still has to
-    /// reach its owner before erasure — the deletion-scheduled and account-erased emails — can no longer find them through getById.
+    /// The soft-deleted window is the whole reason this read exists. An account scheduled for deletion is soft-deleted at once. The deletion-scheduled and
+    /// account-erased emails still have to reach the account's owner before erasure, and [UserPersistence#getById] cannot find a soft-deleted user.
     @Test
     void getByIdIgnoringDeletionSeesASoftDeletedUserThatGetByIdDoesNot() throws Exception {
         startUserPersistence(dataSourceFactory, List.of());
@@ -747,8 +747,8 @@ class UserPersistenceImplTest {
         assertThat(identityListener.resolutions()).isEmpty();
     }
 
-    /// A commit can take effect on the server and still report a failure to the client, so what the database then holds is read afresh and announced to both
-    /// kinds of subscriber before the failure reaches the caller.
+    /// A commit can take effect on the server and still report a failure to the client. The store therefore reads the database's content afresh. The store
+    /// announces that content to both kinds of subscriber before the failure reaches the caller.
     @Test
     void aCommitReportingAFailureStillAnnouncesWhatTheDatabaseHolds() throws Exception {
         ToggleableDataSource toggleableDataSource = startUserPersistenceOnToggleableDataSource();
@@ -877,7 +877,7 @@ class UserPersistenceImplTest {
                 new UserRecord(createdProfile.id(), ImmutableSetMultimap.of(ACTIVITY_KIND, ACTIVITY_DAY), false, Map.of())));
     }
 
-    /// When the commit of a record write takes effect and reports a failure, and the store then fails to read the user's record again, the store ends the
+    /// The commit of a record write can take effect and report a failure. If the store then fails to read the user's record again, the store ends the
     /// record subscriptions, so that a new subscription delivers a current image. The state subscriptions continue.
     @Test
     void aRecordCommitReportingAFailureThatCannotBeReadBackEndsTheRecordSubscriptions() {
@@ -1047,8 +1047,8 @@ class UserPersistenceImplTest {
         assertHoldsTheVersion4Schema();
     }
 
-    /// A row starts current rather than at the epoch, so a selection by activity never returns a user who has simply not been touched yet — and it starts on
-    /// the day of creation rather than at its instant, because nothing may write a time of day into this column.
+    /// A new row's activity is the current day, so a selection by activity never returns a user who has simply not been touched yet. The activity is the
+    /// day of creation and not the instant of creation, because nothing may write a time of day into this column.
     @Test
     void aNewUserIsActiveAsOfTheDayOfCreation() throws Exception {
         var clock = new ProgrammableClock();
@@ -1111,8 +1111,8 @@ class UserPersistenceImplTest {
                 .isEqualTo(ConditionalSoftDeleteOutcome.STILL_ACTIVE);
     }
 
-    /// A soft-deleted user may still be restored, so activity recorded while they were deleted has to survive the restore — otherwise the revived row
-    /// understates when it was last active and a selection by activity picks it up again immediately.
+    /// A soft-deleted user may still be restored, so activity recorded during the deletion has to survive the restore. A restored row that lost that
+    /// activity would understate when the user was last active, and a selection by activity would pick the user up again at once.
     @Test
     void activityRecordedWhileSoftDeletedSurvivesTheRestore() throws Exception {
         var clock = new ProgrammableClock();
@@ -1131,10 +1131,8 @@ class UserPersistenceImplTest {
                 .isEqualTo(ConditionalSoftDeleteOutcome.STILL_ACTIVE);
     }
 
-    /// The reason the conditional variant exists: activity landing after the selection and before the delete must win, which a separate read then
-    /// [UserPersistence#softDelete] cannot guarantee.
-    /// The limit bounds the read, and the ordering decides which rows survive it: a caller sweeping the least recently active first must get exactly those,
-    /// or a cutoff that matches everybody would both cost a whole-table read and hand back an arbitrary slice of it.
+    /// The limit bounds the read, and the ordering decides which rows the limit keeps. A caller that sweeps the least recently active users first must get
+    /// exactly those users. Otherwise a cutoff that matches everybody would cost a whole-table read, and would return an arbitrary part of the table.
     @Test
     void listInactiveSinceReturnsNoMoreThanTheLimitAndTakesTheLeastRecentlyActiveFirst() throws Exception {
         var clock = new ProgrammableClock();
@@ -1157,6 +1155,8 @@ class UserPersistenceImplTest {
                 .containsExactly(first.id(), second.id(), third.id());
     }
 
+    /// Activity recorded after the selection and before the delete must win, which is why the conditional variant exists. A separate read followed by
+    /// [UserPersistence#softDelete] cannot guarantee that.
     @Test
     void softDeleteIfInactiveSinceSparesAUserWhoBecameActive() throws Exception {
         var clock = new ProgrammableClock();
@@ -1279,9 +1279,10 @@ class UserPersistenceImplTest {
                      domain.prefix() + UserPersistenceImpl.USER_TABLE);
     }
 
-    /// Asserts that `information_schema` describes each column, default, primary key and foreign key that the version 4 migration declares: the
-    /// [UserPersistenceImpl#ACTIVITY_HISTORY_DISABLED_COLUMN] column of the user table, and the columns and keys of the
-    /// [UserPersistenceImpl#ACTIVITY_DAY_TABLE] and [UserPersistenceImpl#ATTACHMENT_TABLE] tables.
+    /// Asserts that `information_schema` describes each column, default and key that the version 4 migration declares:
+    /// - the [UserPersistenceImpl#ACTIVITY_HISTORY_DISABLED_COLUMN] column of the user table;
+    /// - the columns and keys of the [UserPersistenceImpl#ACTIVITY_DAY_TABLE] table;
+    /// - the columns and keys of the [UserPersistenceImpl#ATTACHMENT_TABLE] table.
     private void assertHoldsTheVersion4Schema() throws SQLException {
         String activityDayTable = UserPersistenceImpl.ACTIVITY_DAY_TABLE;
         String attachmentTable = UserPersistenceImpl.ATTACHMENT_TABLE;

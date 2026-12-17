@@ -169,8 +169,9 @@ public final class GoogleCalendarModule extends BaseExposedKeyModule<CalendarSer
             return this;
         }
 
-        /// A GDPR-safe subject id (e.g. the internal user id) that tags this instance's log lines — as their `[{}]` prefix and in the embedded token manager's
-        /// name — so concurrent instances with different subject ids stay distinguishable in a shared log. Defaults to empty (single-instance use).
+        /// A GDPR-safe subject id, such as the internal user id, that tags this instance's log lines. The id is the lines' `[{}]` prefix, and is part of the
+        /// embedded token manager's name. Concurrent instances with different subject ids then stay distinguishable in a shared log. Defaults to empty, for a
+        /// single instance.
         public Builder withLogSubjectId(BindingSpec<String> logSubjectIdSpec) {
             this.logSubjectIdSpec = checkNotNull(logSubjectIdSpec);
             return this;

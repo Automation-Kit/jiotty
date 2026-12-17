@@ -21,9 +21,9 @@ interface BaseProduct {
     @JsonProperty("display_name")
     String displayName();
 
-    /// Longer marketing name (e.g. "Octopus Agile December 2023 v1"). Surfaced alongside [#displayName] because some product classifiers concatenate the two
-    /// and search for keywords that appear in only one (e.g. the version-suffix variants of "Intelligent Octopus Go" carry critical "Go" / "EV Saver" tokens in
-    /// `fullName` that aren't in `displayName`).
+    /// Longer marketing name, such as "Octopus Agile December 2023 v1". Some keywords appear in this name and not in [#displayName], so a product
+    /// classifier must search both names. The version-suffix variants of "Intelligent Octopus Go", for example, carry the "Go" and "EV Saver" tokens only in
+    /// this name.
     @JsonProperty("full_name")
     String fullName();
 

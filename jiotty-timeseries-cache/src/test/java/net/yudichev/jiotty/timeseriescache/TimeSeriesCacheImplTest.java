@@ -280,8 +280,8 @@ class TimeSeriesCacheImplTest {
 
     @Test
     void rowWithStaleSchemaVersion_isWipedAndRecomputed_withoutAlerting() throws Exception {
-        // A row written under an older schema version (here forced to 2 while the stream's type resolves to version 1) is a routine post-deploy mismatch: it
-        // is discarded so the slot recomputes, the bad row is wiped, and NO admin alert fires (a version bump is expected, not corruption).
+        // A row written under another schema version is a routine post-deploy mismatch. Here the row has version 2, and the stream's type resolves to
+        // version 1. The row is discarded and wiped, and the slot recomputes. No admin alert fires, because a version bump is expected and is no corruption.
         var staleFrame = new CodecRegistry(smileCodec, ImmutableList.of(smileCodec, jsonCodec))
                 .encode(Optional.of(new TestRow("2026-04-01", 1, "stale")), 2);
         insertRawRow(Scope.user("user-1"), STREAM_A, SLOT_APR_1, staleFrame);
@@ -297,8 +297,9 @@ class TimeSeriesCacheImplTest {
         assertThat(compose(reread, SLOT_APR_1, SLOT_APR_1)).containsEntry(SLOT_APR_1, new TestRow("2026-04-01", 1, "recomputed"));
     }
 
-    /// Each case is `(scope, streamId, expectedFamily, expectedScopeKind, mustNotLeak)`: a corrupt row across each scope kind, including a consumption-style
-    /// streamId whose variant suffix embeds an MPAN/serial — the alert must carry only the family prefix and the scope kind, never the suffix or scope value.
+    /// Each case is `(scope, streamId, expectedFamily, expectedScopeKind, mustNotLeak)`, a corrupt row in one scope kind. One case has a consumption-style
+    /// streamId whose variant suffix embeds an MPAN and a meter serial. The alert must carry only the family prefix and the scope kind. The alert must never
+    /// carry the suffix or the scope value.
     static Stream<Arguments> corruptRow_isWipedAndRecomputed_andRaisesOnePiiFreeErrorAlert() {
         return Stream.of(
                 arguments(Scope.user("user-1"), "stream-a", "stream-a", "user", "user-1"),
@@ -313,8 +314,9 @@ class TimeSeriesCacheImplTest {
                                                                        String expectedFamily,
                                                                        String expectedScopeKind,
                                                                        String mustNotLeak) throws Exception {
-        // A validly-framed row at the current version whose payload cannot be decoded (here a String payload read as a TestRow) is genuine corruption: it is
-        // discarded + wiped + recomputed, and raises exactly one ERROR alert carrying only the stream family + scope kind (never the scope value or row data).
+        // A validly framed row at the current version whose payload cannot be decoded is genuine corruption. Here a String payload is read as a TestRow. The
+        // row is discarded, wiped and recomputed. The row raises exactly one ERROR alert, which carries only the stream family and the scope kind. The alert
+        // never carries the scope value or the row data.
         var corruptFrame = new CodecRegistry(smileCodec, ImmutableList.of(smileCodec, jsonCodec))
                 .encode(Optional.of("not a TestRow"), 1);
         insertRawRow(scope, streamId, SLOT_APR_1, corruptFrame);

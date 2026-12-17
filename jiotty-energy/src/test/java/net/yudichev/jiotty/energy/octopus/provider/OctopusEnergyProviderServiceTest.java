@@ -639,8 +639,8 @@ class OctopusEnergyProviderServiceTest {
         });
     }
 
-    /// An agreement that starts past the forward window when the account is fetched is joined as soon as the window reaches it, well before the next poll,
-    /// whether a switch between the agreements inside the window comes before or after that.
+    /// An agreement that starts past the forward window when the account is fetched is joined as soon as the window reaches the agreement. The join comes
+    /// well before the next poll. The test covers a switch between the agreements inside the window both before and after that join.
     ///
     /// @param switchAfterStart when the switch from the Flexible agreement to the first Agile one comes, after [#START]
     @ParameterizedTest

@@ -15,9 +15,9 @@ import java.util.Optional;
 
 import static com.fasterxml.jackson.annotation.JsonInclude.Include.NON_ABSENT;
 
-/// One block of a message, in either direction. Anthropic's block types are a union discriminated by [#type] — this models the ones a tool-using caller
-/// deals with (`text`, `tool_use`, `tool_result`, and the `thinking` and `redacted_thinking` blocks it must replay), so every other field is optional and
-/// which ones are populated follows from the type.
+/// One block of a message, in either direction. Anthropic's block types are a union discriminated by [#type]. This type models the block types that a
+/// tool-using caller meets: `text`, `tool_use`, `tool_result`, and the `thinking` and `redacted_thinking` blocks that the caller must replay. Every other field
+/// is therefore optional, and [#type] decides which fields are populated.
 @Value.Immutable
 @PublicImmutablesStyle
 @JsonSerialize
@@ -36,8 +36,9 @@ interface BaseContentBlock {
     /// Which tool a `tool_use` block is calling.
     Optional<String> name();
 
-    /// A `tool_use` block's arguments. Left as a tree because its shape is whatever the called tool's `input_schema` declared, which this connector does not
-    /// know: the caller binds it to a type of its own with [Json#convert], and a call replayed into the next request goes back exactly as the model made it.
+    /// A `tool_use` block's arguments, as a tree. The tree's shape is whatever the called tool's `input_schema` declared, which this connector does not know.
+    /// [Json#convert] binds the tree to a typed value. A call replayed into the next request goes back exactly as the model made
+    /// the call.
     Optional<JsonNode> input();
 
     /// The [#id] of the `tool_use` this `tool_result` block answers. Anthropic requires a result for every call in the assistant turn being replayed, matched
@@ -48,8 +49,8 @@ interface BaseContentBlock {
     /// A `tool_result` block's payload — what the tool returned, for the model to read.
     Optional<String> content();
 
-    /// Whether a `tool_result` reports a failure rather than a result. The model is expected to react to it (retry differently, give up) rather than treat it
-    /// as data, so a tool that could not do what was asked says so here instead of returning prose that reads like an answer.
+    /// Whether a `tool_result` reports a failure. The model is expected to react to a failure, by retrying differently or by giving up, and not to treat the
+    /// failure as data. A tool that could not do what was asked must report that here, and must not return a [#content] that reads like an answer.
     @JsonProperty("is_error")
     Optional<Boolean> isError();
 

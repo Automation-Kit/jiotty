@@ -25,7 +25,7 @@ interface BaseToolInputSchema {
 
     Map<String, ToolProperty> properties();
 
-    /// Which arguments the model must supply. An argument left out of this is one the model may omit, so the caller has to handle its absence — say so in the
-    /// argument's description as well, since that is what the model actually reads.
+    /// Which arguments the model must supply. The model may omit any argument missing from this list, so the caller has to handle that argument's absence.
+    /// The argument's description must also state that the model may omit the argument, because the model reads the description.
     List<String> required();
 }

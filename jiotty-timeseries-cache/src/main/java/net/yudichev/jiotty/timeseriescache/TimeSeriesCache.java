@@ -27,17 +27,16 @@ import java.util.function.Function;
 /// definitively empty, cached as such, and never recomputed; a slot absent from the returned map is left uncached and recomputed on the next read. Tombstoned
 /// and absent slots are both excluded from the composed value map; they differ only in whether a later read recomputes them.
 ///
-/// @implSpec Implementations MUST serialise and deserialise values idempotently using a single mapper configuration consistent across every method, so values
-/// written by any caller round-trip back to the same POJO shape regardless of which call made the write.
+/// @implSpec Implementations MUST serialise and deserialise values idempotently, with one mapper configuration shared by every method. A value written by any
+/// call then round-trips back to the same POJO shape.
 public interface TimeSeriesCache {
     /// Returns a typed handle on the stream that fills missing slots with `slotsComputation`. Every handle on the same `(streamId, scope)` reads and writes the
     /// same cached values, and each computes its misses with the `slotsComputation` it was defined with.
     ///
-    /// **Schema versioning.** Every cached value records the schema version it was written under. When a value is read back under a version different from the
-    /// stream's current one — because the version was bumped after a change to the type's shape that older values can no longer satisfy — it is treated as
-    /// absent and recomputed rather than reinterpreted. A version bump therefore retires values of the old shape instead of mis-decoding them; there is no
-    /// migration. Bump it whenever the type changes in a way that an older cached value cannot satisfy (a renamed/removed/retyped field, or a change to how the
-    /// stream's values are computed/selected that makes old values wrong).
+    /// **Schema versioning.** Every cached value records the schema version under which the value was written. A value read back under another version than
+    /// the stream's current version is treated as absent and recomputed. Bump the version whenever the type changes in a way that an older cached value cannot
+    /// satisfy. A renamed, removed or retyped field is such a change. So is a change to how the stream's values are computed or selected that makes old values
+    /// wrong. A version bump therefore retires values of the old shape, and never mis-decodes them; there is no migration.
     ///
     /// This overload takes the version **explicitly** — use it for value types you cannot annotate, e.g. third-party DTOs whose module must not depend on this
     /// one. For types you own, prefer the [#defineStream(String, Scope, Resolution, TypeToken, Function)] overload, which reads the version from the type's

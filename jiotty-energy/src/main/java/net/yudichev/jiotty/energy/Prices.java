@@ -56,8 +56,9 @@ public final class Prices implements PriceResult, StringFormattable {
         return index == profile.pricePerInterval().size() - 1 ? profileEnd() : startOfProfileIndex(index + 1);
     }
 
-    /// @return the index of the slot `t` falls in, or `-1` where `t` lies outside the curve at either end — which is why a caller that has to tell those two
-    ///         ends apart wants [#firstUnendedProfileIndex(Instant)] instead
+    /// Locates the slot in which `t` falls. [#firstUnendedProfileIndex(Instant)] also tells the two ends of the curve apart.
+    ///
+    /// @return the index of the slot in which `t` falls, or `-1` where `t` lies outside the curve at either end
     public int profileIndexOf(Instant t) {
         if (t.isBefore(profileStart)) {
             return -1;
@@ -66,11 +67,10 @@ public final class Prices implements PriceResult, StringFormattable {
         return index == profile.pricePerInterval().size() ? -1 : index;
     }
 
-    /// The count of slots already behind `t`, which is the same number as the index of the one still running, so it saturates at either end instead of
-    /// reporting both as absent.
+    /// The count of slots that have ended at `t`, which equals the index of the slot running at `t`.
     ///
-    /// @return the index of the first slot that has not ended at `t`: `0` where `t` precedes the curve, and the slot count once every slot has ended — the
-    ///         one-past-the-last index that [#startOfProfileIndex(int)] accepts, so the end of the curve is still addressable
+    /// @return the index of the first slot that has not ended at `t`. The index is `0` where `t` precedes the curve. Once every slot has ended, the index is
+    ///         the slot count, which [#startOfProfileIndex(int)] accepts as the end of the curve.
     public int firstUnendedProfileIndex(Instant t) {
         long offsetSec = Duration.between(profileStart(), t).toSeconds();
         if (offsetSec <= 0) {

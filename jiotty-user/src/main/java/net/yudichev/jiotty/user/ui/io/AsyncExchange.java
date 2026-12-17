@@ -129,8 +129,8 @@ public final class AsyncExchange {
         return !closedWhenEnded.isClosed();
     }
 
-    /// Runs `onEnded` once the container has finished with the exchange, at once when it has already, on whichever thread finishes it — which may be one
-    /// serving the container's network I/O, so `onEnded` must not block. Safe from any thread.
+    /// Runs `onEnded` once the container has finished with the exchange, or at once if the container has already finished. `onEnded` runs on the thread that
+    /// finishes the exchange. That thread may serve the container's network I/O, so `onEnded` must not block. Safe from any thread.
     public void whenEnded(Runnable onEnded) {
         checkNotNull(onEnded, "onEnded");
         closedWhenEnded.add(onEnded::run);
