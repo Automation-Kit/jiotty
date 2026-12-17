@@ -5,6 +5,7 @@ import net.yudichev.jiotty.common.app.RecordingApplicationLifecycleControl.Panic
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.test.EmbeddedPostgresExtension;
@@ -14,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import javax.sql.DataSource;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -44,9 +47,11 @@ class PersistenceDomainServiceImplTest {
             List.of("CREATE TABLE " + DOMAIN_PREFIX_PLACEHOLDER + "sample (name text);",
                     "INSERT INTO " + DOMAIN_PREFIX_PLACEHOLDER + "sample VALUES ('" + ROW_VALUE + "'), ('" + ROW_VALUE + "');",
                     "CREATE UNIQUE INDEX " + DOMAIN_PREFIX_PLACEHOLDER + "sample_name ON " + DOMAIN_PREFIX_PLACEHOLDER + "sample (name);");
+    private static final String ROLLBACK_FAILURE_SQL_STATE = "08003";
     @RegisterExtension
     private static final EmbeddedPostgresExtension postgres = new EmbeddedPostgresExtension();
 
+    private final ListenerBackedTaskExceptionHandlerRegistry failureRegistry = new ListenerBackedTaskExceptionHandlerRegistry();
     private final List<String> createdPoolNames = new ArrayList<>();
     private final RecordingApplicationLifecycleControl lifecycleControl = new RecordingApplicationLifecycleControl();
     private final List<Boolean> readyStepRuns = new ArrayList<>();
@@ -247,6 +252,30 @@ class PersistenceDomainServiceImplTest {
                            .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains("SQLState 23505").doesNotContain(ROW_VALUE));
     }
 
+    /// A schema step whose rollback fails is reported with the SQL state alone, and leaves nothing of the step committed.
+    @Test
+    void failedRollbackOfASchemaStep_isReportedByItsSqlStateAloneAndCommitsNothing() {
+        service.stop();
+        clock.tick();
+        service = newService(rollbackFailingDataSourceFactory());
+        service.start();
+        var domain = new PersistenceDomain("failed_rollback_domain");
+        var config = new PersistenceDomainConfig(domain, 1, List.of(CREATE_SAMPLE_TABLE_SQL), PersistenceDomainMigrator.FAIL_ON_MIGRATION);
+        List<Throwable> reportedFailures = new ArrayList<>();
+
+        try (Closeable _ = failureRegistry.addExceptionHandler((_, failure) -> reportedFailures.add(failure))) {
+            service.ensureDomainReady(config, (_, _) -> {
+                throw new SQLException("step failed", "42P07");
+            });
+            clock.tick();
+        }
+
+        assertThat(reportedFailures).singleElement()
+                                    .satisfies(failure -> assertThat(failure).hasMessage("SQLState " + ROLLBACK_FAILURE_SQL_STATE).hasNoCause());
+        assertThat(postgres.schemaVersionStored(domain.name())).isFalse();
+        assertThat(postgres.tableExists(domain.prefix() + "sample")).isFalse();
+    }
+
     @Test
     void poolCreationFailureFailsEveryHandleAndPanicsOnce() {
         service.stop();
@@ -326,9 +355,39 @@ class PersistenceDomainServiceImplTest {
         };
         return new PersistenceDomainServiceImpl(recordingFactory,
                                                 () -> executor,
-                                                new ListenerBackedTaskExceptionHandlerRegistry(),
+                                                failureRegistry,
                                                 lifecycleControl,
                                                 POOL_NAME);
+    }
+
+    /// Makes every rollback on the connections of its pool throw without rolling back. The message of the failure quotes [#ROW_VALUE], as the message of
+    /// a database error can.
+    private static DataSourceFactory rollbackFailingDataSourceFactory() {
+        DataSourceFactory delegate = postgres.dataSourceFactory();
+        return () -> {
+            CloseableDataSource pool = delegate.create();
+            return new CloseableDataSource() {
+                @Override
+                public Connection getConnection() throws SQLException {
+                    Connection connection = pool.getConnection();
+                    return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (_, method, args) -> {
+                        if ("rollback".equals(method.getName())) {
+                            throw new SQLException("Simulated failure. Detail: Failing row contains (" + ROW_VALUE + ").", ROLLBACK_FAILURE_SQL_STATE);
+                        }
+                        try {
+                            return method.invoke(connection, args);
+                        } catch (InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    });
+                }
+
+                @Override
+                public void close() {
+                    pool.close();
+                }
+            };
+        };
     }
 
     private void recordReadyStep(Connection connection, boolean freshlyInitialised) throws SQLException {

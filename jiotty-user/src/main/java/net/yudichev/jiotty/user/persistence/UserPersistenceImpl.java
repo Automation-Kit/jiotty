@@ -98,8 +98,15 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
                                                """ + USER_ID_FOREIGN_KEY_DDL + ");";
     @VisibleForTesting
     static final String FAILED_COMMIT_READ_BACK_TASK = "reading back a user whose commit reported a failure";
+    @VisibleForTesting
+    static final String ROLLBACK_TASK = "rolling back a user data write";
+    @VisibleForTesting
+    static final String END_TRANSACTION_TASK = "ending a user data transaction";
+    @VisibleForTesting
+    static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
+
     private static final Logger logger = LogManager.getLogger(UserPersistenceImpl.class);
-    private static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
+
     private static final List<String> BASE_INIT_STATEMENTS = ImmutableList.of(
             "CREATE TABLE IF NOT EXISTS " + USER_TABLE_TEMPLATE +
             """
@@ -500,14 +507,14 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
                 } catch (SQLException e) {
                     rollbackQuietly(connection);
                     if (!isUniqueViolation(e)) {
-                        throw new RuntimeException("Failed creating user for identity " + identity, e);
+                        throw e;
                     }
                 } finally {
                     endTransaction(connection);
                 }
             }
         } catch (SQLException e) {
-            throw new RuntimeException("Failed creating user for identity " + identity, e);
+            throw new RuntimeException("Failed creating user for identity " + identity, PersistenceDomainHandle.toReportableFailure(e));
         }
 
         // Either unique constraint can land here, so the re-read decides which one fired. It resolves rather than selects,
@@ -702,14 +709,16 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     }
 
     private int doPurgeActivityDaysBefore(LocalDate day) {
-        return inTransaction("Failed to purge activity days before ", day, connection -> {
+        String failureDescriptionPrefix = "Failed to purge activity days before ";
+        return inTransaction(failureDescriptionPrefix, day, connection -> {
             int dayRows = doUpdate(connection, deleteActivityDaysBeforeSql, -1, stmt -> stmt.setObject(1, day));
             try {
                 connection.commit();
             } catch (SQLException e) {
                 // The commit may have deleted the activity days of any number of users, so no single user's record can be read back and published.
-                publisher.failRecordSubscriptions(e);
-                throw e;
+                Exception failure = PersistenceDomainHandle.toReportableFailure(e);
+                publisher.failRecordSubscriptions(failure);
+                throw new RuntimeException(failureDescriptionPrefix + day, failure);
             }
             if (dayRows > 0) {
                 publisher.publishDaysPurged(day);
@@ -796,8 +805,9 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
             assert record != null : "a write that changed a record found its user, and no other write has run since";
             publisher.publishRecordChanged(record);
         } catch (SQLException e) {
-            publisher.failRecordSubscriptions(e);
-            reportFailedCommitReadBack(userId, e);
+            Exception failure = PersistenceDomainHandle.toReportableFailure(e);
+            publisher.failRecordSubscriptions(failure);
+            reportFailedCommitReadBack(userId, failure);
         }
     }
 
@@ -949,8 +959,9 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     ///
     /// @param <T>         the type of the transaction's result
     /// @param transaction must commit what it writes
-    /// @throws RuntimeException if `transaction` or obtaining the connection fails with an [SQLException]; its message is `failureDescriptionPrefix` followed
-    ///                          by `failureSubject`
+    /// @throws RuntimeException if `transaction` or obtaining the connection fails with an [SQLException]. The message of the [RuntimeException] is
+    ///                          `failureDescriptionPrefix` followed by `failureSubject`. The cause is the result of
+    ///                          [PersistenceDomainHandle#toReportableFailure] for the [SQLException].
     private <T> T inTransaction(String failureDescriptionPrefix, Object failureSubject, SqlFunction<Connection, T> transaction) {
         return withConnection(failureDescriptionPrefix, failureSubject, connection -> {
             connection.setAutoCommit(false);
@@ -968,7 +979,8 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     /// Runs `work` on a connection of its own.
     ///
     /// @param <T> the type of the work's result
-    /// @throws RuntimeException if `work` or obtaining the connection fails with an [SQLException]; its message is `failureDescription`
+    /// @throws RuntimeException if `work` or obtaining the connection fails with an [SQLException]. The message of the [RuntimeException] is
+    ///                          `failureDescription`. The cause is the result of [PersistenceDomainHandle#toReportableFailure] for the [SQLException].
     private <T> T withConnection(String failureDescription, SqlFunction<Connection, T> work) {
         return withConnection(failureDescription, "", work);
     }
@@ -976,15 +988,16 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     /// Runs `work` on a connection of its own.
     ///
     /// @param <T> the type of the work's result
-    /// @throws RuntimeException if `work` or obtaining the connection fails with an [SQLException]; its message is `failureDescriptionPrefix` followed by
-    ///                          `failureSubject`
+    /// @throws RuntimeException if `work` or obtaining the connection fails with an [SQLException]. The message of the [RuntimeException] is
+    ///                          `failureDescriptionPrefix` followed by `failureSubject`. The cause is the result of
+    ///                          [PersistenceDomainHandle#toReportableFailure] for the [SQLException].
     private <T> T withConnection(String failureDescriptionPrefix, Object failureSubject, SqlFunction<Connection, T> work) {
         try {
             try (Connection connection = domainHandle.getConnection()) {
                 return work.apply(connection);
             }
         } catch (SQLException e) {
-            throw new RuntimeException(failureDescriptionPrefix + failureSubject, e);
+            throw new RuntimeException(failureDescriptionPrefix + failureSubject, PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
@@ -1019,11 +1032,12 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
                 publisher.publishResolution(identity, resolveUserByIdentity(connection, identity));
             }
         } catch (SQLException e) {
-            reportFailedCommitReadBack(userId, e);
+            reportFailedCommitReadBack(userId, PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
-    private void reportFailedCommitReadBack(String userId, SQLException failure) {
+    /// @param failure the failure of the read-back, which must not carry the database's message
+    private void reportFailedCommitReadBack(String userId, Exception failure) {
         // `taskFailureReporter` raises an admin alert with no label, and the erasure cascade purges admin alerts by label, so the cascade would never purge a
         // user id held in this alert. The report therefore carries the failure without `userId`.
         logger.info("[{}] Failed reading back a user whose commit reported a failure", userId, failure);
@@ -1257,22 +1271,21 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
         try {
             connection.rollback();
         } catch (SQLException e) {
-            taskFailureReporter.onTaskException("rolling back a user data write", e);
+            taskFailureReporter.onTaskException(ROLLBACK_TASK, PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
-    /// Discards anything still uncommitted before handing the connection back, then restores auto-commit. Every transaction here ends in a
-    /// [Connection#commit()] on the success path, so the rollback finds nothing to undo; what it catches is a [RuntimeException] leaving the block after a
-    /// write — a failed `checkState`, say — which [Connection#setAutoCommit(boolean)] would otherwise commit on the way out.
+    /// Rolls back anything still uncommitted, then restores auto-commit, before the caller closes the connection. Every transaction here ends in a
+    /// [Connection#commit()] on the success path, so the rollback finds nothing to undo there. The rollback matters when a [RuntimeException], such as a
+    /// failed precondition check, ends the transaction after a write: [Connection#setAutoCommit(boolean)] would otherwise commit that write. After a failed
+    /// rollback, auto-commit stays off for the same reason. Closing the connection then returns the connection to the pool with the transaction still open,
+    /// and the pool rolls the transaction back or discards the connection.
     private void endTransaction(Connection connection) {
         try {
             connection.rollback();
-        } catch (SQLException e) {
-            taskFailureReporter.onTaskException("ending a user data transaction", e);
-        }
-        try {
             connection.setAutoCommit(true);
-        } catch (SQLException ignored) {
+        } catch (SQLException e) {
+            taskFailureReporter.onTaskException(END_TRANSACTION_TASK, PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 

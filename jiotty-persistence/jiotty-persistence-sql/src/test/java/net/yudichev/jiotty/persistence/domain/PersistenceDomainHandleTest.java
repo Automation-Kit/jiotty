@@ -8,22 +8,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class PersistenceDomainHandleTest {
     @Test
-    void connectionWorkFailureCause_leavesTheDatabaseMessageOutOfADatabaseFailure() {
+    void toReportableFailure_leavesTheDatabaseMessageOutOfADatabaseFailure() {
         var sqlFailure = new SQLException("Failing row contains (u-row-7f3a, null).", "23502");
 
-        Exception cause = PersistenceDomainHandle.connectionWorkFailureCause(sqlFailure);
+        Exception reportableFailure = PersistenceDomainHandle.toReportableFailure(sqlFailure);
 
-        assertThat(cause).hasMessage("SQLState 23502").hasNoCause();
-        assertThat(cause.getStackTrace()).containsExactly(sqlFailure.getStackTrace());
+        assertThat(reportableFailure).hasMessage("SQLState 23502").hasNoCause();
+        assertThat(reportableFailure.getStackTrace()).containsExactly(sqlFailure.getStackTrace());
     }
 
     @Test
-    void connectionWorkFailureCause_returnsAnUnavailableDomainFailureItself() {
+    void toReportableFailure_returnsAnUnavailableDomainFailureItself() {
         var domainFailure = new IllegalStateException("schema version 99 is newer than 1");
         var unavailable = new PersistenceDomainUnavailableException("Persistence domain sample failed to initialise", domainFailure);
 
-        Exception cause = PersistenceDomainHandle.connectionWorkFailureCause(unavailable);
+        Exception reportableFailure = PersistenceDomainHandle.toReportableFailure(unavailable);
 
-        assertThat(cause).isSameAs(unavailable);
+        assertThat(reportableFailure).isSameAs(unavailable);
     }
 }

@@ -22,13 +22,16 @@ public interface PersistenceDomainHandle {
     /// @throws SQLException                          if the pool cannot supply a connection
     Connection getConnection() throws SQLException;
 
-    /// @param failure a failure of [#getConnection()], or of work on a connection that it returned from that method
-    /// @return the cause for the failure that the caller raises in place of `failure`. The cause carries no message of the database. It is one of:
-    /// - `failure` itself, when it is a [PersistenceDomainUnavailableException]. jiotty writes the message of that exception. Its cause is either the
-    ///   failure to create the pool, or a failure of the domain's schema step from which [PersistenceDomainService] has removed the database's message.
+    /// Keeps the database's error message, which can quote a row, out of the failure that a caller reports or throws.
+    ///
+    /// @param failure a failure of [#getConnection()], or of work on a connection that [#getConnection()] returned
+    /// @return the exception to report or throw in place of `failure`, which never carries the database's error message. It is one of:
+    /// - `failure` itself, when `failure` is a [PersistenceDomainUnavailableException], whose message is fixed text that jiotty sets. The cause of a
+    ///   [PersistenceDomainUnavailableException] is either the failure to create the pool, or a failure of the domain's schema step from which
+    ///   [PersistenceDomainService] has removed the database's message.
     /// - otherwise, the result of [SqlFailures#withoutDatabaseMessage]: a failure whose message is `SQLState ` followed by the SQL state of `failure`,
     ///   with the stack trace of `failure` and no cause
-    static Exception connectionWorkFailureCause(SQLException failure) {
+    static Exception toReportableFailure(SQLException failure) {
         return failure instanceof PersistenceDomainUnavailableException ? failure : SqlFailures.withoutDatabaseMessage(failure);
     }
 }

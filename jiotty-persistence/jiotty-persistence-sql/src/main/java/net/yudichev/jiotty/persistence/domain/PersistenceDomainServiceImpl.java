@@ -190,17 +190,19 @@ public final class PersistenceDomainServiceImpl extends BaseLifecycleComponent i
             } catch (@SuppressWarnings("OverlyBroadCatchBlock") Exception e) {
                 try {
                     connection.rollback();
+                    connection.setAutoCommit(true);
                 } catch (SQLException rollbackException) {
                     // The connection goes back to the pool mid-transaction, so this is escalated; the failure that caused the rollback is rethrown below and
-                    // reported in its own right.
-                    taskFailureReporter.onTaskException("rolling back schema migration of domain " + domainName, rollbackException);
+                    // reported in its own right. Auto-commit stays off, because restoring auto-commit would commit the statements that the rollback failed
+                    // to discard.
+                    taskFailureReporter.onTaskException("rolling back schema migration of domain " + domainName,
+                                                        SqlFailures.withoutDatabaseMessage(rollbackException));
                 }
                 throw e;
-            } finally {
-                try {
-                    connection.setAutoCommit(true);
-                } catch (SQLException ignored) {
-                }
+            }
+            try {
+                connection.setAutoCommit(true);
+            } catch (SQLException ignored) {
             }
         } catch (SQLException e) {
             throw new RuntimeException("Failed to initialise domain " + domainName, e);

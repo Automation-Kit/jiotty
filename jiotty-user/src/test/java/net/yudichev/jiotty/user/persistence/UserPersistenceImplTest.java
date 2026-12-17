@@ -15,6 +15,7 @@ import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.common.time.TimeProvider;
 import net.yudichev.jiotty.persistence.db.CloseableDataSource;
 import net.yudichev.jiotty.persistence.db.DataSourceFactory;
+import net.yudichev.jiotty.persistence.db.SqlFailures;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomain;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig;
 import net.yudichev.jiotty.persistence.domain.PersistenceDomainMigrator;
@@ -45,6 +46,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -59,6 +61,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.Optional.of;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static net.yudichev.jiotty.common.lang.EvenMoreObjects.mapIfNotNull;
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.persistence.domain.PersistenceDomainConfig.DOMAIN_PREFIX_PLACEHOLDER;
 import static net.yudichev.jiotty.user.persistence.BaseUserChangeContractTest.IDENTITY;
@@ -68,6 +71,7 @@ import static net.yudichev.jiotty.user.persistence.UserPersistence.UserCreationR
 import static net.yudichev.jiotty.user.persistence.UserPersistenceTestTimeouts.DELIVERY_TIMEOUT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.THROWABLE;
 import static org.assertj.core.api.InstanceOfAssertFactories.list;
 import static org.assertj.core.api.InstanceOfAssertFactories.optional;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -83,6 +87,8 @@ class UserPersistenceImplTest {
     private static final String ACTIVITY_KIND = "CHARGE_STARTED";
     private static final LocalDate ACTIVITY_DAY = LocalDate.of(2026, 3, 1);
     private static final String ATTACHMENT = "devices";
+    /// The message that [SqlFailures#withoutDatabaseMessage] gives the database's failure of a statement on a missing table.
+    private static final String UNDEFINED_TABLE_FAILURE = "SQLState 42P01";
     private static final ListenerBackedTaskExceptionHandlerRegistry failureRegistry = new ListenerBackedTaskExceptionHandlerRegistry();
 
     @RegisterExtension
@@ -261,7 +267,7 @@ class UserPersistenceImplTest {
         var profileInput = createProfileInput("user@example.com", "Alex", UTC);
         assertThatThrownBy(() -> userPersistence.getOrCreateByIdentity(identity, profileInput).get(5, SECONDS))
                 .hasCauseInstanceOf(RuntimeException.class)
-                .hasRootCauseInstanceOf(SQLException.class);
+                .rootCause().hasMessage(UNDEFINED_TABLE_FAILURE);
     }
 
     @Test
@@ -361,7 +367,7 @@ class UserPersistenceImplTest {
 
         assertThatThrownBy(() -> userPersistence.listAllProfilesIgnoringDeletion().get(5, SECONDS))
                 .hasCauseInstanceOf(RuntimeException.class)
-                .hasRootCauseInstanceOf(SQLException.class);
+                .rootCause().hasMessage(UNDEFINED_TABLE_FAILURE);
     }
 
     @Test
@@ -373,7 +379,7 @@ class UserPersistenceImplTest {
         var profileInput = createProfileInput("user@example.com", "Alex", UTC);
         assertThatThrownBy(() -> userPersistence.getOrCreateByIdentity(identity, profileInput).get(5, SECONDS))
                 .hasCauseInstanceOf(RuntimeException.class)
-                .hasRootCauseInstanceOf(SQLException.class);
+                .rootCause().hasMessage(ToggleableDataSource.CONNECTION_FAILURE);
     }
 
     @Test
@@ -408,7 +414,7 @@ class UserPersistenceImplTest {
         var otherIdentity = new UserIdentity("google.com", "uid-2");
         assertThatThrownBy(() -> userPersistence.updateAllIdentities(created.id(), List.of(identity, otherIdentity)).get(5, SECONDS))
                 .hasCauseInstanceOf(RuntimeException.class)
-                .hasRootCauseInstanceOf(SQLException.class);
+                .rootCause().hasMessage(UNDEFINED_TABLE_FAILURE);
     }
 
     @Test
@@ -711,7 +717,9 @@ class UserPersistenceImplTest {
 
         toggleableDataSource.setFailStatementsContaining(null);
         assertThat(stateListener.changes()).isEmpty();
-        assertThat(userPersistence.getById(createdProfile.id())).succeedsWithin(DELIVERY_TIMEOUT).isEqualTo(Optional.of(createdProfile));
+        assertThat(userPersistence.getById(createdProfile.id())).succeedsWithin(DELIVERY_TIMEOUT)
+                                                                .asInstanceOf(optional(UserProfile.class))
+                                                                .hasValue(createdProfile);
     }
 
     /// A subscriber whose first delivery cannot be read is told so, and receives no change after it.
@@ -726,11 +734,14 @@ class UserPersistenceImplTest {
         userPersistence.subscribe(stateListener);
         userPersistence.subscribe(identity, identityListener);
 
-        assertThat(stateListener.image()).failsWithin(DELIVERY_TIMEOUT).withThrowableThat().havingRootCause().isInstanceOf(SQLException.class);
+        assertThat(stateListener.image()).failsWithin(DELIVERY_TIMEOUT)
+                                         .withThrowableThat()
+                                         .havingRootCause()
+                                         .withMessage(ToggleableDataSource.CONNECTION_FAILURE);
         assertThat(identityListener.firstResolution()).failsWithin(DELIVERY_TIMEOUT)
                                                       .withThrowableThat()
                                                       .havingRootCause()
-                                                      .isInstanceOf(SQLException.class);
+                                                      .withMessage(ToggleableDataSource.CONNECTION_FAILURE);
         toggleableDataSource.setFailConnections(false);
         createUser(identity, createProfileInput("user@example.com", "Alex", UTC));
         assertThat(identityListener.resolutions()).isEmpty();
@@ -762,15 +773,19 @@ class UserPersistenceImplTest {
         assertThat(identityListener.failures()).isEmpty();
     }
 
+    /// The failure of the read-back is reported with the SQL state alone, because the message of the database error can quote the user's email.
     @Test
     void reportsACommitReportingAFailureWhoseOutcomeCannotBeReadBack() {
         ToggleableDataSource toggleableDataSource = startUserPersistenceOnToggleableDataSource();
         UserProfile createdProfile = createUser();
         var stateListener = new RecordingUserStateListener();
         userPersistence.subscribe(stateListener);
-        // Synchronised: the persistence thread reports into it, and the test thread reads it.
-        var reportedFailures = Collections.synchronizedList(new ArrayList<String>());
-        try (Closeable _ = failureRegistry.addExceptionHandler((description, _) -> reportedFailures.add(description))) {
+        var readBackFailure = new CompletableFuture<Throwable>();
+        try (Closeable _ = failureRegistry.addExceptionHandler((description, failure) -> {
+            if (UserPersistenceImpl.FAILED_COMMIT_READ_BACK_TASK.equals(description)) {
+                readBackFailure.complete(failure);
+            }
+        })) {
             toggleableDataSource.setCommitsTakeEffectButReportFailure(true);
             toggleableDataSource.setUnreachableOnceACommitReportsFailure(true);
 
@@ -779,9 +794,68 @@ class UserPersistenceImplTest {
                                                                        .havingRootCause()
                                                                        .withMessage(ToggleableDataSource.EFFECTIVE_COMMIT_FAILURE);
 
-            assertThat(reportedFailures).contains(UserPersistenceImpl.FAILED_COMMIT_READ_BACK_TASK);
+            assertThat(readBackFailure).succeedsWithin(DELIVERY_TIMEOUT, THROWABLE).hasMessage(ToggleableDataSource.CONNECTION_FAILURE).hasNoCause();
             assertThat(stateListener.changes()).isEmpty();
         }
+    }
+
+    /// A failed rollback, after a failed write or at the end of a transaction, is reported with the SQL state alone, and the write that failed part-way leaves
+    /// nothing committed.
+    @Test
+    void reportsAFailedRollbackByItsSqlStateAlone() {
+        ToggleableDataSource toggleableDataSource = startUserPersistenceOnToggleableDataSource();
+        UserProfile createdProfile = createUser();
+        var reportedFailuresByTask = new HashMap<String, Throwable>();
+        try (Closeable _ = failureRegistry.addExceptionHandler(reportedFailuresByTask::putIfAbsent)) {
+            toggleableDataSource.setFailStatementsContaining("deleted_at FROM");
+            toggleableDataSource.setRollbacksFail(true);
+
+            assertThat(userPersistence.softDelete(createdProfile.id())).failsWithin(DELIVERY_TIMEOUT)
+                                                                       .withThrowableThat()
+                                                                       .havingRootCause()
+                                                                       .withMessage(ToggleableDataSource.STATEMENT_FAILURE);
+
+            assertThat(reportedFailuresByTask)
+                    .hasEntrySatisfying(UserPersistenceImpl.ROLLBACK_TASK,
+                                        failure -> assertThat(failure).hasMessage(ToggleableDataSource.ROLLBACK_FAILURE).hasNoCause())
+                    .hasEntrySatisfying(UserPersistenceImpl.END_TRANSACTION_TASK,
+                                        failure -> assertThat(failure).hasMessage(ToggleableDataSource.ROLLBACK_FAILURE).hasNoCause());
+        }
+        toggleableDataSource.setFailStatementsContaining(null);
+        toggleableDataSource.setRollbacksFail(false);
+        assertThat(userPersistence.getById(createdProfile.id())).succeedsWithin(DELIVERY_TIMEOUT)
+                                                                .asInstanceOf(optional(UserProfile.class))
+                                                                .hasValue(createdProfile);
+    }
+
+    /// A creation that fails on a constraint other than a unique one fails with the SQL state alone, because the database error's detail quotes the
+    /// rejected row, the email included.
+    @Test
+    void aCreationRejectedByACheckConstraintFailsWithoutQuotingTheEmail() throws Exception {
+        startUserPersistence(dataSourceFactory, List.of());
+        executeSql("ALTER TABLE " + UserPersistenceImpl.USER_TABLE_TEMPLATE + " ADD CONSTRAINT display_name_allowed CHECK (display_name <> 'Rejected')");
+
+        CompletableFuture<UserCreationResult> creation = userPersistence.getOrCreateByIdentity(new UserIdentity("firebase", "uid-1"),
+                                                                                               createProfileInput("user@example.com", "Rejected", UTC));
+
+        assertThat(creation).failsWithin(DELIVERY_TIMEOUT)
+                            .withThrowableThat()
+                            .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains("SQLState 23514").doesNotContain("user@example.com"));
+    }
+
+    /// A profile update to an email that another user holds fails with the SQL state alone, because the database error's detail quotes the email.
+    @Test
+    void aProfileUpdateToAnEmailAnotherUserHoldsFailsWithoutQuotingTheEmail() throws Exception {
+        startUserPersistence(dataSourceFactory, List.of());
+        createUser(new UserIdentity("firebase", "uid-1"), createProfileInput("first@example.com", "First", UTC));
+        UserProfile secondUser = createUser(new UserIdentity("firebase", "uid-2"), createProfileInput("second@example.com", "Second", UTC));
+
+        CompletableFuture<UserProfile> update = userPersistence.updateProfile(secondUser.id(), createProfileInput("first@example.com", "Second", UTC));
+
+        assertThat(update).failsWithin(DELIVERY_TIMEOUT)
+                          .withThrowableThat()
+                          .satisfies(failure -> assertThat(humanReadableMessage(failure)).contains("SQLState " + UserPersistenceImpl.UNIQUE_VIOLATION_SQL_STATE)
+                                                                                         .doesNotContain("first@example.com"));
     }
 
     /// When the commit of a record write takes effect and reports a failure, the store reads the user's record again and delivers it to the record
@@ -821,7 +895,7 @@ class UserPersistenceImplTest {
             assertThat(userPersistence.putAttachment(createdProfile.id(), ATTACHMENT, "[]")).failsWithin(DELIVERY_TIMEOUT)
                                                                                             .withThrowableThat().isInstanceOf(ExecutionException.class);
 
-            assertThat(recordListener.failure()).succeedsWithin(DELIVERY_TIMEOUT).isInstanceOf(SQLException.class);
+            assertThat(recordListener.failure()).succeedsWithin(DELIVERY_TIMEOUT, THROWABLE).hasMessage(ToggleableDataSource.CONNECTION_FAILURE).hasNoCause();
             assertThat(reportedFailures).contains(UserPersistenceImpl.FAILED_COMMIT_READ_BACK_TASK);
             assertThat(recordListener.changes()).isEmpty();
         }
@@ -845,7 +919,7 @@ class UserPersistenceImplTest {
                                                                                      .withThrowableThat().isInstanceOf(ExecutionException.class);
 
         toggleableDataSource.setCommitsTakeEffectButReportFailure(false);
-        assertThat(recordListener.failure()).succeedsWithin(DELIVERY_TIMEOUT).isInstanceOf(SQLException.class);
+        assertThat(recordListener.failure()).succeedsWithin(DELIVERY_TIMEOUT, THROWABLE).hasMessage(ToggleableDataSource.EFFECTIVE_COMMIT_FAILURE).hasNoCause();
         assertThat(recordListener.changes()).isEmpty();
     }
 
@@ -890,15 +964,18 @@ class UserPersistenceImplTest {
         ToggleableDataSource toggleableDataSource = startUserPersistenceOnToggleableDataSource();
         toggleableDataSource.setFailConnections(true);
 
-        assertThat(userPersistence.readRecord("user-1")).failsWithin(DELIVERY_TIMEOUT).withThrowableThat().havingRootCause().isInstanceOf(SQLException.class);
+        assertThat(userPersistence.readRecord("user-1")).failsWithin(DELIVERY_TIMEOUT)
+                                                        .withThrowableThat()
+                                                        .havingRootCause()
+                                                        .withMessage(ToggleableDataSource.CONNECTION_FAILURE);
         assertThat(userPersistence.recordActivity("user-1", ACTIVITY_KIND, ACTIVITY_DAY)).failsWithin(DELIVERY_TIMEOUT)
                                                                                          .withThrowableThat()
                                                                                          .havingRootCause()
-                                                                                         .isInstanceOf(SQLException.class);
+                                                                                         .withMessage(ToggleableDataSource.CONNECTION_FAILURE);
         assertThat(userPersistence.touchLastActive("user-1", ACTIVITY_DAY.atStartOfDay(UTC).toInstant())).failsWithin(DELIVERY_TIMEOUT)
                                                                                                          .withThrowableThat()
                                                                                                          .havingRootCause()
-                                                                                                         .isInstanceOf(SQLException.class);
+                                                                                                         .withMessage(ToggleableDataSource.CONNECTION_FAILURE);
     }
 
     @Test
@@ -909,7 +986,10 @@ class UserPersistenceImplTest {
 
         userPersistence.subscribe(ACTIVITY_DAY, recordListener);
 
-        assertThat(recordListener.image()).failsWithin(DELIVERY_TIMEOUT).withThrowableThat().havingRootCause().isInstanceOf(SQLException.class);
+        assertThat(recordListener.image()).failsWithin(DELIVERY_TIMEOUT)
+                                          .withThrowableThat()
+                                          .havingRootCause()
+                                          .withMessage(ToggleableDataSource.CONNECTION_FAILURE);
     }
 
     @Test
@@ -1288,8 +1368,20 @@ class UserPersistenceImplTest {
     }
 
     private static final class ToggleableDataSource implements CloseableDataSource {
-        static final String EFFECTIVE_COMMIT_FAILURE = "Simulated failure reported by a commit that took effect";
-        static final String STATEMENT_FAILURE = "Simulated statement failure";
+        private static final String CONNECTION_FAILURE_SQL_STATE = "08001";
+        private static final String EFFECTIVE_COMMIT_FAILURE_SQL_STATE = "08006";
+        private static final String STATEMENT_FAILURE_SQL_STATE = "42000";
+        private static final String ROLLBACK_FAILURE_SQL_STATE = "08003";
+        /// The message that [SqlFailures#withoutDatabaseMessage] gives a simulated connection failure.
+        static final String CONNECTION_FAILURE = "SQLState " + CONNECTION_FAILURE_SQL_STATE;
+        /// The message that [SqlFailures#withoutDatabaseMessage] gives a simulated failure of a commit that took effect.
+        static final String EFFECTIVE_COMMIT_FAILURE = "SQLState " + EFFECTIVE_COMMIT_FAILURE_SQL_STATE;
+        /// The message that [SqlFailures#withoutDatabaseMessage] gives a simulated statement failure.
+        static final String STATEMENT_FAILURE = "SQLState " + STATEMENT_FAILURE_SQL_STATE;
+        /// The message that [SqlFailures#withoutDatabaseMessage] gives a simulated rollback failure.
+        static final String ROLLBACK_FAILURE = "SQLState " + ROLLBACK_FAILURE_SQL_STATE;
+        /// The message of every simulated failure. It quotes the values of a row, as the message of a database error can.
+        private static final String SIMULATED_FAILURE_MESSAGE = "Simulated failure. Detail: Failing row contains (u-row-quoted, Quoted Name).";
 
         private final DataSource delegate;
         /// Set by the test thread, read by the persistence thread each time it borrows a connection.
@@ -1300,6 +1392,8 @@ class UserPersistenceImplTest {
         private final AtomicBoolean commitsTakeEffectButReportFailure = new AtomicBoolean();
         /// Set by the test thread, read by the persistence thread at a commit that reports failure, to fail every connection borrowed after it.
         private final AtomicBoolean unreachableOnceACommitReportsFailure = new AtomicBoolean();
+        /// Set by the test thread, read by the persistence thread at each rollback.
+        private final AtomicBoolean rollbacksFail = new AtomicBoolean();
 
         private ToggleableDataSource(DataSource delegate) {
             this.delegate = checkNotNull(delegate, "delegate");
@@ -1327,12 +1421,17 @@ class UserPersistenceImplTest {
             this.unreachableOnceACommitReportsFailure.set(unreachableOnceACommitReportsFailure);
         }
 
+        /// Makes each rollback throw without rolling back.
+        private void setRollbacksFail(boolean rollbacksFail) {
+            this.rollbacksFail.set(rollbacksFail);
+        }
+
         // The connection is handed to the caller, which closes it.
         @SuppressWarnings("JDBCResourceOpenedButNotSafelyClosed")
         @Override
         public Connection getConnection() throws SQLException {
             if (failConnections.get()) {
-                throw new SQLException("Simulated connection failure");
+                throw new SQLException(SIMULATED_FAILURE_MESSAGE, CONNECTION_FAILURE_SQL_STATE);
             }
             Connection connection = delegate.getConnection();
             return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
@@ -1342,7 +1441,10 @@ class UserPersistenceImplTest {
                                                            if (sqlFragment != null
                                                                && "prepareStatement".equals(method.getName())
                                                                && ((String) args[0]).contains(sqlFragment)) {
-                                                               throw new SQLException(STATEMENT_FAILURE);
+                                                               throw new SQLException(SIMULATED_FAILURE_MESSAGE, STATEMENT_FAILURE_SQL_STATE);
+                                                           }
+                                                           if ("rollback".equals(method.getName()) && rollbacksFail.get()) {
+                                                               throw new SQLException(SIMULATED_FAILURE_MESSAGE, ROLLBACK_FAILURE_SQL_STATE);
                                                            }
                                                            Object result;
                                                            try {
@@ -1352,7 +1454,7 @@ class UserPersistenceImplTest {
                                                            }
                                                            if ("commit".equals(method.getName()) && commitsTakeEffectButReportFailure.get()) {
                                                                failConnections.set(unreachableOnceACommitReportsFailure.get());
-                                                               throw new SQLException(EFFECTIVE_COMMIT_FAILURE);
+                                                               throw new SQLException(SIMULATED_FAILURE_MESSAGE, EFFECTIVE_COMMIT_FAILURE_SQL_STATE);
                                                            }
                                                            return result;
                                                        });

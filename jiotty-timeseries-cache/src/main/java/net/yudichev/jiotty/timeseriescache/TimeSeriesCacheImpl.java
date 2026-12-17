@@ -197,7 +197,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
                 wipeSlots(connection, stream, slotsToWipe);
             }
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to read time-series cache range", PersistenceDomainHandle.connectionWorkFailureCause(e));
+            throw new RuntimeException("Failed to read time-series cache range", PersistenceDomainHandle.toReportableFailure(e));
         }
         if (!slotsToWipe.isEmpty()) {
             logger.info("[{}][{}] discarded and wiped {} undecodable row(s) (alarming={}); first reason: {}",
@@ -280,7 +280,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             int[] results = stmt.executeBatch();
             logger.debug("[{}][{}] writeBatch rows={}", stream.scope(), stream.streamId(), results.length);
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to write time-series cache batch", PersistenceDomainHandle.connectionWorkFailureCause(e));
+            throw new RuntimeException("Failed to write time-series cache batch", PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
@@ -313,7 +313,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             logger.info("Time-series cache: deleted {} row(s) for scope {}", deleted, scope);
             return deleted;
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to delete time-series cache entries for scope " + scope, PersistenceDomainHandle.connectionWorkFailureCause(e));
+            throw new RuntimeException("Failed to delete time-series cache entries for scope " + scope, PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
@@ -327,7 +327,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             return deleted;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete time-series cache entries for stream " + streamId,
-                                       PersistenceDomainHandle.connectionWorkFailureCause(e));
+                                       PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
@@ -340,7 +340,7 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
             return deleted;
         } catch (SQLException e) {
             throw new RuntimeException("Failed to delete time-series cache entries older than " + cutoffExclusive,
-                                       PersistenceDomainHandle.connectionWorkFailureCause(e));
+                                       PersistenceDomainHandle.toReportableFailure(e));
         }
     }
 
