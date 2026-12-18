@@ -29,8 +29,9 @@ final class JettyExchangeContainer implements ExchangeContainer {
 
     @Override
     public Closeable schedule(Duration delay, Runnable task) {
-        // The server's own timer: a single thread that also drives every connection's idle timeout, so `task` must hand its work on.
-        Scheduler.Task scheduled = request.getComponents().getScheduler().schedule(task, delay.toNanos(), NANOSECONDS);
+        // The server's own timer: a single thread that also drives every connection's idle timeout, so `task` must hand its work on. A delay
+        // longer than Long.MAX_VALUE nanoseconds (about 292 years) is scheduled at Long.MAX_VALUE nanoseconds.
+        Scheduler.Task scheduled = request.getComponents().getScheduler().schedule(task, NANOSECONDS.convert(delay), NANOSECONDS);
         return scheduled::cancel;
     }
 
