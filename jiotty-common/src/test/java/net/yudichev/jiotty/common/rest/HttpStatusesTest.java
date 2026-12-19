@@ -4,6 +4,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isClientError;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.isRedirection;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isServerError;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isSuccess;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isValid;
@@ -37,6 +38,21 @@ class HttpStatusesTest {
             "503, false"})
     void classifiesSuccessByStatus(int code, boolean expectedSuccess) {
         assertThat(isSuccess(code)).isEqualTo(expectedSuccess);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // boundaries of the 3xx class
+            "299, false",
+            "300, true",
+            "301, true",
+            "308, true",
+            "399, true",
+            "400, false",
+            // 5xx
+            "503, false"})
+    void classifiesRedirectionByStatus(int code, boolean expectedRedirection) {
+        assertThat(isRedirection(code)).isEqualTo(expectedRedirection);
     }
 
     @ParameterizedTest

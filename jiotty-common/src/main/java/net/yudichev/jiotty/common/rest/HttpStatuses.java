@@ -7,7 +7,9 @@ public final class HttpStatuses {
     public static final int CREATED_201 = 201;
     public static final int NO_CONTENT_204 = 204;
     public static final int MULTI_STATUS_207 = 207;
+    public static final int MOVED_PERMANENTLY_301 = 301;
     public static final int NOT_MODIFIED_304 = 304;
+    public static final int PERMANENT_REDIRECT_308 = 308;
     public static final int BAD_REQUEST_400 = 400;
     public static final int UNAUTHORIZED_401 = 401;
     public static final int FORBIDDEN_403 = 403;
@@ -34,6 +36,11 @@ public final class HttpStatuses {
     /// @return `true` when `code` is a 2xx success.
     public static boolean isSuccess(int code) {
         return code / 100 == 2;
+    }
+
+    /// @return `true` when `code` is a 3xx redirection.
+    public static boolean isRedirection(int code) {
+        return code / 100 == 3;
     }
 
     /// @return `true` when `code` is a 4xx client error.

@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.MockClock;
 import io.micrometer.core.instrument.Tag;
@@ -24,7 +25,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.EnumSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
@@ -202,17 +205,51 @@ class OctopusApiMetricsTest {
         listener.callFailed(call, new IOException("connection refused"));
         apiMetrics.timeCall(() -> completedFuture("answer"), TAG);
 
-        assertMetersCarryOnlyTheCallWindowAndOutcomeTags(meterRegistry, 2);
+        assertTimersCarryOnlyTheCallWindowAndOutcomeTags(meterRegistry, 2);
     }
 
-    /// Asserts that `meterRegistry` holds `meterCount` meters, and that each carries the [OctopusApiMetrics#CALL_TAG], [OctopusApiMetrics#WINDOW_TAG] and
-    /// [OctopusApiMetrics#OUTCOME_TAG] tags and no other.
-    static void assertMetersCarryOnlyTheCallWindowAndOutcomeTags(MeterRegistry meterRegistry, int meterCount) {
-        assertThat(meterRegistry.getMeters()).hasSize(meterCount)
-                                             .allSatisfy(meter -> assertThat(meter.getId().getTags()).extracting(Tag::getKey)
-                                                                                                     .containsExactlyInAnyOrder(OctopusApiMetrics.CALL_TAG,
-                                                                                                                                OctopusApiMetrics.WINDOW_TAG,
-                                                                                                                                OctopusApiMetrics.OUTCOME_TAG));
+    @Test
+    void addressCheckCounters_existAtZeroFromConstruction() {
+        assertThat(AddressCheckOutcome.values()).allSatisfy(outcome -> assertThat(addressCheckCounter(meterRegistry, outcome).count()).isZero());
+    }
+
+    @Test
+    void recordAddressCheck_incrementsTheCounterOfThatOutcomeOnly() {
+        apiMetrics.recordAddressCheck(AddressCheckOutcome.DIFFERS);
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.DIFFERS, 1);
+    }
+
+    @Test
+    void addressCheckCounters_carryOnlyTheOutcomeTag() {
+        assertThat(meterRegistry.find(OctopusApiMetrics.ADDRESS_CHECK_COUNTER_NAME).counters())
+                .hasSize(AddressCheckOutcome.values().length)
+                .allSatisfy(counter -> assertThat(counter.getId().getTags()).extracting(Tag::getKey).containsExactly(OctopusApiMetrics.OUTCOME_TAG));
+    }
+
+    /// Asserts that `meterRegistry` holds `timerCount` timers of Octopus API calls and requests, and that each carries the [OctopusApiMetrics#CALL_TAG],
+    /// [OctopusApiMetrics#WINDOW_TAG] and [OctopusApiMetrics#OUTCOME_TAG] tags and no other.
+    static void assertTimersCarryOnlyTheCallWindowAndOutcomeTags(MeterRegistry meterRegistry, int timerCount) {
+        assertThat(Stream.of(OctopusApiMetrics.REQUEST_TIMER_NAME, OctopusApiMetrics.CALL_TIMER_NAME)
+                         .flatMap(name -> meterRegistry.find(name).timers().stream())
+                         .toList())
+                .hasSize(timerCount)
+                .allSatisfy(timer -> assertThat(timer.getId().getTags()).extracting(Tag::getKey)
+                                                                        .containsExactlyInAnyOrder(OctopusApiMetrics.CALL_TAG,
+                                                                                                   OctopusApiMetrics.WINDOW_TAG,
+                                                                                                   OctopusApiMetrics.OUTCOME_TAG));
+    }
+
+    /// Asserts that `meterRegistry` counts `count` checks of the API address that ended with `outcome`, and none that ended with any other outcome.
+    static void assertOnlyAddressCheckOutcome(MeterRegistry meterRegistry, AddressCheckOutcome outcome, double count) {
+        assertThat(addressCheckCounter(meterRegistry, outcome).count()).isEqualTo(count);
+        assertThat(EnumSet.complementOf(EnumSet.of(outcome))).allSatisfy(otherOutcome -> assertThat(addressCheckCounter(meterRegistry, otherOutcome).count())
+                .as(otherOutcome.tagValue())
+                .isZero());
+    }
+
+    private static Counter addressCheckCounter(MeterRegistry meterRegistry, AddressCheckOutcome outcome) {
+        return meterRegistry.get(OctopusApiMetrics.ADDRESS_CHECK_COUNTER_NAME).tags(OctopusApiMetrics.OUTCOME_TAG, outcome.tagValue()).counter();
     }
 
     private EventListener createListener() {

@@ -39,6 +39,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 
+import java.io.IOException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.nio.charset.StandardCharsets;
@@ -68,11 +69,13 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.util.concurrent.CompletableFuture.failedFuture;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
+import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
 import static net.yudichev.jiotty.common.misc.SharedUpstreamOutage.indicatesTransientSharedOutage;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.isRedirection;
 import static net.yudichev.jiotty.common.rest.RestClients.DEFAULT_CALL_RETRY_COUNT;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
 import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
@@ -123,12 +126,27 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     static final String LATEST_COSTED_READING_OPERATION_NAME = "get Octopus latest costed reading";
     @VisibleForTesting
     static final String SMART_FLEX_DEVICES_OPERATION_NAME = "get Octopus smart-flex devices";
+    @VisibleForTesting
+    static final String ACCOUNT_OPERATION_NAME = "get Octopus account";
+    @VisibleForTesting
+    static final String ADDRESS_CHECK_OPERATION_NAME = "check the Octopus API address";
     private static final OctopusRequestTag DEVICES_TAG = new OctopusRequestTag(OctopusCall.DEVICES, RangeBucket.NONE);
     private static final OctopusRequestTag PRODUCTS_TAG = new OctopusRequestTag(OctopusCall.PRODUCTS, RangeBucket.NONE);
     private static final OctopusRequestTag PRODUCT_DETAILS_TAG = new OctopusRequestTag(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE);
     private static final OctopusRequestTag ACCOUNT_TAG = new OctopusRequestTag(OctopusCall.ACCOUNT, RangeBucket.NONE);
     private static final OctopusRequestTag KRAKEN_TOKEN_TAG = new OctopusRequestTag(OctopusCall.KRAKEN_TOKEN, RangeBucket.NONE);
     private static final HttpUrl API_URL = HttpUrl.get(BASE_URL);
+    /// The product listing, and the prefix of every product's address.
+    @VisibleForTesting
+    static final String PRODUCTS_URL = BASE_URL + "/products/";
+    private static final HttpUrl PRODUCTS_HTTP_URL = HttpUrl.get(PRODUCTS_URL);
+    /// When the first [#checkApiAddress()] runs after start-up.
+    @VisibleForTesting
+    static final Duration ADDRESS_CHECK_INITIAL_DELAY = Duration.ofMinutes(1);
+    @VisibleForTesting
+    static final Duration ADDRESS_CHECK_PERIOD = Duration.ofDays(1);
+    private static final TypeToken<ProductsPage> PRODUCTS_PAGE_TYPE = new TypeToken<>() {};
+    private static final TypeToken<ProductDetails> PRODUCT_DETAILS_TYPE = new TypeToken<>() {};
     /// The number of products that [RestClients#paginate] sizes its list for on a `/products/` fetch; a larger number costs only unused capacity.
     private static final int EXPECTED_PRODUCT_COUNT = 265;
     /// Octopus rates / standing charges arrive in half-hour slots, so this is the divisor that converts a `(from, to)` window into a slot count.
@@ -175,17 +193,96 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     protected void doStart() {
         executor = executorFactory.createSingleThreadedSchedulingExecutor("OctopusEnergy");
         client = createHttpClient(apiMetrics);
+        executor.scheduleAtFixedRate(ADDRESS_CHECK_INITIAL_DELAY, ADDRESS_CHECK_PERIOD, this::checkApiAddress);
     }
 
+    /// Creates the client that sends every request of this connector. The client follows no redirect, for two reasons:
+    ///
+    /// - A followed redirect to another host would send the account call without its `Authorization` header. Octopus would then reject the call, and the
+    ///   user would be told that a valid API key is wrong.
+    /// - A followed 307 or 308 would send the body of a token request, which holds the account's API key, to the redirect's host.
+    ///
     /// @param requestListenerFactory creates the listener of each request that the client sends
     @VisibleForTesting
     OkHttpClient createHttpClient(EventListener.Factory requestListenerFactory) {
-        return newClient(builder -> builder.eventListenerFactory(requestListenerFactory));
+        return newClient(builder -> builder.eventListenerFactory(requestListenerFactory).followRedirects(false).followSslRedirects(false));
     }
 
     @Override
     protected void doStop() {
         closeSafelyIfNotNull(logger, () -> shutdown(client), executor);
+    }
+
+    /// Reads the product listing and compares each product's `self` link with [#PRODUCTS_URL], then records the [AddressCheckOutcome] in the metrics.
+    /// Octopus builds the product links from the address that Octopus serves the API at. After a move of the API, the links name the new address before
+    /// any endpoint answers 410.
+    ///
+    /// The check does not go through [#reportingHealth(String, Supplier)]. That method reports a recovery only once each failed operation has succeeded
+    /// since. A failed check would delay that report until a check succeeds, [#ADDRESS_CHECK_PERIOD] later at the earliest.
+    private void checkApiAddress() {
+        apiMetrics.timeCall(() -> retryableOperationExecutor.withBackOffAndRetry(ADDRESS_CHECK_OPERATION_NAME,
+                                                                                 () -> call(openGetCall(PRODUCTS_URL, PRODUCTS_TAG), PRODUCTS_PAGE_TYPE)),
+                            PRODUCTS_TAG)
+                  .whenComplete((page, failure) -> executor.tryExecute(
+                          "Record the Octopus API address check",
+                          () -> ifNotStopped(() -> apiMetrics.recordAddressCheck(failure == null ? listingOutcome(page) : failedAddressOutcome(failure)))));
+    }
+
+    /// @return the outcome of the check of `page`:
+    /// - [AddressCheckOutcome#MATCHES] when every `self` link of the listing passes [#underProductListing(HttpUrl)];
+    /// - [AddressCheckOutcome#DIFFERS] at the first `self` link that fails [#underProductListing(HttpUrl)] or does not parse;
+    /// - [AddressCheckOutcome#MISSING] when no product carries a `self` link.
+    private static AddressCheckOutcome listingOutcome(ProductsPage page) {
+        boolean anySelfLink = false;
+        for (Product product : page.results()) {
+            for (ProductLink link : product.links()) {
+                if ("self".equals(link.rel())) {
+                    HttpUrl url = HttpUrl.parse(link.href());
+                    if (url == null || !underProductListing(url)) {
+                        logger.info("Octopus' product listing links to {}, not under {}; the API may have moved",
+                                    url == null ? "an unparseable address" : url,
+                                    PRODUCTS_HTTP_URL);
+                        return AddressCheckOutcome.DIFFERS;
+                    }
+                    anySelfLink = true;
+                }
+            }
+        }
+        if (!anySelfLink) {
+            logger.info("No product in Octopus' listing at {} carries a self link to check the API address against", PRODUCTS_HTTP_URL);
+            return AddressCheckOutcome.MISSING;
+        }
+        logger.debug("Every product in Octopus' listing links under {}", PRODUCTS_HTTP_URL);
+        return AddressCheckOutcome.MATCHES;
+    }
+
+    /// @return whether `url` has the scheme, host and port of [#PRODUCTS_URL] and a path that starts with the path of [#PRODUCTS_URL]
+    private static boolean underProductListing(HttpUrl url) {
+        return url.scheme().equals(PRODUCTS_HTTP_URL.scheme())
+               && url.host().equals(PRODUCTS_HTTP_URL.host())
+               && url.port() == PRODUCTS_HTTP_URL.port()
+               && url.encodedPath().startsWith(PRODUCTS_HTTP_URL.encodedPath());
+    }
+
+    /// Classifies a failed read of the product listing. A failure that is neither an HTTP answer nor an I/O failure can only come from a bug. Such a failure
+    /// also goes to the [TaskFailureReporter].
+    ///
+    /// @return [AddressCheckOutcome#MOVED] on a 410 or a redirection, [AddressCheckOutcome#FAILED] otherwise
+    private AddressCheckOutcome failedAddressOutcome(Throwable failure) {
+        HttpResponseException response = HttpResponseException.findIn(failure).orElse(null);
+        if (response == null) {
+            if (findInCausalChain(failure, IOException.class).isEmpty()) {
+                taskFailureReporter.onTaskException(ADDRESS_CHECK_OPERATION_NAME, failure);
+                return AddressCheckOutcome.FAILED;
+            }
+        } else if (isMovedStatus(response.statusCode())) {
+            logger.info("Octopus answered the product listing at {} with a 410 or a redirection; the API may have moved: {}",
+                        PRODUCTS_HTTP_URL,
+                        humanReadableMessageFormattable(failure));
+            return AddressCheckOutcome.MOVED;
+        }
+        logger.info("Checking the Octopus API address failed: {}", humanReadableMessageFormattable(failure));
+        return AddressCheckOutcome.FAILED;
     }
 
     @Override
@@ -208,7 +305,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                     () -> paginate(url -> openGetCall(url, PRODUCTS_TAG),
                                                    productsUrl(availableAt),
                                                    EXPECTED_PRODUCT_COUNT,
-                                                   new TypeToken<>() {},
+                                                   PRODUCTS_PAGE_TYPE,
                                                    ProductsPage::results,
                                                    createApiHostNextUrlReader(ProductsPage::nextUrl)));
     }
@@ -217,7 +314,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     public CompletableFuture<ProductDetails> getProductDetails(String code) {
         return timedReportingHealth("get Octopus product details",
                                     PRODUCT_DETAILS_TAG,
-                                    () -> call(openGetCall(BASE_URL + "/products/" + code + "/", PRODUCT_DETAILS_TAG), new TypeToken<>() {}));
+                                    () -> call(openGetCall(PRODUCTS_URL + code + "/", PRODUCT_DETAILS_TAG), PRODUCT_DETAILS_TYPE));
     }
 
     /// [#reportingHealth(String, Supplier)], timed as one call of the connector's API.
@@ -228,10 +325,12 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         return apiMetrics.timeCall(() -> reportingHealth(operationName, operation), tag);
     }
 
-    /// [UpstreamHealthReporting#reportingHealth] with this connector's fixed failure message; every call path in this connector goes through it.
+    /// [UpstreamHealthReporting#reportingHealth] with this connector's fixed failure message; every call path in this connector goes through it, except
+    /// the check of the API address ([#checkApiAddress()]).
     ///
-    /// - A 410 answer fails the call with an [UpstreamGoneException]. Octopus answers 410 to every caller of an operation that it has moved to another
-    /// address, so the failure is reported as an upstream failure at once and never retried.
+    /// - A 410 or redirection answer fails the call with an [UpstreamGoneException]. Octopus answers 410 to every caller of an operation that Octopus has
+    /// moved to another address. A redirection also fails every caller, as a 410 does, because the client follows no redirect. The failure is therefore
+    /// reported as an upstream failure at once and never retried.
     /// - A success is reported as a recovery only while no operation has failed with an [UpstreamGoneException] without succeeding since. A withdrawn
     /// operation therefore stays reported until a call of that operation succeeds.
     /// - While no operation is withdrawn, any success ends a transient outage.
@@ -246,12 +345,21 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     }
 
     /// @param <T> the type of the future's result
-    /// @return a future that completes as `future` does, except that a 410 answer fails it with an [UpstreamGoneException] caused by that answer
+    /// @return a future that completes as `future` does, except that a 410 or redirection answer fails it with an [UpstreamGoneException] caused by that
+    ///         answer
     private static <T> CompletableFuture<T> declaringGone(String operationName, CompletableFuture<T> future) {
-        return future.exceptionallyCompose(failure -> failedFuture(
-                HttpResponseException.findIn(failure).filter(response -> response.statusCode() == GONE_410).isPresent()
-                ? new UpstreamGoneException("Octopus answered 410 to " + operationName + " at " + API_URL.host(), failure)
-                : failure));
+        return future.exceptionallyCompose(failure -> {
+            HttpResponseException response = HttpResponseException.findIn(failure).orElse(null);
+            return failedFuture(response != null && isMovedStatus(response.statusCode())
+                                ? new UpstreamGoneException("Octopus answered " + response.statusCode() + " to " + operationName + " at " + API_URL.host(),
+                                                            failure)
+                                : failure);
+        });
+    }
+
+    /// @return whether Octopus answers `status` to an operation that Octopus has moved: a 410 or a redirection
+    private static boolean isMovedStatus(int status) {
+        return status == GONE_410 || isRedirection(status);
     }
 
     @VisibleForTesting
@@ -294,18 +402,19 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
     @VisibleForTesting
     static String accountUrl(String accountId) {
-        return BASE_URL + "/accounts/" + accountId;
+        // Ends in a slash: Octopus answers the account address without the trailing slash with a redirect, which the client does not follow.
+        return BASE_URL + "/accounts/" + accountId + "/";
     }
 
     @VisibleForTesting
     static String productsUrl(Instant availableAt) {
-        return BASE_URL + "/products/?available_at=" + availableAt;
+        return PRODUCTS_URL + "?available_at=" + availableAt;
     }
 
     /// @param chargesPath the path, relative to the tariff, of the charges to fetch, such as {@value #STANDARD_UNIT_RATES_PATH}
     @VisibleForTesting
     static String tariffChargesUrl(String productCode, String tariffCode, String chargesPath, Instant from, Instant to) {
-        return BASE_URL + "/products/" + productCode + "/electricity-tariffs/" + tariffCode + "/" + chargesPath + pagedPeriodQuery(from, to);
+        return PRODUCTS_URL + productCode + "/electricity-tariffs/" + tariffCode + "/" + chargesPath + pagedPeriodQuery(from, to);
     }
 
     @VisibleForTesting
@@ -513,7 +622,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
             // The account carries the customer's address and supply identifiers, so callSuppressingResponseBody omits the response body from every log line
             // and failure message.
             CompletableFuture<OctopusAccountData> future = timedReportingHealth(
-                    "get Octopus account",
+                    ACCOUNT_OPERATION_NAME,
                     ACCOUNT_TAG,
                     () -> callSuppressingResponseBody(authedGetCall(accountUrl, ACCOUNT_TAG, loggableAccountUrl),
                                                       ACCOUNT_TYPE,

@@ -1,5 +1,7 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
+import com.google.common.collect.Maps;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
@@ -9,15 +11,19 @@ import okhttp3.Response;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.util.function.Function.identity;
 
-/// The meters that show which Octopus API is slow, and how its time grows with the length of the time range that a call requests. Each meter is tagged with
-/// the API ([OctopusCall]), the range length ([RangeBucket]) and the outcome, and with nothing that identifies an account or a meter.
+/// The meters of the Octopus connector. The two timers show which Octopus API is slow, and how its time grows with the length of the time range that a call
+/// requests. Each timer is tagged with the API ([OctopusCall]), the range length ([RangeBucket]) and the outcome. The counter shows whether Octopus still
+/// serves its API at the address that the connector calls. No meter carries anything that identifies an account or a meter.
 ///
 /// - {@value #REQUEST_TIMER_NAME} times each HTTP exchange: each page, each attempt and each token request. It starts when the request headers are sent,
 ///   or when the exchange starts if they are never sent. It stops once the whole answer has arrived. The wait for a free connection, the parsing of the
@@ -25,11 +31,15 @@ import static com.google.common.base.Preconditions.checkNotNull;
 ///   {@value #IO_ERROR_OUTCOME} when no answer arrived.
 /// - {@value #CALL_TIMER_NAME} times each call of the connector's API, from the call until the future that it returns completes: every page, the token
 ///   request, every retry and the waits between retries. Its outcome is {@value #SUCCESS_OUTCOME} or {@value #FAILURE_OUTCOME}.
+/// - {@value #ADDRESS_CHECK_COUNTER_NAME} counts the checks of the API address, tagged with their [AddressCheckOutcome] alone. A move of the Octopus API
+///   to another address shows in this counter before any endpoint answers 410. Every outcome's counter is registered at construction. Each series
+///   therefore exists from start-up, at zero until that outcome first occurs.
 ///
 /// This class is the [EventListener.Factory] that times the requests of an HTTP client.
 final class OctopusApiMetrics implements EventListener.Factory {
     static final String REQUEST_TIMER_NAME = "octopus_api_request_seconds";
     static final String CALL_TIMER_NAME = "octopus_api_call_seconds";
+    static final String ADDRESS_CHECK_COUNTER_NAME = "octopus_api_address_checks_total";
     static final String CALL_TAG = "call";
     static final String WINDOW_TAG = "window";
     static final String OUTCOME_TAG = "outcome";
@@ -45,11 +55,21 @@ final class OctopusApiMetrics implements EventListener.Factory {
     private final ConcurrentMap<TimerKey, Timer> requestTimersByKey = new ConcurrentHashMap<>();
     // Approved concurrency: the threads that complete the futures of concurrent calls; the user approved this map with the plan for these meters.
     private final ConcurrentMap<TimerKey, Timer> callTimersByKey = new ConcurrentHashMap<>();
+    private final Map<AddressCheckOutcome, Counter> addressCheckCountersByOutcome;
 
     /// @param taskFailureReporter receives each failure of [#timeCall] to record a time
     public OctopusApiMetrics(MeterRegistry meterRegistry, TaskFailureReporter taskFailureReporter) {
         this.meterRegistry = checkNotNull(meterRegistry);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
+        addressCheckCountersByOutcome = Stream.of(AddressCheckOutcome.values())
+                                              .collect(Maps.<AddressCheckOutcome, AddressCheckOutcome, Counter>toImmutableEnumMap(
+                                                      identity(),
+                                                      outcome -> meterRegistry.counter(ADDRESS_CHECK_COUNTER_NAME, OUTCOME_TAG, outcome.tagValue())));
+    }
+
+    /// Counts one check of the API address that ended with `outcome`.
+    public void recordAddressCheck(AddressCheckOutcome outcome) {
+        addressCheckCountersByOutcome.get(outcome).increment();
     }
 
     /// Creates the listener that times the request of `call`.

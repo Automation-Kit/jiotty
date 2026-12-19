@@ -9,7 +9,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// same way.
 public final class UpstreamGoneException extends RuntimeException {
     /// @param message the failure's message, which must name the operation and the address that the upstream has withdrawn it from
-    /// @param cause   the failure carrying the upstream's response, such as an [HttpResponseException] with status 410
+    /// @param cause   the failure carrying the upstream's response, such as an [HttpResponseException] with status 410 or a redirection
     public UpstreamGoneException(String message, Throwable cause) {
         super(checkNotBlank(message), checkNotNull(cause));
     }

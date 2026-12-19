@@ -60,8 +60,12 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_GATEWAY_502;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.INTERNAL_SERVER_ERROR_500;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.MOVED_PERMANENTLY_301;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.NOT_FOUND_404;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.NO_CONTENT_204;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.PERMANENT_REDIRECT_308;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.bodyOf;
@@ -78,6 +82,7 @@ import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.MPA
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.READINGS_FIELD;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.START_AT_VARIABLE;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.TOKEN_FIELD;
+import static net.yudichev.jiotty.connector.octopusenergy.OctopusApiMetricsTest.assertOnlyAddressCheckOutcome;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -98,6 +103,15 @@ class OctopusEnergyImplTest {
                                                        {"errors": [{"message": "This API address has changed.",
                                                                     "extensions": {"errorType": "DOMAIN_MIGRATED", "newUrl": "https://api.example/v1/"}}]}
                                                        """;
+
+    /// A product of Octopus' product listing, with its `self` link as the one format argument.
+    private static final String PRODUCT_WITH_SELF_LINK = """
+                                                         {"code": "AGILE-24-10-01", "display_name": "Agile Octopus",
+                                                          "full_name": "Agile Octopus October 2024 v1",
+                                                          "available_from": "2024-10-01T00:00:00Z", "available_to": null,
+                                                          "brand": "OCTOPUS_ENERGY",
+                                                          "links": [{"href": "%s", "method": "GET", "rel": "self"}]}
+                                                         """;
 
     private static final Instant NOW = Instant.parse("2026-12-03T13:00:00Z");
     private static final String API_KEY = "sk_live_graphqlkey";
@@ -140,6 +154,9 @@ class OctopusEnergyImplTest {
     private final List<Request> requestLog = new ArrayList<>();
     private final RecordingUpstreamHealthHandler healthHandler = new RecordingUpstreamHealthHandler();
     private final RecordingRetryableOperationExecutor retryExecutor = new RecordingRetryableOperationExecutor();
+    private final ListenerBackedTaskExceptionHandlerRegistry taskFailureReporter = new ListenerBackedTaskExceptionHandlerRegistry();
+    /// The description of each failure that reached [#taskFailureReporter], oldest first.
+    private final List<String> taskFailureDescriptions = new ArrayList<>();
     private final ProgrammableClock clock = new ProgrammableClock();
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private OkHttpClient httpClient;
@@ -150,6 +167,7 @@ class OctopusEnergyImplTest {
     @BeforeEach
     void setUp() {
         clock.setTime(NOW);
+        taskFailureReporter.addExceptionHandler((description, _) -> taskFailureDescriptions.add(description));
         // Each call delivers a fake Response from `stubbedResponses` if the request URL is registered, or stays pending. Tests opt in to delivery by calling
         // `stubGet(url, json)`; interning/eviction tests leave the map empty and their futures never complete. A request to KrakenGraphQlCalls.GRAPHQL_URL
         // gets its response from answerGraphQl, which reads what stubGraphQl set. Every Request is also recorded in `requestLog` so tests can assert headers /
@@ -166,7 +184,7 @@ class OctopusEnergyImplTest {
         });
         octopusEnergy = new OctopusEnergyImpl(healthHandler,
                                               retryExecutor,
-                                              new ListenerBackedTaskExceptionHandlerRegistry(),
+                                              taskFailureReporter,
                                               clock,
                                               clock,
                                               meterRegistry) {
@@ -521,9 +539,9 @@ class OctopusEnergyImplTest {
 
     @Test
     void getMpanAndMeter_accountWithNoProperties_returnsEmptyList() {
-        stubGet(OctopusEnergyImpl.BASE_URL + "/accounts/A-EMPTY", """
-                                                                  {"properties": []}
-                                                                  """);
+        stubGet(OctopusEnergyImpl.accountUrl("A-EMPTY"), """
+                                                         {"properties": []}
+                                                         """);
 
         try (OctopusAccountService account = octopusEnergy.account("A-EMPTY", "sk_test_key")) {
             assertThat(account.getMpanAndMeter().join()).isEmpty();
@@ -1579,7 +1597,7 @@ class OctopusEnergyImplTest {
         }
 
         // The tags of a meter are exported with every sample, so an account number, an MPAN or a meter serial must never be one of them.
-        OctopusApiMetricsTest.assertMetersCarryOnlyTheCallWindowAndOutcomeTags(meterRegistry, 2);
+        OctopusApiMetricsTest.assertTimersCarryOnlyTheCallWindowAndOutcomeTags(meterRegistry, 2);
     }
 
     @Test
@@ -1596,6 +1614,219 @@ class OctopusEnergyImplTest {
         createdClient = client;
 
         assertThat(client.eventListenerFactory()).isSameAs(requestListenerFactory);
+    }
+
+    @Test
+    void createHttpClient_followsNoRedirect() {
+        var unstubbedOctopusEnergy = new OctopusEnergyImpl(healthHandler, retryExecutor, taskFailureReporter, clock, clock, meterRegistry);
+
+        OkHttpClient client = unstubbedOctopusEnergy.createHttpClient(_ -> EventListener.NONE);
+        createdClient = client;
+
+        assertThat(client.followRedirects()).isFalse();
+        assertThat(client.followSslRedirects()).isFalse();
+    }
+
+    @Test
+    void accountFetch_redirected_failsAsUpstreamGone_withoutTheBodyOrTheAccountId_andLeavesTheAuthStateTransient() {
+        stubError(ACCOUNT_URL, MOVED_PERMANENTLY_301, "{\"detail\":\"" + ACCOUNT_ID + " moved\"}");
+        List<AuthState> observedAuthStates = new ArrayList<>();
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, "sk_moved")) {
+            account.subscribeToAuthState(observedAuthStates::add);
+            assertThat(account.getAccount()).failsWithin(Duration.ZERO)
+                                            .withThrowableThat()
+                                            .satisfies(failure -> assertThat(getCausalChain(failure))
+                                                    .hasAtLeastOneElementOfType(UpstreamGoneException.class));
+        }
+        clock.tick();
+
+        assertThat(healthHandler.failures()).singleElement().satisfies(failure -> assertThat(failure)
+                .contains("Octopus answered 301 to " + OctopusEnergyImpl.ACCOUNT_OPERATION_NAME)
+                .doesNotContain(ACCOUNT_ID, "moved\""));
+        assertThat(observedAuthStates).last().isInstanceOf(AuthState.TransientFailure.class);
+    }
+
+    @Test
+    void accountUrl_endsInASlash() {
+        assertThat(OctopusEnergyImpl.accountUrl("A-1")).isEqualTo(OctopusEnergyImpl.BASE_URL + "/accounts/A-1/");
+    }
+
+    @Test
+    void tokenRequestRedirected_failsTheQueryAsUpstreamGone() {
+        stubGraphQl(TOKEN_FIELD, new GraphQlAnswer(PERMANENT_REDIRECT_308, ""));
+
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            CompletableFuture<List<CostedReading>> readings = account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+
+            assertThat(readings).failsWithin(Duration.ZERO)
+                                .withThrowableThat()
+                                .satisfies(failure -> assertThat(getCausalChain(failure)).hasAtLeastOneElementOfType(UpstreamGoneException.class));
+        }
+        clock.tick();
+
+        assertThat(healthHandler.failures()).anySatisfy(failure -> assertThat(failure).contains(
+                "Octopus answered 308 to " + OctopusEnergyImpl.TOKEN_OPERATION_NAME));
+    }
+
+    @Test
+    void addressCheck_isNotSentBeforeItsInitialDelay() {
+        clock.advanceTimeAndTick(OctopusEnergyImpl.ADDRESS_CHECK_INITIAL_DELAY.minusNanos(1));
+
+        assertThat(addressCheckRequests()).isEmpty();
+    }
+
+    @Test
+    void addressCheck_getsTheProductListingWithoutCredentials_andRunsAgainAfterItsPeriod() {
+        stubGet(OctopusEnergyImpl.PRODUCTS_URL, createProductListing(OctopusEnergyImpl.PRODUCTS_URL + "AGILE-24-10-01/"));
+
+        runAddressCheck();
+        assertThat(addressCheckRequests()).singleElement().satisfies(request -> {
+            assertThat(request.method()).isEqualTo("GET");
+            assertThat(request.header(AUTHORIZATION)).isNull();
+        });
+        clock.advanceTimeAndTick(OctopusEnergyImpl.ADDRESS_CHECK_PERIOD);
+
+        assertThat(addressCheckRequests()).hasSize(2);
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.MATCHES, 2);
+    }
+
+    @Test
+    void addressCheck_goesThroughTheRetryExecutor() {
+        runAddressCheck();
+
+        assertThat(retryExecutor.operationNames()).containsExactly(OctopusEnergyImpl.ADDRESS_CHECK_OPERATION_NAME);
+    }
+
+    @Test
+    void addressCheck_afterStop_isNotSent() {
+        octopusEnergy.stop();
+
+        runAddressCheck();
+
+        assertThat(addressCheckRequests()).isEmpty();
+    }
+
+    @Test
+    void addressCheck_everySelfLinkUnderTheApiAddress_countsMatches_andReportsNothing() {
+        stubGet(OctopusEnergyImpl.PRODUCTS_URL,
+                createProductListing(OctopusEnergyImpl.PRODUCTS_URL + "AGILE-24-10-01/", OctopusEnergyImpl.PRODUCTS_URL + "GO-VAR-22-10-14/"));
+
+        runAddressCheck();
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.MATCHES, 1);
+        assertThat(healthHandler.failures()).isEmpty();
+        assertThat(healthHandler.successCount()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://api.example/v1/products/AGILE-24-10-01/",
+            "http://api.oegb-kraken.energy/v1/products/AGILE-24-10-01/",
+            "https://api.oegb-kraken.energy:8443/v1/products/AGILE-24-10-01/",
+            "https://api.oegb-kraken.energy/v2/products/AGILE-24-10-01/",
+            "not a link"})
+    void addressCheck_aSelfLinkNotUnderTheApiAddress_countsDiffers_atInfo(String movedLink) {
+        stubGet(OctopusEnergyImpl.PRODUCTS_URL, createProductListing(OctopusEnergyImpl.PRODUCTS_URL + "GO-VAR-22-10-14/", movedLink));
+
+        try (LogCapture connectorLog = LogCapture.capture(OctopusEnergyImpl.class, Level.DEBUG)) {
+            runAddressCheck();
+
+            assertThat(connectorLog.lines()).extracting(LogCapture.CapturedLine::level).contains(Level.INFO).doesNotContain(Level.WARN, Level.ERROR);
+        }
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.DIFFERS, 1);
+        assertThat(healthHandler.failures()).isEmpty();
+    }
+
+    @Test
+    void addressCheck_linksOfAnotherRelation_areIgnored() {
+        stubGet(OctopusEnergyImpl.PRODUCTS_URL, """
+                                                {"count": 1, "next": null, "previous": null, "results": [
+                                                  {"code": "AGILE-24-10-01", "display_name": "Agile Octopus", "full_name": "Agile Octopus October 2024 v1",
+                                                   "available_from": "2024-10-01T00:00:00Z", "available_to": null, "brand": "OCTOPUS_ENERGY",
+                                                   "links": [{"href": "https://api.example/elsewhere/", "method": "GET", "rel": "related"},
+                                                             {"href": "%sAGILE-24-10-01/", "method": "GET", "rel": "self"}]}]}
+                                                """.formatted(OctopusEnergyImpl.PRODUCTS_URL));
+
+        runAddressCheck();
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.MATCHES, 1);
+    }
+
+    @Test
+    void addressCheck_noProductCarriesASelfLink_countsMissing() {
+        stubGet(OctopusEnergyImpl.PRODUCTS_URL, createProductListing());
+
+        runAddressCheck();
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.MISSING, 1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {GONE_410, MOVED_PERMANENTLY_301})
+    void addressCheck_listingMoved_countsMoved_logsTheAnswer_andReportsNothing(int status) {
+        stubError(OctopusEnergyImpl.PRODUCTS_URL, status, DOMAIN_MIGRATED_BODY);
+
+        try (LogCapture connectorLog = LogCapture.capture(OctopusEnergyImpl.class, Level.DEBUG)) {
+            runAddressCheck();
+
+            assertThat(connectorLog.lines()).anySatisfy(line -> {
+                assertThat(line.level()).isEqualTo(Level.INFO);
+                assertThat(line.message()).contains("https://api.example/v1/");
+            });
+        }
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.MOVED, 1);
+        assertThat(healthHandler.failures()).isEmpty();
+    }
+
+    @Test
+    void addressCheck_serverError_countsFailed_andReportsNothing() {
+        stubError(OctopusEnergyImpl.PRODUCTS_URL, INTERNAL_SERVER_ERROR_500, "{\"detail\":\"server error\"}");
+
+        runAddressCheck();
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.FAILED, 1);
+        assertThat(healthHandler.failures()).isEmpty();
+        assertThat(taskFailureDescriptions).isEmpty();
+    }
+
+    @Test
+    void addressCheck_ioFailure_countsFailed_andReportsNothing() {
+        lenient().doAnswer(invocation -> createFailingCall(invocation.getArgument(0))).when(httpClient).newCall(any());
+
+        runAddressCheck();
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.FAILED, 1);
+        assertThat(healthHandler.failures()).isEmpty();
+        assertThat(taskFailureDescriptions).isEmpty();
+    }
+
+    @Test
+    void addressCheck_failureThatIsNeitherAnAnswerNorAnIoFailure_countsFailed_andGoesToTheTaskFailureReporter() {
+        // A 204 answer to the listing fails the read with neither an HTTP error nor an I/O failure, which stands in here for the failure of a bug.
+        stubError(OctopusEnergyImpl.PRODUCTS_URL, NO_CONTENT_204, "");
+
+        runAddressCheck();
+
+        assertOnlyAddressCheckOutcome(meterRegistry, AddressCheckOutcome.FAILED, 1);
+        assertThat(taskFailureDescriptions).containsExactly(OctopusEnergyImpl.ADDRESS_CHECK_OPERATION_NAME);
+        assertThat(healthHandler.failures()).isEmpty();
+    }
+
+    /// Runs the first check of the API address by advancing the clock to the time of that check.
+    private void runAddressCheck() {
+        clock.advanceTimeAndTick(OctopusEnergyImpl.ADDRESS_CHECK_INITIAL_DELAY);
+    }
+
+    private List<Request> addressCheckRequests() {
+        return requestLog.stream().filter(request -> request.url().toString().equals(OctopusEnergyImpl.PRODUCTS_URL)).toList();
+    }
+
+    /// @param selfLinks the `self` link of each product of the listing, one product per link
+    private static String createProductListing(String... selfLinks) {
+        return """
+               {"count": %d, "next": null, "previous": null, "results": [%s]}
+               """.formatted(selfLinks.length, Arrays.stream(selfLinks).map(PRODUCT_WITH_SELF_LINK::formatted).collect(joining(", ")));
     }
 
     @Test
