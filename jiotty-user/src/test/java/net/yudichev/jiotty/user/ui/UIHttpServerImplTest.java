@@ -1,7 +1,7 @@
 package net.yudichev.jiotty.user.ui;
 
-import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletOutputStream;
@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -41,6 +42,7 @@ import java.util.concurrent.CompletableFuture;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
+import static net.yudichev.jiotty.common.metrics.PrometheusRegistries.createPrometheusRegistry;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.NOT_FOUND_404;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,7 +63,7 @@ class UIHttpServerImplTest {
     /// A deadlock safety net for the cross-thread assertions, not a poll interval — the outcomes below arrive within one idle timeout or not at all.
     private static final Duration ASSERTION_TIMEOUT = Duration.ofSeconds(30);
 
-    private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
+    private MeterRegistry meterRegistry = new SimpleMeterRegistry();
     @Mock
     private UIRequestAuthoriser requestAuthoriser;
     @Mock
@@ -200,12 +202,7 @@ class UIHttpServerImplTest {
     /// The test awaits the meter, because the timer can still be unregistered when the request returns.
     @Test
     void unhandledRootPath_taggedAsUnmatched() {
-        var ttfbTimerRegistered = new CompletableFuture<Meter>();
-        meterRegistry.config().onMeterAdded(meter -> {
-            if (UIHttpServerImpl.TTFB_TIMER.equals(meter.getId().getName())) {
-                ttfbTimerRegistered.complete(meter);
-            }
-        });
+        CompletableFuture<Timer> ttfbTimerRegistered = nextRegistrationOf(UIHttpServerImpl.TTFB_TIMER);
 
         sendGet("/favicon.ico");
 
@@ -215,6 +212,33 @@ class UIHttpServerImplTest {
                 .succeedsWithin(ASSERTION_TIMEOUT)
                 .extracting(meter -> meter.getId().getTag("path"))
                 .isEqualTo(UIHttpServerImpl.UNMATCHED_PATH);
+    }
+
+    /// Awaits the meter, because the request's completion listener registers [UIHttpServerImpl#TOTAL_TIMER] after the client already holds the body.
+    @ParameterizedTest
+    @ValueSource(strings = {UIHttpServerImpl.TTFB_TIMER, UIHttpServerImpl.TOTAL_TIMER})
+    void requestTimers_publishHistogramBuckets(String timerName) {
+        meterRegistry = createPrometheusRegistry();
+        CompletableFuture<Timer> timerRegistered = nextRegistrationOf(timerName);
+        restartServerWith();
+
+        sendGet("/ui/style.css");
+
+        assertThat(timerRegistered).succeedsWithin(ASSERTION_TIMEOUT)
+                                   .satisfies(timer -> assertThat(timer.takeSnapshot().histogramCounts()).isNotEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GET, GET", "DELETE, DELETE", "ANYTHING, " + UIHttpServerImpl.OTHER_METHOD})
+    void methodTag_isOtherForAMethodOutsideTheTaggedSet(String method, String expectedTag) {
+        CompletableFuture<Timer> ttfbTimerRegistered = nextRegistrationOf(UIHttpServerImpl.TTFB_TIMER);
+
+        sendRequest(method, "/favicon.ico");
+
+        assertThat(ttfbTimerRegistered)
+                .succeedsWithin(ASSERTION_TIMEOUT)
+                .extracting(timer -> timer.getId().getTag("method"))
+                .isEqualTo(expectedTag);
     }
 
     @Test
@@ -293,6 +317,17 @@ class UIHttpServerImplTest {
         assertThat(writeOutcome).as("the stalled response must be aborted rather than left holding the request")
                                 .succeedsWithin(ASSERTION_TIMEOUT)
                                 .isInstanceOf(IOException.class);
+    }
+
+    /// @return a future that completes with the first timer named `timerName` that is registered in [#meterRegistry] after this call
+    private CompletableFuture<Timer> nextRegistrationOf(String timerName) {
+        var timerRegistered = new CompletableFuture<Timer>();
+        meterRegistry.config().onMeterAdded(meter -> {
+            if (timerName.equals(meter.getId().getName())) {
+                timerRegistered.complete((Timer) meter);
+            }
+        });
+        return timerRegistered;
     }
 
     private Set<ServletMount> defaultMounts() {

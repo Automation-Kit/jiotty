@@ -1,10 +1,12 @@
 package net.yudichev.jiotty.common.graph.server;
 
 import com.google.common.annotations.VisibleForTesting;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.app.PanicHandler;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.graph.GraphMetrics;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -21,12 +23,15 @@ public abstract class BasePanicPassingGraphBasedServer extends BaseGraphBasedSer
 
     private final ApplicationLifecycleControl ownerLifecycleControl;
 
+    /// @param meterRegistry         receives the [GraphMetrics] of this server's graphs. The `graph` tag of the timers is the simple name of this server's
+    ///                              class.
     /// @param ownerLifecycleControl the control of the application that owns this server
     protected BasePanicPassingGraphBasedServer(Provider<SchedulingExecutor> executorProvider,
                                                CurrentDateTimeProvider timeProvider,
                                                DoubleSupplier backoffRng,
+                                               MeterRegistry meterRegistry,
                                                ApplicationLifecycleControl ownerLifecycleControl) {
-        super(executorProvider, timeProvider, backoffRng);
+        super(executorProvider, timeProvider, backoffRng, meterRegistry);
         this.ownerLifecycleControl = checkNotNull(ownerLifecycleControl);
     }
 

@@ -108,13 +108,15 @@ final class OctopusApiMetrics implements EventListener.Factory {
 
     // Approved concurrency: reads the two maps above, on the threads that they name.
     private Timer timer(ConcurrentMap<TimerKey, Timer> timersByKey, String name, TimerKey key) {
-        return timersByKey.computeIfAbsent(key, _ -> meterRegistry.timer(name,
-                                                                         CALL_TAG,
-                                                                         key.call().tagValue(),
-                                                                         WINDOW_TAG,
-                                                                         key.window().tagValue(),
-                                                                         OUTCOME_TAG,
-                                                                         key.outcome()));
+        return timersByKey.computeIfAbsent(key, _ -> Timer.builder(name)
+                                                          .tags(CALL_TAG,
+                                                                key.call().tagValue(),
+                                                                WINDOW_TAG,
+                                                                key.window().tagValue(),
+                                                                OUTCOME_TAG,
+                                                                key.outcome())
+                                                          .publishPercentileHistogram()
+                                                          .register(meterRegistry));
     }
 
     private record TimerKey(OctopusCall call, RangeBucket window, String outcome) {}

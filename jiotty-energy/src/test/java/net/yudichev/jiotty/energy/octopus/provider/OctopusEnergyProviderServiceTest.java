@@ -10,6 +10,7 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.inject.Bindings.Rng;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.connector.octopusenergy.AccountProperty;
@@ -1516,6 +1517,7 @@ class OctopusEnergyProviderServiceTest {
                 () -> serviceExecutor,
                 clock,
                 () -> RNG_VALUE,
+                new NoopMeterRegistry(),
                 octopusEnergy,
                 () -> octopusEnergy.account(ACCOUNT_ID, API_KEY),
                 forwardWindow,

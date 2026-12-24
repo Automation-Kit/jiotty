@@ -4,6 +4,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.inject.assistedinject.Assisted;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -71,12 +72,13 @@ public final class OctopusAgilePriceServiceImpl extends BaseOctopusTariffPriceSe
     public OctopusAgilePriceServiceImpl(@ExecutorProvider Provider<SchedulingExecutor> executorProvider,
                                         CurrentDateTimeProvider timeProvider,
                                         @Rng DoubleSupplier backoffRng,
+                                        MeterRegistry meterRegistry,
                                         TimeSeriesCache cache,
                                         TaskFailureReporter taskFailureReporter,
                                         @Assisted OctopusRegionService regionService,
                                         @Assisted("productCode") String productCode,
                                         @Assisted("tariffCode") String tariffCode) {
-        super(executorProvider, timeProvider, backoffRng, taskFailureReporter, tariffCode);
+        super(executorProvider, timeProvider, backoffRng, meterRegistry, taskFailureReporter, tariffCode);
         this.cache = checkNotNull(cache);
         this.regionService = checkNotNull(regionService);
         this.productCode = checkNotNull(productCode);

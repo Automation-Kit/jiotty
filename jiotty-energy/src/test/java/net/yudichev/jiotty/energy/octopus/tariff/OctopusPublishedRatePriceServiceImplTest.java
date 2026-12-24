@@ -2,6 +2,7 @@ package net.yudichev.jiotty.energy.octopus.tariff;
 
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
 import net.yudichev.jiotty.energy.EnergyPriceService;
@@ -60,6 +61,7 @@ class OctopusPublishedRatePriceServiceImplTest {
         service = new OctopusPublishedRatePriceServiceImpl(() -> executor,
                                                            clock,
                                                            () -> 0.5,
+                                                           new NoopMeterRegistry(),
                                                            FORWARD_WINDOW,
                                                            taskFailureRegistry,
                                                            regionService,
@@ -82,6 +84,7 @@ class OctopusPublishedRatePriceServiceImplTest {
         assertThatThrownBy(() -> new OctopusPublishedRatePriceServiceImpl(() -> executor,
                                                                           clock,
                                                                           () -> 0.5,
+                                                                          new NoopMeterRegistry(),
                                                                           Duration.ZERO,
                                                                           taskFailureRegistry,
                                                                           regionService,

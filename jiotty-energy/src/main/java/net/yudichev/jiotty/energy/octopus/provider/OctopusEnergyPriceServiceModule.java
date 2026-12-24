@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.energy.octopus.provider;
 
 import com.google.inject.assistedinject.FactoryModuleBuilder;
+import io.micrometer.core.instrument.MeterRegistry;
 import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ExecutorProviderModule;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -36,7 +37,8 @@ import static net.yudichev.jiotty.energy.octopus.Bindings.ExecutorProvider;
 import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 
 /// Exposes an [EnergyProviderService] that serves the prices and account details of one Octopus account. Requires [OctopusTariffPriceServiceRegistry] and
-/// [PriceForecastServiceRegistry] (plus [OctopusEnergy], [CurrentDateTimeProvider] and a [Rng] [DoubleSupplier]) to be present in the parent injector.
+/// [PriceForecastServiceRegistry] (plus [OctopusEnergy], [CurrentDateTimeProvider], [MeterRegistry] and a [Rng] [DoubleSupplier]) to be present in the
+/// parent injector.
 public final class OctopusEnergyPriceServiceModule extends BaseExposedKeyModule<EnergyProviderService> {
     private final @Nullable BindingSpec<String> octopusApiKeySpec;
     private final @Nullable BindingSpec<String> octopusAccountIdSpec;

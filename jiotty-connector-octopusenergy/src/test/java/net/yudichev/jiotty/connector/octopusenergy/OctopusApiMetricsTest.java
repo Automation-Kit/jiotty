@@ -32,6 +32,7 @@ import java.util.stream.Stream;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
 import static java.util.concurrent.TimeUnit.SECONDS;
+import static net.yudichev.jiotty.common.metrics.PrometheusRegistries.createPrometheusRegistry;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -206,6 +207,20 @@ class OctopusApiMetricsTest {
         apiMetrics.timeCall(() -> completedFuture("answer"), TAG);
 
         assertTimersCarryOnlyTheCallWindowAndOutcomeTags(meterRegistry, 2);
+    }
+
+    @Test
+    void timers_publishHistogramBuckets() {
+        MeterRegistry prometheusRegistry = createPrometheusRegistry();
+        apiMetrics = new OctopusApiMetrics(prometheusRegistry, taskFailureReporter);
+
+        EventListener listener = createListener();
+        listener.callStart(call);
+        listener.callFailed(call, new IOException("connection refused"));
+        apiMetrics.timeCall(() -> completedFuture("answer"), TAG);
+
+        assertThat(Stream.of(OctopusApiMetrics.REQUEST_TIMER_NAME, OctopusApiMetrics.CALL_TIMER_NAME))
+                .allSatisfy(name -> assertThat(prometheusRegistry.get(name).timer().takeSnapshot().histogramCounts()).isNotEmpty());
     }
 
     @Test

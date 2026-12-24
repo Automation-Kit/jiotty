@@ -33,7 +33,9 @@ public final class LogCapture implements AutoCloseable {
         appender = new CapturingAppender(lines);
         appender.start();
         var loggerConfig = new LoggerConfig(loggerName, level, false);
-        loggerConfig.addAppender(appender, null, null);
+        // LoggerConfig.log() does not check the level. A thread that passed the logger's own check before this capture started can still send a line below
+        // `level`, and the appender's level drops that line.
+        loggerConfig.addAppender(appender, level, null);
         loggerContext.getConfiguration().addLogger(loggerName, loggerConfig);
         loggerContext.updateLoggers();
     }

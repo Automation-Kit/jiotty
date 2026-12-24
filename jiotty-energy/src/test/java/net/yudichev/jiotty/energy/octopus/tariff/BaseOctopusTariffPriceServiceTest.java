@@ -3,6 +3,7 @@ package net.yudichev.jiotty.energy.octopus.tariff;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.energy.EnergyPriceService;
 import net.yudichev.jiotty.energy.PriceResult;
 import net.yudichev.jiotty.energy.Prices;
@@ -61,6 +62,11 @@ class BaseOctopusTariffPriceServiceTest {
             service.stop();
             clock.tick();
         }
+    }
+
+    @Test
+    void name_carriesTheTariffCode() {
+        assertThat(service.name()).isEqualTo("TestTariffPriceService " + TARIFF_CODE);
     }
 
     @Test
@@ -145,7 +151,7 @@ class BaseOctopusTariffPriceServiceTest {
 
         TestTariffPriceService(SchedulingExecutor executor) {
             checkNotNull(executor);
-            super(() -> executor, clock, () -> 0.5, taskFailureRegistry, TARIFF_CODE);
+            super(() -> executor, clock, () -> 0.5, new NoopMeterRegistry(), taskFailureRegistry, TARIFF_CODE);
         }
 
         @Override

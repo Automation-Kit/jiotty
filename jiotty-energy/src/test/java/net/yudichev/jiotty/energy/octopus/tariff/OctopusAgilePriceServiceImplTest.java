@@ -3,6 +3,7 @@ package net.yudichev.jiotty.energy.octopus.tariff;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
 import net.yudichev.jiotty.connector.octopusenergy.StandardUnitRate;
@@ -59,6 +60,7 @@ class OctopusAgilePriceServiceImplTest {
         service = new OctopusAgilePriceServiceImpl(() -> executor,
                                                    clock,
                                                    () -> 0.5,
+                                                   new NoopMeterRegistry(),
                                                    cache,
                                                    new ListenerBackedTaskExceptionHandlerRegistry(),
                                                    regionService,

@@ -3,6 +3,7 @@ package net.yudichev.jiotty.energy.octopus.tariff;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.inject.assistedinject.Assisted;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
@@ -75,13 +76,14 @@ public final class OctopusPublishedRatePriceServiceImpl extends BaseOctopusTarif
     public OctopusPublishedRatePriceServiceImpl(@ExecutorProvider Provider<SchedulingExecutor> executorProvider,
                                                 CurrentDateTimeProvider timeProvider,
                                                 @Rng DoubleSupplier backoffRng,
+                                                MeterRegistry meterRegistry,
                                                 @ForwardWindow Duration forwardWindow,
                                                 TaskFailureReporter taskFailureReporter,
                                                 @Assisted OctopusRegionService regionService,
                                                 @Assisted RateSchedule rateSchedule,
                                                 @Assisted("productCode") String productCode,
                                                 @Assisted("tariffCode") String tariffCode) {
-        super(executorProvider, timeProvider, backoffRng, taskFailureReporter, tariffCode);
+        super(executorProvider, timeProvider, backoffRng, meterRegistry, taskFailureReporter, tariffCode);
         checkArgument(forwardWindow.isPositive(), "forwardWindow must be positive: %s", forwardWindow);
         this.forwardWindow = forwardWindow;
         this.regionService = checkNotNull(regionService);

@@ -36,12 +36,16 @@ import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
+import static net.yudichev.jiotty.common.metrics.PrometheusRegistries.createPrometheusRegistry;
 import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.CONFLICT_409;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.TOO_MANY_REQUESTS_429;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
+import static net.yudichev.jiotty.user.ui.AuthenticatedUIRequestAuthoriser.OUTCOME_AUTHENTICATED;
+import static net.yudichev.jiotty.user.ui.AuthenticatedUIRequestAuthoriser.OUTCOME_MISSING_TOKEN;
+import static net.yudichev.jiotty.user.ui.AuthenticatedUIRequestAuthoriser.OUTCOME_REJECTED;
 import static net.yudichev.jiotty.user.ui.PreAuthAdmissionControl.Outcome.ADMITTED;
 import static net.yudichev.jiotty.user.ui.PreAuthAdmissionControl.Outcome.VERIFY_SATURATED;
 import static net.yudichev.jiotty.user.ui.UserTokenAuthoriser.TokenNotAuthenticated.Reason;
@@ -314,7 +318,7 @@ class AuthenticatedUIRequestAuthoriserTest {
         tokenStateHandler.get().accept(new UserTokenAuthoriser.TokenAuthenticated(PROFILE, new FakeUIServer(), Optional.empty()));
 
         assertThat(asyncContext.dispatches()).isZero();
-        assertThat(authoriseTimer(AuthenticatedUIRequestAuthoriser.OUTCOME_AUTHENTICATED)).isNotNull().returns(0L, Timer::count);
+        assertThat(authoriseTimer(OUTCOME_AUTHENTICATED)).isNotNull().returns(0L, Timer::count);
     }
 
     /// Anything that is not a non-blank `Bearer <token>` is treated as no token at all, so it is refused before any verification work.
@@ -330,10 +334,21 @@ class AuthenticatedUIRequestAuthoriserTest {
         verify(response).setStatus(UNAUTHORIZED_401);
         verify(userTokenAuthoriser, never()).deliverTokenStateTo(anyString(), any());
         assertThat(responseOutput.output()).contains(Reason.INVALID.name()).contains(AuthenticatedUIRequestAuthoriser.MISSING_TOKEN_MESSAGE);
-        assertThat(authoriseTimer(AuthenticatedUIRequestAuthoriser.OUTCOME_MISSING_TOKEN))
+        assertThat(authoriseTimer(OUTCOME_MISSING_TOKEN))
                 .as("ui_authorise_seconds is tagged outcome=missing_token when no bearer token is present")
                 .isNotNull()
                 .returns(1L, Timer::count);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {OUTCOME_MISSING_TOKEN, OUTCOME_AUTHENTICATED, OUTCOME_REJECTED})
+    void authoriseTimer_publishesHistogramBuckets(String outcome) {
+        meterRegistry = createPrometheusRegistry();
+
+        admissionControlWith(1000.0, 1);
+
+        assertThat(authoriseTimer(outcome)).isNotNull()
+                                           .satisfies(timer -> assertThat(timer.takeSnapshot().histogramCounts()).isNotEmpty());
     }
 
     @ParameterizedTest
@@ -353,7 +368,7 @@ class AuthenticatedUIRequestAuthoriserTest {
         assertThat(asyncContext.completions()).isEqualTo(1);
         verify(response).setStatus(expectedStatus(reason));
         assertThat(responseOutput.output()).contains(reason.name()).contains("failure");
-        assertThat(authoriseTimer(AuthenticatedUIRequestAuthoriser.OUTCOME_REJECTED))
+        assertThat(authoriseTimer(OUTCOME_REJECTED))
                 .as("ui_authorise_seconds is tagged outcome=rejected when the token is not authenticated")
                 .isNotNull()
                 .returns(1L, Timer::count);
@@ -379,7 +394,7 @@ class AuthenticatedUIRequestAuthoriserTest {
 
         assertThat(asyncContext.dispatches()).isEqualTo(1);
         assertThat(RequestContextFilter.requestContext(request).uiServerRuntime()).isSameAs(uiServer);
-        assertThat(authoriseTimer(AuthenticatedUIRequestAuthoriser.OUTCOME_AUTHENTICATED))
+        assertThat(authoriseTimer(OUTCOME_AUTHENTICATED))
                 .as("ui_authorise_seconds is tagged outcome=authenticated on the success path")
                 .isNotNull()
                 .returns(1L, Timer::count);

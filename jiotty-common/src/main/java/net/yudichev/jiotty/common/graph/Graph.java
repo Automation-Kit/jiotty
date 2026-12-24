@@ -1,13 +1,17 @@
 package net.yudichev.jiotty.common.graph;
 
+import com.google.common.annotations.VisibleForTesting;
+import io.micrometer.core.instrument.Timer;
 import net.yudichev.jiotty.common.lang.BaseIdempotentCloseable;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.ThreadContext;
 import org.jspecify.annotations.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -23,15 +27,24 @@ import java.util.function.Consumer;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
 public class Graph extends BaseIdempotentCloseable {
     private static final Logger logger = LogManager.getLogger(Graph.class);
+
+    /// A wave that takes at least this long is logged at INFO with the wave's slowest nodes.
+    @VisibleForTesting
+    static final Duration SLOW_WAVE_THRESHOLD = Duration.ofMillis(500);
+
+    private static final Comparator<NodeState> SLOWEST_IN_LAST_WAVE_FIRST = Comparator.comparingLong(NodeState::nanosInLastWave).reversed();
 
     private final TreeSet<NodeState> nodesPendingTrigger = new TreeSet<>(Comparator.comparing(NodeState::rank).thenComparing(NodeState::id));
     private final List<NodeState> nodesTriggeredInWave = new ArrayList<>();
     private final IdentityHashMap<Node, NodeState> statesByNode = new IdentityHashMap<>();
     private final List<NodeState> statesInRegistrationOrder = new ArrayList<>();
+    private final String name;
     private final CurrentDateTimeProvider timeProvider;
+    private final GraphMetrics metrics;
     private final Consumer<RuntimeException> exceptionHandler;
     private final Set<NodeState> nodesNeedingReRanking = new HashSet<>();
     private final AtomicReference<Thread> callerThread = new AtomicReference<>();
@@ -40,15 +53,25 @@ public class Graph extends BaseIdempotentCloseable {
     private @Nullable Instant lastWaveTime;
     private int waveId;
 
+    /// Creates a graph that records no metrics.
     public Graph(CurrentDateTimeProvider timeProvider, Consumer<RuntimeException> exceptionHandler) {
+        this("graph", timeProvider, new GraphMetrics(new NoopMeterRegistry(), "graph"), exceptionHandler);
+    }
+
+    /// @param name identifies this graph in the log, among the graphs that run on the same thread
+    public Graph(String name, CurrentDateTimeProvider timeProvider, GraphMetrics metrics, Consumer<RuntimeException> exceptionHandler) {
+        this.name = checkNotNull(name);
         this.timeProvider = checkNotNull(timeProvider);
+        this.metrics = checkNotNull(metrics);
         this.exceptionHandler = checkNotNull(exceptionHandler);
     }
 
     /// Registers `node` and calls [NodeContext#triggerInNextWave()] for `node`, so that the next wave calls [Node#wave()] on `node` whether or not a parent
     /// of `node` has changed. Closing this graph closes the registered nodes in reverse registration order.
     ///
-    /// @param <T> the type of `node`, and of the node that this method returns
+    /// @param <T>  the type of `node`, and of the node that this method returns
+    /// @param name the name of `node` in the log, and a metric tag; must come from a fixed set, must not contain an id or personal data, and must not be
+    ///             {@value GraphMetrics#RECORD_STATE}
     public <T extends Node> T registerNode(String name, T node) {
         checkState(!isClosed(), "Closed");
         assertCallingThreadConsistent();
@@ -108,6 +131,8 @@ public class Graph extends BaseIdempotentCloseable {
         assert setWaveIdInMdc();
         waveTime = lastWaveTime = timeProvider.currentInstant();
         NodeState currentNode = nodesPendingTrigger.first();
+        long startNanos = timeProvider.nanoTime();
+        long lastReadingNanos = startNanos;
         try {
             do {
                 nodesTriggeredInWave.add(currentNode);
@@ -117,9 +142,21 @@ public class Graph extends BaseIdempotentCloseable {
                     // mark all children as pending trigger
                     currentNode.children.forEach(NodeState::triggerInNextWave);
                 }
+                long nanoTime = timeProvider.nanoTime();
+                currentNode.nanosInLastWave = nanoTime - lastReadingNanos;
+                lastReadingNanos = nanoTime;
                 currentNode = nodesPendingTrigger.higher(currentNode);
             } while (currentNode != null);
-            nodesTriggeredInWave.forEach(nodeState -> nodeState.node.afterWave());
+            for (NodeState nodeState : nodesTriggeredInWave) {
+                nodeState.node.afterWave();
+                long nanoTime = timeProvider.nanoTime();
+                nodeState.nanosInLastWave += nanoTime - lastReadingNanos;
+                lastReadingNanos = nanoTime;
+            }
+            // A node can panic the graph without throwing, which closes this graph and clears nodesTriggeredInWave.
+            if (!isClosedPlain()) {
+                recordWaveDuration(lastReadingNanos - startNanos);
+            }
         } catch (RuntimeException e) {
             try {
                 exceptionHandler.accept(e);
@@ -146,6 +183,32 @@ public class Graph extends BaseIdempotentCloseable {
         boolean justAssignedThread = callerThread.compareAndSet(null, currentThread);
         assert justAssignedThread || callerThread.getOpaque() == currentThread
                 : "graph called on multiple threads: " + callerThread.getOpaque() + " and " + currentThread;
+    }
+
+    private void recordWaveDuration(long waveNanos) {
+        for (NodeState nodeState : nodesTriggeredInWave) {
+            nodeState.timer.record(nodeState.nanosInLastWave, NANOSECONDS);
+        }
+        metrics.waveTimer().record(waveNanos, NANOSECONDS);
+        if (waveNanos >= SLOW_WAVE_THRESHOLD.toNanos()) {
+            logSlowWave(waveNanos);
+        }
+    }
+
+    private void logSlowWave(long waveNanos) {
+        // nodesTriggeredInWave stays in execution order for the log line that ends the wave
+        List<NodeState> nodesByDuration = new ArrayList<>(nodesTriggeredInWave);
+        nodesByDuration.sort(SLOWEST_IN_LAST_WAVE_FIRST);
+        var slowestNodes = new StringBuilder(128);
+        int slowestNodeCount = Math.min(3, nodesByDuration.size());
+        for (int i = 0; i < slowestNodeCount; i++) {
+            if (i > 0) {
+                slowestNodes.append(", ");
+            }
+            NodeState nodeState = nodesByDuration.get(i);
+            slowestNodes.append(nodeState.name).append(' ').append(NANOSECONDS.toMillis(nodeState.nanosInLastWave)).append(" ms");
+        }
+        logger.info("[{}] Slow wave {}: {} ms, slowest nodes: {}", name, waveId, NANOSECONDS.toMillis(waveNanos), slowestNodes);
     }
 
     private boolean setWaveIdInMdc() {
@@ -201,13 +264,17 @@ public class Graph extends BaseIdempotentCloseable {
         private final String name;
         private final Node node;
         private final int id;
+        private final Timer timer;
+        /// How long [Node#wave()] and [Node#afterWave()] took together in the most recent wave in which this node ran.
+        private long nanosInLastWave;
         /// @implSpec negative -> non-final in process of computing, 0 - invalid and needs re-ranking, positive - final ranked
         private int rank = 1; // node that jas just been created has a rank of 1 (as no parents)
 
         public NodeState(String name, Node node) {
-            this.name = name;
-            this.node = node;
+            this.name = checkNotNull(name);
+            this.node = checkNotNull(node);
             id = nodeIdGenerator++;
+            timer = metrics.nodeTimer(name);
         }
 
         public void initialise() {
@@ -256,6 +323,10 @@ public class Graph extends BaseIdempotentCloseable {
 
         public int id() {
             return id;
+        }
+
+        public long nanosInLastWave() {
+            return nanosInLastWave;
         }
 
         @Override

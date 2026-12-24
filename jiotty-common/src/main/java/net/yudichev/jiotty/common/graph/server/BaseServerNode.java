@@ -31,6 +31,8 @@ public abstract class BaseServerNode extends BaseNode implements ServerNode {
         triggerTaskName = name + " trigger";
     }
 
+    /// @param name the name of this node in the log, and a metric tag; must come from a fixed set, must not contain an id or personal data, and must not be
+    ///             `recordState`
     protected BaseServerNode(GraphRunner runner, String name) {
         this.runner = checkNotNull(runner);
         this.name = checkNotNull(name);

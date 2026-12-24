@@ -3,6 +3,7 @@ package net.yudichev.jiotty.common.graph.server;
 import net.yudichev.jiotty.common.app.RecordingApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.RejectingSchedulingExecutor;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,7 +88,7 @@ class BasePanicPassingGraphBasedServerTest {
         int createNodesCount;
 
         TestServer() {
-            super(() -> executor, clock, () -> 0.5, ownerLifecycleControl);
+            super(() -> executor, clock, () -> 0.5, new NoopMeterRegistry(), ownerLifecycleControl);
         }
 
         GraphRunner runner() {

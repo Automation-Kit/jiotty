@@ -1,12 +1,18 @@
 package net.yudichev.jiotty.common.graph;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
+import net.yudichev.jiotty.common.testutil.LogCapture;
+import org.apache.logging.log4j.Level;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -20,13 +26,20 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+import static net.yudichev.jiotty.common.graph.GraphTimers.assertRecorded;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class GraphTest {
+    private static final String GRAPH = "TestServer";
+
+    private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final Map<String, TestNode> nodesToTriggerByTriggeringNodeName = new HashMap<>();
     private final Map<String, TestNode> nodesToTriggerWithParentsByTriggeringNodeName = new HashMap<>();
     private final List<String> triggeredNodes = new ArrayList<>();
@@ -47,7 +60,7 @@ class GraphTest {
     void setUp() {
         clock = new ProgrammableClock();
         clock.advanceTimeAndTick(Duration.ofMinutes(5));
-        graph = new Graph(clock, exceptionHandler);
+        graph = new Graph("server-1", clock, new GraphMetrics(meterRegistry, GRAPH), exceptionHandler);
     }
 
     static void generatePermutations(List<Integer> current, Set<Integer> remaining, List<List<Integer>> result) {
@@ -294,6 +307,101 @@ class GraphTest {
         assertThat(closedNodes).containsExactly("5", "4", "3", "2", "1");
     }
 
+    @Test
+    void wave_recordsTheWaveAndAfterWaveTimeOfEachNode_andTheirSumAsTheWaveTime() {
+        graph.registerNode("a", new TimedNode(Duration.ofMillis(3), Duration.ofMillis(4)));
+        graph.registerNode("b", new TimedNode(Duration.ofMillis(10), Duration.ofMillis(20)));
+
+        graph.runWaves();
+
+        assertRecorded(GraphTimers.nodeTimer(meterRegistry, GRAPH, "a"), 1, 7);
+        assertRecorded(GraphTimers.nodeTimer(meterRegistry, GRAPH, "b"), 1, 30);
+        assertRecorded(GraphTimers.waveTimer(meterRegistry, GRAPH), 1, 37);
+    }
+
+    @Test
+    void wave_recordsNothingForANodeThatWasNotTriggered() {
+        TimedNode nodeA = graph.registerNode("a", new TimedNode(Duration.ofMillis(3), Duration.ZERO));
+        graph.registerNode("b", new TimedNode(Duration.ofMillis(10), Duration.ZERO));
+        graph.runWaves();
+
+        nodeA.trigger();
+        graph.runWaves();
+
+        assertRecorded(GraphTimers.nodeTimer(meterRegistry, GRAPH, "a"), 2, 6);
+        assertRecorded(GraphTimers.nodeTimer(meterRegistry, GRAPH, "b"), 1, 10);
+        assertRecorded(GraphTimers.waveTimer(meterRegistry, GRAPH), 2, 16);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void waveThatThrows_recordsNothing(boolean inAfterWave) {
+        graph.registerNode("a", new TimedNode(Duration.ofMillis(3), Duration.ZERO));
+        TimedNode failingNode = graph.registerNode("b", new TimedNode(Duration.ofMillis(10), Duration.ZERO));
+        Runnable failingAction = () -> {
+            throw new IllegalStateException("node failed");
+        };
+        if (inAfterWave) {
+            failingNode.afterWaveAction = failingAction;
+        } else {
+            failingNode.waveAction = failingAction;
+        }
+
+        graph.runWaves();
+
+        verify(exceptionHandler).accept(any(IllegalStateException.class));
+        assertNothingRecorded("a", "b");
+    }
+
+    @Test
+    void waveInWhichANodeClosesTheGraph_recordsNothing() {
+        TimedNode closingNode = graph.registerNode("a", new TimedNode(Duration.ofMillis(3), Duration.ZERO));
+        closingNode.waveAction = graph::close;
+
+        graph.wave();
+
+        assertNothingRecorded("a");
+        verifyNoInteractions(exceptionHandler);
+    }
+
+    @Test
+    void slowWave_logsTheGraphAndItsThreeSlowestNodes() {
+        graph.registerNode("ReadyBy", new TimedNode(Duration.ofMillis(40), Duration.ZERO));
+        graph.registerNode("Prices", new TimedNode(Duration.ofMillis(800), Duration.ofMillis(100)));
+        graph.registerNode("CarState", new TimedNode(Duration.ofMillis(10), Duration.ZERO));
+        graph.registerNode("ChargeSchedule", new TimedNode(Duration.ofMillis(210), Duration.ZERO));
+
+        assertThat(runWaveAndCaptureInfoLines())
+                .containsExactly("[server-1] Slow wave 1: 1160 ms, slowest nodes: Prices 900 ms, ChargeSchedule 210 ms, ReadyBy 40 ms");
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void wave_isLoggedWhenItTakesAtLeastTheSlowWaveThreshold(Duration waveDuration, int expectedLineCount) {
+        graph.registerNode("a", new TimedNode(waveDuration, Duration.ZERO));
+
+        assertThat(runWaveAndCaptureInfoLines()).hasSize(expectedLineCount);
+    }
+
+    static Stream<Arguments> wave_isLoggedWhenItTakesAtLeastTheSlowWaveThreshold() {
+        return Stream.of(arguments(Graph.SLOW_WAVE_THRESHOLD, 1),
+                         arguments(Graph.SLOW_WAVE_THRESHOLD.minusNanos(1), 0));
+    }
+
+    private List<String> runWaveAndCaptureInfoLines() {
+        try (LogCapture logCapture = LogCapture.capture(Graph.class, Level.INFO)) {
+            graph.wave();
+            return logCapture.lines().stream().map(LogCapture.CapturedLine::message).toList();
+        }
+    }
+
+    private void assertNothingRecorded(String... nodeNames) {
+        assertRecorded(GraphTimers.waveTimer(meterRegistry, GRAPH), 0, 0);
+        for (String nodeName : nodeNames) {
+            assertRecorded(GraphTimers.nodeTimer(meterRegistry, GRAPH, nodeName), 0, 0);
+        }
+    }
+
     private void clearTriggers() {
         nodesToTriggerByTriggeringNodeName.clear();
         nodesToTriggerWithParentsByTriggeringNodeName.clear();
@@ -331,6 +439,32 @@ class GraphTest {
                                                () -> node3.subscribeTo(node1),
                                                () -> node3.subscribeTo(node5));
         subscriptionOrder.forEach(i -> subscriptions.get(i).run());
+    }
+
+    /// A node whose [#wave()] and [#afterWave()] each advance the clock by a given duration.
+    private final class TimedNode extends BaseNode {
+        private final Duration waveDuration;
+        private final Duration afterWaveDuration;
+        private Runnable waveAction = () -> {};
+        private Runnable afterWaveAction = () -> {};
+
+        TimedNode(Duration waveDuration, Duration afterWaveDuration) {
+            this.waveDuration = checkNotNull(waveDuration);
+            this.afterWaveDuration = checkNotNull(afterWaveDuration);
+        }
+
+        @Override
+        public boolean wave() {
+            clock.advanceTime(waveDuration);
+            waveAction.run();
+            return false;
+        }
+
+        @Override
+        public void afterWave() {
+            clock.advanceTime(afterWaveDuration);
+            afterWaveAction.run();
+        }
     }
 
     private class TestNode extends BaseNode {

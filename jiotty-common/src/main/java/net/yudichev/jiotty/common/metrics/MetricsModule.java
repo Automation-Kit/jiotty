@@ -3,6 +3,7 @@ package net.yudichev.jiotty.common.metrics;
 import com.google.inject.Module;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import jakarta.inject.Singleton;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
@@ -25,7 +26,8 @@ import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotatio
 /// - threads and class loading;
 /// - processor and uptime.
 ///
-/// Every meter carries the common tags from [Builder#withCommonTag], and every timer publishes a percentile histogram.
+/// Every meter carries the common tags from [Builder#withCommonTag]. A [Timer] publishes a percentile histogram only if the timer is
+/// built with [Timer.Builder#publishPercentileHistogram()].
 public final class MetricsModule extends BaseLifecycleComponentModule {
     private final BindingSpec<Integer> listenPortSpec;
     private final Tags commonTags;

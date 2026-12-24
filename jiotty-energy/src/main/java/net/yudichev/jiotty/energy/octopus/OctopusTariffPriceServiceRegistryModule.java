@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.energy.octopus;
 
 import com.google.inject.assistedinject.FactoryModuleBuilder;
+import io.micrometer.core.instrument.MeterRegistry;
 import net.yudichev.jiotty.common.async.ExecutorProviderModule;
 import net.yudichev.jiotty.common.inject.BaseExposedKeyModule;
 import net.yudichev.jiotty.common.inject.BaseModuleBuilder;
@@ -23,8 +24,8 @@ import static net.yudichev.jiotty.energy.octopus.Bindings.ExecutorProvider;
 import static net.yudichev.jiotty.energy.octopus.Bindings.ForwardWindow;
 
 /// Exposes an [OctopusTariffPriceServiceRegistry] whose price services run on an executor of their own. One registry is meant to serve every account, so that
-/// the accounts on a tariff share its retrieval. Requires [OctopusEnergy], [TimeSeriesCache], [CurrentDateTimeProvider] and a [Rng] [DoubleSupplier] in
-/// the parent injector.
+/// the accounts on a tariff share its retrieval. Requires [OctopusEnergy], [TimeSeriesCache], [CurrentDateTimeProvider], [MeterRegistry] and a [Rng]
+/// [DoubleSupplier] in the parent injector.
 public final class OctopusTariffPriceServiceRegistryModule extends BaseExposedKeyModule<OctopusTariffPriceServiceRegistry> {
     private final BindingSpec<Duration> forwardWindowSpec;
 

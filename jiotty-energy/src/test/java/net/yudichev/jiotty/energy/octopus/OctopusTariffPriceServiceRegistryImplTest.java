@@ -4,6 +4,7 @@ import com.google.common.collect.ImmutableMap;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusEnergy;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
 import net.yudichev.jiotty.connector.octopusenergy.ProductDetails;
@@ -115,6 +116,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
                 return new OctopusAgilePriceServiceImpl(() -> executor,
                                                         clock,
                                                         () -> 0.5,
+                                                        new NoopMeterRegistry(),
                                                         cache,
                                                         new ListenerBackedTaskExceptionHandlerRegistry(),
                                                         regionService,
@@ -131,6 +133,7 @@ class OctopusTariffPriceServiceRegistryImplTest {
                 return new OctopusPublishedRatePriceServiceImpl(() -> executor,
                                                                 clock,
                                                                 () -> 0.5,
+                                                                new NoopMeterRegistry(),
                                                                 TestPrices.FORWARD_WINDOW,
                                                                 new ListenerBackedTaskExceptionHandlerRegistry(),
                                                                 regionService,

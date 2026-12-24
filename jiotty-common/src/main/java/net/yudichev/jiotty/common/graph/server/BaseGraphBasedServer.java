@@ -1,9 +1,11 @@
 package net.yudichev.jiotty.common.graph.server;
 
 import com.google.common.annotations.VisibleForTesting;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.graph.Graph;
+import net.yudichev.jiotty.common.graph.GraphMetrics;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.EvenMoreObjects;
@@ -22,6 +24,7 @@ import java.util.function.DoubleSupplier;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.TimeUnit.DAYS;
+import static java.util.concurrent.TimeUnit.NANOSECONDS;
 import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
@@ -46,6 +49,7 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
     private final Provider<SchedulingExecutor> executorProvider;
     private final List<ServerNode> nodes = new ArrayList<>();
     private final ExponentialBackOff reinitBackoff;
+    private final GraphMetrics graphMetrics;
 
     protected int panicCount;
     protected @Nullable String panicReason;
@@ -54,7 +58,11 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
     private @Nullable Closeable backoffResetSchedule;
     private @Nullable GraphRunner graphRunner;
 
-    protected BaseGraphBasedServer(Provider<SchedulingExecutor> executorProvider, CurrentDateTimeProvider timeProvider, DoubleSupplier backoffRng) {
+    /// @param meterRegistry receives the [GraphMetrics] of this server's graphs. The `graph` tag of the timers is the simple name of this server's class.
+    protected BaseGraphBasedServer(Provider<SchedulingExecutor> executorProvider,
+                                   CurrentDateTimeProvider timeProvider,
+                                   DoubleSupplier backoffRng,
+                                   MeterRegistry meterRegistry) {
         this.executorProvider = checkNotNull(executorProvider);
         this.timeProvider = checkNotNull(timeProvider);
         reinitBackoff = new ExponentialBackOff.Builder()
@@ -65,6 +73,7 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
                 .setNanoClock(timeProvider)
                 .setRng(backoffRng)
                 .build();
+        graphMetrics = new GraphMetrics(meterRegistry, getClass().getSimpleName());
     }
 
     @Override
@@ -142,7 +151,7 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
             backoffResetSchedule = null;
             reinitBackoff.reset();
         });
-        var graph = new Graph(timeProvider, this::panic);
+        var graph = new Graph(name(), timeProvider, graphMetrics, this::panic);
         graphRunner = new GraphRunner(graph, executor) {
 
             @Override
@@ -159,7 +168,14 @@ public abstract class BaseGraphBasedServer extends BaseLifecycleComponent {
                     logger.debug("New wave triggered at least by {}", triggeredBy);
                     graph().runWaves();
                     try {
-                        recordState();
+                        if (graph().isClosedPlain()) {
+                            // A panic in a wave closed the graph. recordStateTimer() times only the recordState() calls that follow completed waves.
+                            recordState();
+                        } else {
+                            long startNanos = timeProvider.nanoTime();
+                            recordState();
+                            graphMetrics.recordStateTimer().record(timeProvider.nanoTime() - startNanos, NANOSECONDS);
+                        }
                     } catch (RuntimeException e) {
                         panic("Failed to record state", e);
                     }

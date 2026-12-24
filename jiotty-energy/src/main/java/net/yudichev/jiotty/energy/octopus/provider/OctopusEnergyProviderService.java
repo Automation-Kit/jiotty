@@ -5,6 +5,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.inject.BindingAnnotation;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
@@ -153,6 +154,7 @@ final class OctopusEnergyProviderService extends BasePanicPassingGraphBasedServe
     public OctopusEnergyProviderService(@ExecutorProvider Provider<SchedulingExecutor> executorProvider,
                                         CurrentDateTimeProvider timeProvider,
                                         @Rng DoubleSupplier backoffRng,
+                                        MeterRegistry meterRegistry,
                                         OctopusEnergy octopusEnergy,
                                         @Dependency Provider<OctopusAccountService> accountServiceProvider,
                                         @ForwardWindow Duration forwardWindow,
@@ -165,7 +167,7 @@ final class OctopusEnergyProviderService extends BasePanicPassingGraphBasedServe
                                         TariffSourcesNodeImpl.Factory tariffSourcesNodeFactory,
                                         ForecastNodeImpl.Factory forecastNodeFactory,
                                         JoinedPricesNodeImpl.Factory joinedPricesNodeFactory) {
-        super(executorProvider, timeProvider, backoffRng, ownerLifecycleControl);
+        super(executorProvider, timeProvider, backoffRng, meterRegistry, ownerLifecycleControl);
         checkArgument(forwardWindow.isPositive(), "forwardWindow must be positive: %s", forwardWindow);
         checkArgument(accountPollInterval.isPositive(), "accountPollInterval must be positive: %s", accountPollInterval);
         this.octopusEnergy = checkNotNull(octopusEnergy);

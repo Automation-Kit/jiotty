@@ -76,9 +76,17 @@ final class UIHttpServerImpl extends BaseLifecycleComponent implements UIHttpSer
     /// Time to first byte, recorded when Jetty commits the response.
     @VisibleForTesting
     static final String TTFB_TIMER = "http_response_begin_seconds";
+    @VisibleForTesting
+    static final String TOTAL_TIMER = "http_request_seconds";
     /// The `path` tag every request outside the registered top-level segments is counted under.
     @VisibleForTesting
     static final String UNMATCHED_PATH = "unmatched";
+    /// The `method` tag of a request whose HTTP method is not one of [#TAGGED_METHODS].
+    @VisibleForTesting
+    static final String OTHER_METHOD = "other";
+    /// The HTTP methods that have a `method` tag of their own. An unauthenticated client can send any text as the method, and each new tag value adds timers
+    /// that are never removed.
+    private static final ImmutableSet<String> TAGGED_METHODS = ImmutableSet.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS");
     private static final Logger logger = LogManager.getLogger(UIHttpServerImpl.class);
     /// Accept backlog bound: excess inbound connections are refused by the OS rather than queued unbounded.
     private static final int ACCEPT_QUEUE_SIZE = 128;
@@ -193,8 +201,6 @@ final class UIHttpServerImpl extends BaseLifecycleComponent implements UIHttpSer
     }
 
     private static final class TimingEventsHandler extends EventsHandler {
-        private static final String TOTAL_TIMER = "http_request_seconds";
-
         private final MeterRegistry meterRegistry;
         private final ImmutableSet<String> allowedFirstSegments;
         private final ConcurrentMap<TimerKey, Timer> responseBeginTimers = new ConcurrentHashMap<>();
@@ -217,11 +223,14 @@ final class UIHttpServerImpl extends BaseLifecycleComponent implements UIHttpSer
         }
 
         private void record(String timerName, ConcurrentMap<TimerKey, Timer> cache, Request request, int status) {
-            var key = new TimerKey(request.getMethod(), status, resolvePath(request));
-            Timer timer = cache.computeIfAbsent(key, k -> meterRegistry.timer(timerName,
-                                                                              "method", k.method(),
-                                                                              "status", Integer.toString(k.status()),
-                                                                              "path", k.path()));
+            String method = request.getMethod();
+            var key = new TimerKey(TAGGED_METHODS.contains(method) ? method : OTHER_METHOD, status, resolvePath(request));
+            Timer timer = cache.computeIfAbsent(key, k -> Timer.builder(timerName)
+                                                               .tag("method", k.method())
+                                                               .tag("status", Integer.toString(k.status()))
+                                                               .tag("path", k.path())
+                                                               .publishPercentileHistogram()
+                                                               .register(meterRegistry));
             timer.record(NanoTime.since(request.getBeginNanoTime()), NANOSECONDS);
         }
 

@@ -45,6 +45,8 @@ import static net.yudichev.jiotty.user.ui.UserTokenAuthoriser.TokenNotAuthentica
 import static net.yudichev.jiotty.user.ui.UserTokenAuthoriser.TokenNotAuthenticated.Reason;
 import static net.yudichev.jiotty.user.ui.UserTokenAuthoriser.TokenState;
 
+/// A [UIRequestAuthoriser] that accepts a request with a valid bearer token, within the rate limits. The {@value #AUTHORISE_TIMER} timers make visible an
+/// authorisation that is slow, and a rise in the requests that are rejected.
 final class AuthenticatedUIRequestAuthoriser implements UIRequestAuthoriser {
     @VisibleForTesting
     static final String MISSING_TOKEN_MESSAGE = "Missing or invalid Authorization bearer token";
@@ -108,9 +110,16 @@ final class AuthenticatedUIRequestAuthoriser implements UIRequestAuthoriser {
         this.alertService = checkNotNull(alertService, "alertService");
         encodingFailureHandler = failure -> alertService.raise(ERROR, "An authorisation failure could not be encoded", logger, failure);
         this.meterRegistry = checkNotNull(meterRegistry, "meterRegistry");
-        missingTokenAuthTimer = meterRegistry.timer(AUTHORISE_TIMER, TAG_OUTCOME, OUTCOME_MISSING_TOKEN);
-        authenticatedAuthTimer = meterRegistry.timer(AUTHORISE_TIMER, TAG_OUTCOME, OUTCOME_AUTHENTICATED);
-        rejectedAuthTimer = meterRegistry.timer(AUTHORISE_TIMER, TAG_OUTCOME, OUTCOME_REJECTED);
+        missingTokenAuthTimer = registerAuthTimer(OUTCOME_MISSING_TOKEN);
+        authenticatedAuthTimer = registerAuthTimer(OUTCOME_AUTHENTICATED);
+        rejectedAuthTimer = registerAuthTimer(OUTCOME_REJECTED);
+    }
+
+    private Timer registerAuthTimer(String outcome) {
+        return Timer.builder(AUTHORISE_TIMER)
+                    .tags(TAG_OUTCOME, outcome)
+                    .publishPercentileHistogram()
+                    .register(meterRegistry);
     }
 
     @Override

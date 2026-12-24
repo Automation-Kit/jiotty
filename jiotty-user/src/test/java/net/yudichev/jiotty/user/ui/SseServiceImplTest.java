@@ -31,6 +31,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -46,7 +48,11 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
+import static net.yudichev.jiotty.common.metrics.PrometheusRegistries.createPrometheusRegistry;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
+import static net.yudichev.jiotty.user.ui.SseServiceImpl.DISPLAYABLES_SNAPSHOT_TIMER;
+import static net.yudichev.jiotty.user.ui.SseServiceImpl.HEADERS_TO_SNAPSHOT_START_TIMER;
+import static net.yudichev.jiotty.user.ui.SseServiceImpl.OPTIONS_SNAPSHOT_TIMER;
 import static net.yudichev.jiotty.user.ui.sse.testing.SseFrames.allDataOf;
 import static net.yudichev.jiotty.user.ui.sse.testing.SseFrames.dataOf;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -134,18 +140,28 @@ class SseServiceImplTest {
 
         connectSseClient();
 
-        assertThat(meterRegistry.find("sse_headers_to_snapshot_start_seconds").timer())
-                .as("sse_headers_to_snapshot_start_seconds is recorded for every connecting SSE client")
+        assertThat(meterRegistry.find(HEADERS_TO_SNAPSHOT_START_TIMER).timer())
+                .as("%s is recorded for every connecting SSE client", HEADERS_TO_SNAPSHOT_START_TIMER)
                 .isNotNull()
                 .returns(1L, Timer::count);
-        assertThat(meterRegistry.find("sse_displayables_snapshot_seconds").timer())
-                .as("sse_displayables_snapshot_seconds is recorded once all displayables have flushed")
+        assertThat(meterRegistry.find(DISPLAYABLES_SNAPSHOT_TIMER).timer())
+                .as("%s is recorded once all displayables have flushed", DISPLAYABLES_SNAPSHOT_TIMER)
                 .isNotNull()
                 .returns(1L, Timer::count);
-        assertThat(meterRegistry.find("sse_options_snapshot_seconds").timer())
-                .as("sse_options_snapshot_seconds is recorded once the options snapshot has flushed")
+        assertThat(meterRegistry.find(OPTIONS_SNAPSHOT_TIMER).timer())
+                .as("%s is recorded once the options snapshot has flushed", OPTIONS_SNAPSHOT_TIMER)
                 .isNotNull()
                 .returns(1L, Timer::count);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {HEADERS_TO_SNAPSHOT_START_TIMER, DISPLAYABLES_SNAPSHOT_TIMER, OPTIONS_SNAPSHOT_TIMER})
+    void snapshotTimers_publishHistogramBuckets(String timerName) {
+        meterRegistry = createPrometheusRegistry();
+
+        newService(() -> clock.createSingleThreadedSchedulingExecutor("buckets"), optionRegistry, MAX_STREAMS);
+
+        assertThat(meterRegistry.get(timerName).timer().takeSnapshot().histogramCounts()).isNotEmpty();
     }
 
     @Test

@@ -38,26 +38,22 @@ class PrometheusMeterRegistryProviderTest {
     }
 
     @Test
-    void timerEmitsPercentileHistogramBuckets() {
+    void timerWithoutAPercentileHistogram_emitsNoBuckets() {
         var registry = new PrometheusMeterRegistryProvider(Tags.empty()).get();
 
         Timer timer = registry.timer("a_timer");
         timer.record(Duration.ofMillis(50));
 
-        assertThat(timer.takeSnapshot().histogramCounts())
-                .as("Timer registered through the provided registry emits histogram buckets")
-                .isNotEmpty();
+        assertThat(timer.takeSnapshot().histogramCounts()).isEmpty();
     }
 
     @Test
-    void counterIsNotAffectedByTheTimerHistogramFilter() {
+    void timerThatPublishesAPercentileHistogram_emitsBuckets() {
         var registry = new PrometheusMeterRegistryProvider(Tags.empty()).get();
 
-        Counter counter = registry.counter("a_counter");
-        counter.increment();
+        Timer timer = Timer.builder("a_timer").publishPercentileHistogram().register(registry);
+        timer.record(Duration.ofMillis(50));
 
-        assertThat(counter.measure())
-                .as("Counter registered through the provided registry only emits its single COUNT measurement, not histogram buckets")
-                .hasSize(1);
+        assertThat(timer.takeSnapshot().histogramCounts()).isNotEmpty();
     }
 }

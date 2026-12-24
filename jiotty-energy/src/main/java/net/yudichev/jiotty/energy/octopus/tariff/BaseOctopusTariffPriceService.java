@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.energy.octopus.tariff;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.TaskFailureReporter;
@@ -51,11 +52,18 @@ abstract class BaseOctopusTariffPriceService extends BaseGraphBasedServer implem
     BaseOctopusTariffPriceService(Provider<SchedulingExecutor> executorProvider,
                                   CurrentDateTimeProvider timeProvider,
                                   DoubleSupplier backoffRng,
+                                  MeterRegistry meterRegistry,
                                   TaskFailureReporter taskFailureReporter,
                                   String tariffCode) {
-        super(executorProvider, timeProvider, backoffRng);
+        super(executorProvider, timeProvider, backoffRng, meterRegistry);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
         this.tariffCode = checkNotNull(tariffCode);
+    }
+
+    /// @return the simple name of this service's class, followed by a space and [#tariffCode()]
+    @Override
+    public final String name() {
+        return getClass().getSimpleName() + ' ' + tariffCode;
     }
 
     @Override

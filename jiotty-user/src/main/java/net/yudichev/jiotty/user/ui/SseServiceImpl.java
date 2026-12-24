@@ -48,8 +48,15 @@ import static net.yudichev.jiotty.user.ui.Bindings.UIExecutor;
 import static net.yudichev.jiotty.user.ui.UIServerModule.Dependency;
 import static net.yudichev.jiotty.user.ui.UIServerModule.SubjectId;
 
-/// Streams one user's options and displayables to their open UI clients over the shared [SseChannel] transport, and counts the streams that are open.
+/// A service that streams one user's options and displayables to the user's open UI clients over the shared [SseChannel] transport, and counts the streams
+/// that are open. The service's timers make visible a new client that waits a long time for its first image of the options and displayables.
 public final class SseServiceImpl extends BaseLifecycleComponent implements SseService, OpenStreamCount {
+    @VisibleForTesting
+    static final String HEADERS_TO_SNAPSHOT_START_TIMER = "sse_headers_to_snapshot_start_seconds";
+    @VisibleForTesting
+    static final String DISPLAYABLES_SNAPSHOT_TIMER = "sse_displayables_snapshot_seconds";
+    @VisibleForTesting
+    static final String OPTIONS_SNAPSHOT_TIMER = "sse_options_snapshot_seconds";
     @VisibleForTesting
     static final String OPTIONS_UPDATE_EVENT = "options-update";
     @VisibleForTesting
@@ -99,9 +106,9 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
         checkArgument(maxStreams > 0, "maxStreams must be positive: %s", maxStreams);
         this.maxStreams = maxStreams;
         this.meterRegistry = checkNotNull(meterRegistry, "meterRegistry");
-        headersToSnapshotStartTimer = meterRegistry.timer("sse_headers_to_snapshot_start_seconds");
-        displayablesSnapshotTimer = meterRegistry.timer("sse_displayables_snapshot_seconds");
-        optionsSnapshotTimer = meterRegistry.timer("sse_options_snapshot_seconds");
+        headersToSnapshotStartTimer = registerSnapshotTimer(HEADERS_TO_SNAPSHOT_START_TIMER);
+        displayablesSnapshotTimer = registerSnapshotTimer(DISPLAYABLES_SNAPSHOT_TIMER);
+        optionsSnapshotTimer = registerSnapshotTimer(OPTIONS_SNAPSHOT_TIMER);
     }
 
     @Override
@@ -127,6 +134,10 @@ public final class SseServiceImpl extends BaseLifecycleComponent implements SseS
                              optionRegistrySubscription,
                              optionSnapshotThrottle,
                              channel);
+    }
+
+    private Timer registerSnapshotTimer(String name) {
+        return Timer.builder(name).publishPercentileHistogram().register(meterRegistry);
     }
 
     /// Delivers to `consumer` on the [UIExecutor] executor.

@@ -6,10 +6,12 @@ import com.google.inject.Injector;
 import com.google.inject.Key;
 import com.google.inject.TypeLiteral;
 import com.google.inject.spi.ExposedBinding;
+import io.micrometer.core.instrument.MeterRegistry;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.Bindings.Rng;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusEnergy;
 import net.yudichev.jiotty.connector.octopusenergy.OctopusRegionService;
@@ -81,6 +83,7 @@ class OctopusTariffPriceServiceRegistryModuleTest {
         return Guice.createInjector(ExecutorModule.builder().build(), TimeModule.builder().build(), new AbstractModule() {
             @Override
             protected void configure() {
+                bind(MeterRegistry.class).toInstance(new NoopMeterRegistry());
                 bind(OctopusEnergy.class).toInstance(octopusEnergy);
                 bind(TimeSeriesCache.class).toInstance(cache);
                 bind(DoubleSupplier.class).annotatedWith(Rng.class).toInstance(() -> 0.5);

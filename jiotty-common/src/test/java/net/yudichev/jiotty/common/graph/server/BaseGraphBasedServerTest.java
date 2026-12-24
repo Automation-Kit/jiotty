@@ -1,7 +1,13 @@
 package net.yudichev.jiotty.common.graph.server;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.RejectingSchedulingExecutor;
+import net.yudichev.jiotty.common.graph.Graph;
+import net.yudichev.jiotty.common.graph.GraphTimers;
+import net.yudichev.jiotty.common.testutil.LogCapture;
+import org.apache.logging.log4j.Level;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,12 +17,16 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
+import static net.yudichev.jiotty.common.graph.GraphTimers.assertRecorded;
 import static net.yudichev.jiotty.common.graph.server.BaseGraphBasedServer.HEALTHY_PERIOD_BEFORE_BACKOFF_RESET;
 import static net.yudichev.jiotty.common.graph.server.BaseGraphBasedServer.INITIAL_REINIT_DELAY;
 import static net.yudichev.jiotty.common.graph.server.BaseGraphBasedServer.MAX_PANICKING_PERIOD_MILLIS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class BaseGraphBasedServerTest {
+    private static final String GRAPH = "TestServer";
+
+    private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
     private ProgrammableClock clock;
     private RejectingSchedulingExecutor executor;
     private TestServer server;
@@ -266,6 +276,80 @@ class BaseGraphBasedServerTest {
         assertThat(server.graphIsActive()).isFalse();
     }
 
+    @Test
+    void waves_areRecordedUnderTheServersClassName_acrossARebuildOfTheGraph() {
+        clock.withTasksSeeingTargetTime(true);
+        server.nodeRegistered = true;
+        server.recordStateDuration = Duration.ofMillis(5);
+        server.runner().panic("trigger", null);
+        clock.advanceTimeAndTick(INITIAL_REINIT_DELAY);
+        assertRecorded(GraphTimers.waveTimer(meterRegistry, GRAPH), 1, 2);
+
+        server.runner().panic("trigger", null);
+        clock.advanceTimeAndTick(INITIAL_REINIT_DELAY.multipliedBy(3));
+
+        assertThat(server.createNodesTimes).hasSize(3);
+        assertRecorded(GraphTimers.waveTimer(meterRegistry, GRAPH), 2, 4);
+        assertRecorded(GraphTimers.nodeTimer(meterRegistry, GRAPH, "TestNode"), 2, 4);
+        // The graph that setUp created recorded its state once, in zero time.
+        assertRecorded(GraphTimers.recordStateTimer(meterRegistry, GRAPH), 3, 10);
+    }
+
+    @Test
+    void waveThatPanics_addsToNeitherTheWaveTimerNorTheRecordStateTimer() {
+        server.nodeRegistered = true;
+        server.runner().panic("trigger", null);
+        server.nodeFailure = new IllegalStateException("node failed");
+        long recordStateCountBeforeWave = GraphTimers.recordStateTimer(meterRegistry, GRAPH).count();
+        int recordStateCallsBeforeWave = server.recordStateCalls;
+
+        clock.advanceTimeAndTick(INITIAL_REINIT_DELAY);
+
+        assertThat(server.recordStateCalls).isEqualTo(recordStateCallsBeforeWave + 1);
+        assertThat(GraphTimers.waveTimer(meterRegistry, GRAPH).count()).isZero();
+        assertThat(GraphTimers.recordStateTimer(meterRegistry, GRAPH).count()).isEqualTo(recordStateCountBeforeWave);
+    }
+
+    @Test
+    void recordStateThatThrows_isNotRecorded() {
+        long recordStateCountBeforeWave = GraphTimers.recordStateTimer(meterRegistry, GRAPH).count();
+        server.recordStateFailure = new IllegalStateException("store unavailable");
+
+        server.runner().scheduleNewWave("test");
+        clock.tick();
+
+        assertThat(GraphTimers.recordStateTimer(meterRegistry, GRAPH).count()).isEqualTo(recordStateCountBeforeWave);
+    }
+
+    @Test
+    void slowWave_isLoggedWithTheNameOfTheServer() {
+        clock.withTasksSeeingTargetTime(true);
+        server.nodeRegistered = true;
+        server.nodeWaveDuration = Duration.ofMinutes(1);
+        server.runner().panic("trigger", null);
+
+        try (LogCapture logCapture = LogCapture.capture(Graph.class, Level.INFO)) {
+            clock.advanceTimeAndTick(INITIAL_REINIT_DELAY);
+
+            assertThat(logCapture.lines()).singleElement().satisfies(line -> assertThat(line.message()).startsWith('[' + server.name() + "] Slow wave"));
+        }
+    }
+
+    private final class TestNode extends BaseTestServerNode {
+        TestNode(GraphRunner graphRunner) {
+            super(graphRunner);
+        }
+
+        @Override
+        public boolean wave() {
+            clock.advanceTime(server.nodeWaveDuration);
+            if (server.nodeFailure != null) {
+                throw server.nodeFailure;
+            }
+            return false;
+        }
+    }
+
     private final class TestServer extends BaseGraphBasedServer {
         final List<HandlePanicCall> handlePanicCalls = new ArrayList<>();
         final List<Instant> createNodesTimes = new ArrayList<>();
@@ -278,10 +362,18 @@ class BaseGraphBasedServerTest {
         boolean graphRecreatedOnPanic = true;
         /// Thrown by every [#handlePanic] call while set; while `null`, [#handlePanic] returns the value that [#graphRecreatedOnPanic] selects.
         @Nullable RuntimeException handlePanicFailure;
+        /// Whether [#createNodes] registers a [TestNode].
+        boolean nodeRegistered;
+        /// How far each wave of the [TestNode] advances the clock.
+        Duration nodeWaveDuration = Duration.ofMillis(2);
+        /// Thrown by every wave of the [TestNode] while set; `null` lets the wave succeed.
+        @Nullable RuntimeException nodeFailure;
+        /// How far each [#recordState()] call advances the clock.
+        Duration recordStateDuration = Duration.ZERO;
         private @Nullable GraphRunner capturedRunner;
 
         TestServer() {
-            super(() -> executor, clock, () -> 0.5);
+            super(() -> executor, clock, () -> 0.5, meterRegistry);
         }
 
         GraphRunner runner() {
@@ -301,11 +393,15 @@ class BaseGraphBasedServerTest {
                 throw failure;
             }
             capturedRunner = graphRunner;
+            if (nodeRegistered) {
+                registrator.register(new TestNode(graphRunner));
+            }
         }
 
         @Override
         protected void recordState() {
             recordStateCalls++;
+            clock.advanceTime(recordStateDuration);
             if (recordStateFailure != null) {
                 throw recordStateFailure;
             }
