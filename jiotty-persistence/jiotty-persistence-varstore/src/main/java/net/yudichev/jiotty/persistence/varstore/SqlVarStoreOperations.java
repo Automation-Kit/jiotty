@@ -37,6 +37,8 @@ final class SqlVarStoreOperations {
     private final Logger logger = LogManager.getLogger(getClass());
     private final CloseableDataSource dataSource;
     private final String userId;
+    /// The text that starts the message of an [UnreadableValueException].
+    private final String scopePrefix;
     private final String upsertSql;
     private final String deleteSql;
     private final String deleteAllSql;
@@ -51,6 +53,7 @@ final class SqlVarStoreOperations {
         this.dataSource = checkNotNull(dataSource);
         this.executor = checkNotNull(executor);
         this.userId = checkNotNull(userId);
+        scopePrefix = "[" + userId + "] ";
         this.upsertSql = checkNotNull(upsertSql);
         this.deleteSql = checkNotNull(deleteSql);
         this.deleteAllSql = checkNotNull(deleteAllSql);
@@ -177,7 +180,7 @@ final class SqlVarStoreOperations {
                 try {
                     plaintext = enc.decrypt(VarStoreAad.of(userId, k), json);
                 } catch (UndecryptableEnvelopeException e) {
-                    throw UnreadableValueException.createUndecryptable(scopePrefix(), k, e);
+                    throw UnreadableValueException.createUndecryptable(scopePrefix, k, e);
                 }
                 return deserialiseSecret(type, k, plaintext);
             }
@@ -240,12 +243,8 @@ final class SqlVarStoreOperations {
         try {
             return deserialise(type, json);
         } catch (RuntimeException e) {
-            throw UnreadableValueException.createUnparseable(scopePrefix(), key, type, e);
+            throw UnreadableValueException.createUnparseable(scopePrefix, key, type, e);
         }
-    }
-
-    private String scopePrefix() {
-        return "[" + userId + "] ";
     }
 
     private EnvelopeEncryption requireEncryption() {
