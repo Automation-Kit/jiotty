@@ -10,11 +10,11 @@ import net.yudichev.jiotty.common.inject.BaseModuleBuilder;
 import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
+import net.yudichev.jiotty.common.misc.SharedUpstreamOutage;
 
 import java.time.Duration;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static net.yudichev.jiotty.common.inject.BindingSpec.boundTo;
 import static net.yudichev.jiotty.common.inject.BindingSpec.exposedBy;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotation;
@@ -22,10 +22,13 @@ import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotatio
 public abstract class TpLinkSmartPlugModule extends ApplianceModule {
 
     private final BindingSpec<String> nameSpec;
+    private final Duration maxRetryTime;
 
-    private TpLinkSmartPlugModule(SpecifiedAnnotation targetAnnotation, BindingSpec<String> nameSpec) {
+    /// @param maxRetryTime how long the plug repeats a request that keeps failing
+    private TpLinkSmartPlugModule(SpecifiedAnnotation targetAnnotation, BindingSpec<String> nameSpec, Duration maxRetryTime) {
         super(targetAnnotation);
         this.nameSpec = checkNotNull(nameSpec);
+        this.maxRetryTime = checkNotNull(maxRetryTime);
     }
 
     @Override
@@ -40,10 +43,10 @@ public abstract class TpLinkSmartPlugModule extends ApplianceModule {
                         .setBackingOffExceptionHandler(
                                 exposedBy(BackingOffExceptionHandlerModule
                                                   .builder()
-                                                  .setRetryableExceptionPredicate(boundTo(RetryableExceptionPredicate.class))
+                                                  .setRetryableExceptionPredicate(literally(SharedUpstreamOutage::indicatesTransientSharedOutage))
                                                   .withConfig(literally(BackOffConfig.builder().setInitialInterval(Duration.ofMillis(500))
                                                                                      .setMaxInterval(Duration.ofSeconds(30))
-                                                                                     .setMaxElapsedTime(Duration.ofHours(3))
+                                                                                     .setMaxElapsedTime(maxRetryTime)
                                                                                      .build()))
                                                   .build()))
                         .build());
@@ -72,7 +75,7 @@ public abstract class TpLinkSmartPlugModule extends ApplianceModule {
                                            BindingSpec<String> deviceIdSpec,
                                            BindingSpec<String> nameSpec,
                                            SpecifiedAnnotation targetAnnotation) {
-            super(targetAnnotation, nameSpec);
+            super(targetAnnotation, nameSpec, Duration.ofMinutes(5));
             this.usernameSpec = checkNotNull(usernameSpec);
             this.passwordSpec = checkNotNull(passwordSpec);
             this.termIdSpec = checkNotNull(termIdSpec);
@@ -101,7 +104,7 @@ public abstract class TpLinkSmartPlugModule extends ApplianceModule {
         private final BindingSpec<String> hostSpec;
 
         public LocalTpLinkSmartPlugModule(BindingSpec<String> nameSpec, BindingSpec<String> hostSpec, SpecifiedAnnotation specifiedAnnotation) {
-            super(specifiedAnnotation, nameSpec);
+            super(specifiedAnnotation, nameSpec, Duration.ofHours(3));
             this.hostSpec = checkNotNull(hostSpec);
         }
 

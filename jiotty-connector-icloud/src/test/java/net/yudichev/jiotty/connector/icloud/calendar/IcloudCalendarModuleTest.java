@@ -9,6 +9,7 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.common.time.calendar.CalendarService;
 import org.junit.jupiter.api.Test;
@@ -36,7 +37,7 @@ class IcloudCalendarModuleTest {
                                                                        .withTimeout(literally(Duration.ofSeconds(5)))
                                                                        .withAnnotation(forAnnotation(annotation))
                                                                        .build();
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(CalendarService.class, annotation));
         assertThat(injector.getInstance(module.getExposedKey())).isInstanceOf(IcloudCalendarService.class);
@@ -48,7 +49,11 @@ class IcloudCalendarModuleTest {
     void supportsTwoInstancesSideBySide() {
         ExposedKeyModule<CalendarService> first = moduleForSubject("user-1");
         ExposedKeyModule<CalendarService> second = moduleForSubject("user-2");
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), first, second);
+        var injector = Guice.createInjector(TimeModule.builder().build(),
+                                            ExecutorModule.builder().build(),
+                                            HttpClientFactoryModule.builder().build(),
+                                            first,
+                                            second);
 
         assertThat(injector.getInstance(first.getExposedKey())).isNotSameAs(injector.getInstance(second.getExposedKey()));
     }

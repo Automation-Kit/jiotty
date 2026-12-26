@@ -1,8 +1,14 @@
 package net.yudichev.jiotty.connector.expopush;
 
-/// Receives asynchronous events produced by [ExpoPushSender] that cannot be surfaced through the returned [java.util.concurrent.CompletableFuture] —
-/// token-state changes discovered during ticket processing or receipt polling, and unexpected technical failures on the fire-and-forget receipt polling path.
-/// Implementations must not throw; exceptions are not caught by the sender.
+import java.util.concurrent.CompletableFuture;
+
+/// A listener to the events of [ExpoPushSender] that the [CompletableFuture] returned by the sender does not report. These events are:
+/// - a push token found to be dead when the sender processes tickets or polls receipts;
+/// - an unexpected technical failure while the sender processes tickets or polls receipts.
+///
+/// The sender calls every method on the sender's own single-threaded executor, one call at a time.
+///
+/// @implSpec An implementation must not block and must not throw.
 public interface ExpoPushEventListener {
     ExpoPushEventListener NOOP = new ExpoPushEventListener() {
         @Override

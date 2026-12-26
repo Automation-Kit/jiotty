@@ -62,7 +62,8 @@ public final class StoredGrantRevokerModule extends BaseExposedKeyModule<StoredG
         private BindingSpec<Optional<String>> tokenUrlSpec = literally(Optional.empty());
         private BindingSpec<Optional<String>> revocationUrlSpec = literally(Optional.empty());
 
-        /// The API name the token manager was given, which keys the stored token.
+        /// @param apiNameSpec the name given to [OAuth2TokenManagerModule.Builder#setApiName] for the token manager that stored the token. The name must be in
+        ///                    upper camel case and contain only ASCII letters and digits
         public Builder setApiName(BindingSpec<String> apiNameSpec) {
             this.apiNameSpec = checkNotNull(apiNameSpec);
             return this;

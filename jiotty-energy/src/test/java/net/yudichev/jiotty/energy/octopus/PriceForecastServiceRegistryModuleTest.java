@@ -10,6 +10,7 @@ import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
 import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
 import org.junit.jupiter.api.Test;
@@ -25,7 +26,7 @@ class PriceForecastServiceRegistryModuleTest {
     @Test
     void build_withUserAgent_forwardsTheValueToTheSources() {
         ExposedKeyModule<PriceForecastServiceRegistry> module = PriceForecastServiceRegistryModule.builder().withUserAgent(literally(" ")).build();
-        Injector injector = Guice.createInjector(ExecutorModule.builder().build(), TimeModule.builder().build(), module);
+        Injector injector = createInjector(module);
 
         assertThatThrownBy(() -> injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})
                                          .forEach(binding -> injector.getInstance(binding.getKey())))
@@ -38,7 +39,7 @@ class PriceForecastServiceRegistryModuleTest {
         ExposedKeyModule<PriceForecastServiceRegistry> module = PriceForecastServiceRegistryModule.builder().build();
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(PriceForecastServiceRegistry.class));
-        Injector injector = Guice.createInjector(ExecutorModule.builder().build(), TimeModule.builder().build(), module);
+        Injector injector = createInjector(module);
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
     }
 
@@ -54,7 +55,11 @@ class PriceForecastServiceRegistryModuleTest {
                                                   .build();
 
         assertThat(module.getExposedKey()).isNotEqualTo(Key.get(PriceForecastServiceRegistry.class));
-        Injector injector = Guice.createInjector(ExecutorModule.builder().build(), TimeModule.builder().build(), module);
+        Injector injector = createInjector(module);
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
+    }
+
+    private static Injector createInjector(ExposedKeyModule<PriceForecastServiceRegistry> module) {
+        return Guice.createInjector(ExecutorModule.builder().build(), TimeModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
     }
 }

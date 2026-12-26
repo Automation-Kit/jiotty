@@ -8,6 +8,7 @@ import com.google.inject.BindingAnnotation;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import org.apache.logging.log4j.LogManager;
@@ -28,7 +29,6 @@ import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 
 /// Creates the [PriceForecastSource]s, in failover order, sharing one HTTP client whose lifetime this component owns.
@@ -38,12 +38,14 @@ public final class PriceForecastSourcesProvider extends BaseLifecycleComponent i
     private static final CharMatcher HEADER_VALUE_CHARS = CharMatcher.inRange(' ', '~');
 
     private final @Nullable String userAgent;
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient client;
     private List<PriceForecastSource> sources;
 
     @Inject
-    public PriceForecastSourcesProvider(@UserAgent Optional<String> userAgent) {
+    public PriceForecastSourcesProvider(@UserAgent Optional<String> userAgent, HttpClientFactory httpClientFactory) {
         this.userAgent = checkNotNull(userAgent).orElse(null);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         checkArgument(this.userAgent == null || (!this.userAgent.isBlank() && HEADER_VALUE_CHARS.matchesAllOf(this.userAgent)),
                       "userAgent must be non-blank printable ASCII");
     }
@@ -51,7 +53,7 @@ public final class PriceForecastSourcesProvider extends BaseLifecycleComponent i
     @Override
     protected void doStart() {
         // 20s cap on each whole call: a hung source must not stall a failover sweep across all sources.
-        client = newClient(builder -> builder.callTimeout(Duration.ofSeconds(20)));
+        client = httpClientFactory.newClient("price_forecast", builder -> builder.callTimeout(Duration.ofSeconds(20)));
         sources = createSources(client, userAgent);
     }
 

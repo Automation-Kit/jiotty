@@ -7,6 +7,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
 import net.yudichev.jiotty.common.keystore.KeyStoreAccessModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 
 import java.nio.file.Paths;
 
@@ -26,6 +27,7 @@ final class PushoverLocalRunner {
         userToken = args[i++];
         Application.builder()
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> KeyStoreAccessModule.builder()
                                                         .setPathToKeystore(literally(pathToKeyStore).map(new TypeToken<>() {},
                                                                                                          new TypeToken<>() {},

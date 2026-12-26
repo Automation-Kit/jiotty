@@ -10,6 +10,8 @@ import net.yudichev.jiotty.common.inject.BaseExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import net.yudichev.jiotty.common.keystore.KeyStoreAccess;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.common.time.TimeProvider;
 import net.yudichev.jiotty.logging.LoggingLevelConfigurator;
@@ -17,6 +19,9 @@ import net.yudichev.jiotty.persistence.db.DataSourceFactory;
 import net.yudichev.jiotty.persistence.db.DbConnectionConfig;
 import net.yudichev.jiotty.persistence.varstore.VarStore;
 import net.yudichev.jiotty.process.Bindings.ProcessApplication;
+import okhttp3.OkHttpClient;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -42,6 +47,16 @@ class InitModuleTest {
         }
     };
 
+    /// The client of the test, shut down after it; `null` in a test that builds none.
+    private @Nullable OkHttpClient client;
+
+    @AfterEach
+    void tearDown() {
+        if (client != null) {
+            RestClients.shutdown(client);
+        }
+    }
+
     /// A path backs the var store with a file; the database backs it otherwise. Both wire the same [VarStore] key.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -55,6 +70,7 @@ class InitModuleTest {
         assertThat(injector.findBindingsByType(new TypeLiteral<DataSourceFactory>() {})).isNotEmpty();
         assertThat(injector.findBindingsByType(new TypeLiteral<KeyStoreAccess>() {})).isNotEmpty();
         assertThat(injector.findBindingsByType(new TypeLiteral<LoggingLevelConfigurator>() {})).isNotEmpty();
+        assertThat(injector.findBindingsByType(new TypeLiteral<HttpClientFactory>() {})).isNotEmpty();
     }
 
     @Test
@@ -63,6 +79,20 @@ class InitModuleTest {
         int withMetrics = lifecycleComponentCount(baseBuilder().withMetrics("test-app"));
         // Enabling metrics installs MetricsModule at the root injector, adding its lifecycle components there.
         assertThat(withMetrics).isGreaterThan(withoutMetrics);
+    }
+
+    /// Checks that a client built by the root [HttpClientFactory] has an interceptor exactly when metrics are enabled. The interceptor records the calls.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void httpClientFactory_installsAnInterceptorOnlyWithMetrics(boolean withMetrics) {
+        InitModule.Builder builder = baseBuilder();
+        if (withMetrics) {
+            builder.withMetrics("test-app");
+        }
+        OkHttpClient newClient = Guice.createInjector(builder.build(), LIFECYCLE_CONTROL).getInstance(HttpClientFactory.class).newClient("test");
+        client = newClient;
+
+        assertThat(newClient.interceptors().isEmpty()).isEqualTo(!withMetrics);
     }
 
     @Test

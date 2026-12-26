@@ -323,9 +323,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     @Override
     public CompletableFuture<Optional<UserProfile>> getByIdIgnoringDeletion(String userId) {
         validateUserId(userId);
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? executor.submitOrFail(() -> Optional.ofNullable(doGetByIdIgnoringDeletion(userId)))
-                                        : new CompletableFuture<>());
+        return executeWhileStarted(() -> executor.submitOrFail(() -> Optional.ofNullable(doGetByIdIgnoringDeletion(userId))));
     }
 
     @Override
@@ -384,9 +382,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     /// this method, and a throw would report the clean shutdown as that task's failure.
     @Override
     public CompletableFuture<Optional<LocalDate>> findOldestActivityDay() {
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? executor.submitOrFail(() -> Optional.ofNullable(doFindOldestActivityDay()))
-                                        : new CompletableFuture<>());
+        return executeWhileStarted(() -> executor.submitOrFail(() -> Optional.ofNullable(doFindOldestActivityDay())));
     }
 
     @Override

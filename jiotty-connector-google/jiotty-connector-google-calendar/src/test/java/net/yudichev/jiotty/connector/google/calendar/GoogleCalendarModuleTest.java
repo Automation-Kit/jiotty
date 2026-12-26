@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.async.ExecutorProviderModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.common.time.calendar.CalendarService;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
@@ -45,7 +46,7 @@ class GoogleCalendarModuleTest {
 
     /// [Injector#getInstance(Key)], not [Injector#getBinding(Key)], so a throwing or unsatisfiable provider anywhere in the graph fails the test.
     private static void assertResolves(ExposedKeyModule<CalendarService> module) {
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
         injector.getInstance(module.getExposedKey());
         assertThat(injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})).isNotEmpty();
     }

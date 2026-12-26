@@ -7,6 +7,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.net.LoopbackPorts;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.persistence.varstore.VarStore;
 import org.jspecify.annotations.Nullable;
@@ -29,6 +30,7 @@ import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.nio.charset.StandardCharsets.US_ASCII;
+import static net.yudichev.jiotty.common.lang.EvenMoreObjects.mapIfNotNull;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
@@ -46,7 +48,7 @@ import static net.yudichev.jiotty.security.Bindings.TokenUrl;
 public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
     private final Optional<Integer> fixedCallbackHttpPort;
     private final String loginUrl;
-    private final Map<String, String> extraLoginParams;
+    private final Map<String, String> extraLoginParamValuesByName;
 
     /// Non-nullness of this field means we are in the process of obtaining the initial token.
     private @Nullable HttpServer httpServer;
@@ -66,12 +68,29 @@ public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
                                         @Scope String scope,
                                         @LoginUrl String loginUrl,
                                         @FixedCallbackHttpPort Optional<Integer> fixedCallbackHttpPort,
-                                        @ExtraLoginParams Map<String, String> extraLoginParams) {
+                                        @ExtraLoginParams Map<String, String> extraLoginParamValuesByName,
+                                        HttpClientFactory httpClientFactory) {
         // never login-pending: this manager runs the login itself in obtainAccessToken
-        super(executorProvider, currentDateTimeProvider, varStore, clientId, clientSecret, apiName, tokenUrl, revocationUrl, scope, false);
+        super(executorProvider,
+              currentDateTimeProvider,
+              varStore,
+              clientId,
+              clientSecret,
+              apiName,
+              tokenUrl,
+              revocationUrl,
+              scope,
+              false,
+              httpClientFactory);
         this.loginUrl = checkNotNull(loginUrl);
         this.fixedCallbackHttpPort = checkNotNull(fixedCallbackHttpPort);
-        this.extraLoginParams = ImmutableMap.copyOf(extraLoginParams);
+        this.extraLoginParamValuesByName = ImmutableMap.copyOf(extraLoginParamValuesByName);
+    }
+
+    @Override
+    protected void doStop() {
+        executor.executeClose("stopRedirectHttpServer", logger, () -> mapIfNotNull(httpServer, server -> () -> server.stop(0)));
+        super.doStop();
     }
 
     private String startRedirectHttpServer(String state) {
@@ -81,8 +100,8 @@ public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
             String callbackUrl = "http://localhost:" + httpServer.getAddress().getPort() + "/callback";
             httpServer.createContext("/callback", exchange -> {
                 var query = exchange.getRequestURI().getQuery();
-                logger.info("[{}] callback received: {}", apiName, query);
                 Map<String, String> queryParams = splitQuery(query);
+                logger.info("[{}] callback received with parameters {}", apiName, queryParams.keySet());
                 var stateFromServer = queryParams.get("state");
                 String response;
                 if (stateFromServer != null && !stateFromServer.equals(state)) {
@@ -105,7 +124,7 @@ public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
                     os.write(response.getBytes());
                 }
             });
-            httpServer.setExecutor(executor); // creates a default executor
+            httpServer.setExecutor(executor);
             httpServer.start();
             return callbackUrl;
         });
@@ -134,7 +153,7 @@ public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
         } else {
             codeVerifier = null;
         }
-        extraLoginParams.forEach((name, value) -> url.append('&').append(enc(name)).append('=').append(enc(value)));
+        extraLoginParamValuesByName.forEach((name, value) -> url.append('&').append(enc(name)).append('=').append(enc(value)));
         logger.info("[{}] login required — open this URL in a browser:\n{}", apiName, url);
     }
 
@@ -156,7 +175,7 @@ public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
     @Override
     protected void setCurrentToken(OauthAccessToken accessToken) {
         // async is better not to delay processing; the stopping of the server is not important
-        executor.execute(() -> {
+        executor.execute("stopRedirectHttpServer", () -> {
             if (httpServer != null) {
                 httpServer.stop(10);
                 httpServer = null;

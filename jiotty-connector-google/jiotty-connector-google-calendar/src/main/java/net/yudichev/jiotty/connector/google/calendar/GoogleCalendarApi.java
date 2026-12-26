@@ -11,6 +11,7 @@ import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.rest.UnsuccessfulResponseDetailExtractor;
 import net.yudichev.jiotty.common.time.calendar.CalendarAuthorisationException;
 import okhttp3.HttpUrl;
@@ -29,6 +30,8 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 
 /// The Google Calendar API requests this connector makes. A failure carries only the status and Google's error `reason`, and its loggable URL names the
 /// subject in place of the calendar id, which is often the account's email address.
@@ -49,6 +52,11 @@ final class GoogleCalendarApi {
     static final String ORDER_BY_START_TIME = "startTime";
     @VisibleForTesting
     static final String PAGE_TOKEN_PARAM = "pageToken";
+    /// Google responds with a 401 when it rejects one user's access token.
+    private static final RoutineHttpStatuses ROUTINE_STATUSES = RoutineHttpStatuses.of(UNAUTHORIZED_401);
+    /// Google responds with a 401 when it rejects one user's access token, and with a 410 when a sync token has expired. After a 410, the calendar list must be
+    /// read in full.
+    private static final RoutineHttpStatuses INCREMENTAL_SYNC_ROUTINE_STATUSES = RoutineHttpStatuses.of(UNAUTHORIZED_401, GONE_410);
     private static final HttpUrl BASE_URL = HttpUrl.get(Calendar.DEFAULT_BASE_URL);
     /// Reads Google's error `reason`, a fixed code such as {@value GoogleCalendarService#RATE_LIMIT_EXCEEDED_REASON} that names no user data, which
     /// [HttpResponseException#body()] then carries.
@@ -77,7 +85,13 @@ final class GoogleCalendarApi {
                                              .addPathSegments("users/me/calendarList")
                                              .addQueryParameter(SHOW_DELETED_PARAM, "true");
         syncToken.ifPresent(token -> urlBuilder.addQueryParameter(SYNC_TOKEN_PARAM, token));
-        return forEachPage(accessToken, urlBuilder.build(), CalendarList.class, calendarListLoggableUrl, pageConsumer, CalendarList::getNextPageToken);
+        return forEachPage(accessToken,
+                           urlBuilder.build(),
+                           syncToken.isPresent() ? INCREMENTAL_SYNC_ROUTINE_STATUSES : ROUTINE_STATUSES,
+                           CalendarList.class,
+                           calendarListLoggableUrl,
+                           pageConsumer,
+                           CalendarList::getNextPageToken);
     }
 
     public StringFormattable createEventsLoggableUrl(String redactedCalendarName) {
@@ -113,28 +127,31 @@ final class GoogleCalendarApi {
                               .addQueryParameter(SINGLE_EVENTS_PARAM, "true")
                               .addQueryParameter(ORDER_BY_PARAM, ORDER_BY_START_TIME)
                               .build();
-        return forEachPage(accessToken, url, Events.class, loggableUrl, pageConsumer, Events::getNextPageToken);
+        return forEachPage(accessToken, url, ROUTINE_STATUSES, Events.class, loggableUrl, pageConsumer, Events::getNextPageToken);
     }
 
     /// @param <PageT>               the type each page's body deserialises to
+    /// @param routineStatuses       the routine statuses of every page's request
     /// @param nextPageTokenAccessor the token of the page after the given one, or `null` on the last page
     private <PageT> CompletableFuture<PageT> forEachPage(String accessToken,
                                                          HttpUrl firstUrl,
+                                                         RoutineHttpStatuses routineStatuses,
                                                          Class<PageT> pageType,
                                                          StringFormattable loggableUrl,
                                                          Consumer<? super PageT> pageConsumer,
                                                          Function<PageT, @Nullable String> nextPageTokenAccessor) {
         String authorisation = BEARER_PREFIX + accessToken;
         return RestClients.forEachPage(
-                url -> RestClients.callSuppressingResponseBody(httpClient.newCall(new Request.Builder().url(url)
-                                                                                                       .header(AUTHORIZATION, authorisation)
-                                                                                                       .get()
-                                                                                                       .build()),
-                                                               body -> getAsUnchecked(() -> GsonFactory.getDefaultInstance().fromString(body, pageType)),
-                                                               // the callers retry the whole listing, which a retried page would only duplicate
-                                                               0,
-                                                               loggableUrl,
-                                                               ERROR_REASON_EXTRACTOR),
+                url -> RestClients.call(httpClient.newCall(new Request.Builder().url(url)
+                                                                                .header(AUTHORIZATION, authorisation)
+                                                                                .tag(RoutineHttpStatuses.class, routineStatuses)
+                                                                                .get()
+                                                                                .build()),
+                                        body -> getAsUnchecked(() -> GsonFactory.getDefaultInstance().fromString(body, pageType)),
+                                        // the callers retry the whole listing, which a retried page would only duplicate
+                                        0,
+                                        loggableUrl,
+                                        ERROR_REASON_EXTRACTOR),
                 firstUrl,
                 pageConsumer,
                 page -> Optional.ofNullable(nextPageTokenAccessor.apply(page))

@@ -4,6 +4,7 @@ import com.google.inject.Guice;
 import com.google.inject.Key;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import org.junit.jupiter.api.Test;
 
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
@@ -18,7 +19,7 @@ class ExpoPushSenderModuleTest {
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(ExpoPushSender.class));
 
-        var injector = Guice.createInjector(ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
     }
 
@@ -30,7 +31,7 @@ class ExpoPushSenderModuleTest {
                                                                       .withBaseUrl(literally("http://localhost:1234"))
                                                                       .build();
 
-        var injector = Guice.createInjector(ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
     }
 }

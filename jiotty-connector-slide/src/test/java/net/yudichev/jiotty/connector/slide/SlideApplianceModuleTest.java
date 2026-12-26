@@ -7,6 +7,7 @@ import net.yudichev.jiotty.appliance.Appliance;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.async.backoff.BackOffConfig;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -30,6 +31,7 @@ class SlideApplianceModuleTest {
         Injector injector = Guice.createInjector(
                 TimeModule.builder().build(),
                 ExecutorModule.builder().build(),
+                HttpClientFactoryModule.builder().build(),
                 slideServiceModule,
                 applianceModule);
 
@@ -40,8 +42,7 @@ class SlideApplianceModuleTest {
     public static Stream<ExposedKeyModule<SlideService>> test() {
         return Stream.of(
                 SlideServiceModule.builder()
-                                  .setCloutConnection(literally("email"), literally("password"))
-                                  .withPositionVerification()
+                                  .setLocalConnection(literally("host"), literally("code"))
                                   .build(),
                 SlideServiceModule.builder()
                                   .setLocalConnection(literally("host"), literally("code"))

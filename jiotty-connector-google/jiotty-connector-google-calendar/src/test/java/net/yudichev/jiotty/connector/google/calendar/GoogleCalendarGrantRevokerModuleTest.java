@@ -9,6 +9,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.testutil.StartedLifecycleComponents;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.common.time.TimeModule;
@@ -43,7 +44,7 @@ class GoogleCalendarGrantRevokerModuleTest {
         Annotation annotation = uniqueAnnotation();
         ExposedKeyModule<StoredGrantRevoker> module = GoogleCalendarGrantRevokerModule.builder().withAnnotation(forAnnotation(annotation)).build();
 
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(StoredGrantRevoker.class, annotation));
         assertThat(injector.getInstance(module.getExposedKey())).isNotNull();
@@ -60,7 +61,7 @@ class GoogleCalendarGrantRevokerModuleTest {
                 bind(ExecutorFactory.class).toInstance(clock);
                 bind(CurrentDateTimeProvider.class).toInstance(clock);
             }
-        }, module);
+        }, HttpClientFactoryModule.builder().build(), module);
         startedComponents.startAll(injector);
         var varStore = new InMemoryVarStore();
         String otherScopeKey = storedTokenKey(BASE_API_NAME, CLIENT_ID, GoogleCalendarScopes.EVENTS_READONLY);

@@ -6,6 +6,8 @@ import net.yudichev.jiotty.common.geo.LatLon;
 import net.yudichev.jiotty.common.misc.RecordingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.ThrowingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.rest.OkHttpStubs.PendingCall;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -22,6 +24,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
@@ -37,6 +40,7 @@ import static net.yudichev.jiotty.connector.world.weather.WeatherServiceImpl.KEY
 import static net.yudichev.jiotty.connector.world.weather.WeatherServiceImpl.LOCATION_PARAMETER;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class WeatherServiceImplTest {
@@ -122,6 +126,17 @@ class WeatherServiceImplTest {
     }
 
     @Test
+    void callsAfterStop_returnFuturesThatNeverComplete() {
+        WeatherServiceImpl service = createService(healthHandler);
+        service.stop();
+        weatherService = null;
+
+        assertThat(service.getCurrentWeather(COORDINATES)).isNotDone();
+        assertThat(service.getForecastWeather(COORDINATES, FORECAST_UNTIL)).isNotDone();
+        assertThat(issuedRequests).isEmpty();
+    }
+
+    @Test
     void transportFailure_reportsTheEndpointWithoutTheApiKeyOrTheCoordinates() {
         // The failure reaches operator alerts, so it names the endpoint and nothing from the query.
         List<PendingCall> pendingCalls = stubDeferredCalls(httpClient);
@@ -175,8 +190,15 @@ class WeatherServiceImplTest {
         assertThat(service.getCurrentWeather(COORDINATES).join().tempCelsius()).isEqualTo(15.0);
     }
 
+    @Test
+    void createHttpClient_createsTheWeatherClient(@Mock HttpClientFactory httpClientFactory) {
+        when(httpClientFactory.newClient(WeatherServiceImpl.HTTP_SERVICE)).thenReturn(httpClient);
+
+        assertThat(new WeatherServiceImpl(clock, API_KEY, healthHandler, retryExecutor, httpClientFactory).createHttpClient()).isSameAs(httpClient);
+    }
+
     private WeatherServiceImpl createService(UpstreamHealthHandler handler) {
-        weatherService = new WeatherServiceImpl(clock, API_KEY, handler, retryExecutor) {
+        weatherService = new WeatherServiceImpl(clock, API_KEY, handler, retryExecutor, new HttpClientFactoryImpl(Optional.empty())) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;

@@ -6,6 +6,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
+/// A smart plug that measures the consumption of the connected appliance. A future that a method of the plug returns never completes if the plug is not
+/// started.
 public interface ShellyPlug {
     CompletableFuture<Boolean> powerOn();
 

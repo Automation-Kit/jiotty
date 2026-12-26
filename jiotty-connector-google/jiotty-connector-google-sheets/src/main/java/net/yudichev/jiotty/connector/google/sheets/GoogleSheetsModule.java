@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import net.yudichev.jiotty.connector.google.common.GoogleAuthorization;
 import net.yudichev.jiotty.connector.google.common.impl.BaseGoogleServiceModule;
+import okhttp3.OkHttpClient;
 
 public final class GoogleSheetsModule extends BaseGoogleServiceModule<GoogleSheetsClient> {
     private GoogleSheetsModule(BindingSpec<GoogleAuthorization> googleAuthorizationSpec, SpecifiedAnnotation specifiedAnnotation) {
@@ -21,6 +22,7 @@ public final class GoogleSheetsModule extends BaseGoogleServiceModule<GoogleShee
     @Override
     protected void doConfigure() {
         bind(Sheets.class).annotatedWith(Bindings.Internal.class).toProvider(SheetsProvider.class).in(Singleton.class);
+        bind(OkHttpClient.class).annotatedWith(Bindings.Internal.class).toProvider(SheetsHttpClientProvider.class).in(Singleton.class);
 
         install(new FactoryModuleBuilder()
                         .implement(GoogleSpreadsheet.class, InternalGoogleSpreadsheet.class)

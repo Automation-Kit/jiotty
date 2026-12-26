@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.security;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.reflect.TypeToken;
 import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.async.ExecutorProviderModule;
@@ -123,9 +124,9 @@ public final class OAuth2TokenManagerModule extends BaseExposedKeyModule<OAuth2T
 
     public static final class Builder extends BaseModuleBuilder<OAuth2TokenManager, Builder> {
         private BindingSpec<String> clientIdSpec;
-        private BindingSpec<Optional<String>> clientSecretSpec = BindingSpec.literally(Optional.empty());
+        private BindingSpec<Optional<String>> clientSecretSpec = literally(Optional.empty());
         private BindingSpec<String> apiNameSpec;
-        private BindingSpec<String> loginUrlSpec;
+        private @Nullable BindingSpec<String> loginUrlSpec;
         private BindingSpec<String> tokenUrlSpec;
         private BindingSpec<Optional<String>> revocationUrlSpec = literally(Optional.empty());
         private BindingSpec<String> scopeSpec;
@@ -145,8 +146,8 @@ public final class OAuth2TokenManagerModule extends BaseExposedKeyModule<OAuth2T
                                                 .withFamily(literally("oauth2"))
                                                 .withAnnotation(forAnnotation(uniqueAnnotation()))
                                                 .build());
-        private BindingSpec<Optional<Integer>> fixedCallbackHttpPortSpec = BindingSpec.literally(Optional.empty());
-        private BindingSpec<Map<String, String>> loginExtraParamsSpec = BindingSpec.literally(Map.of());
+        private BindingSpec<Optional<Integer>> fixedCallbackHttpPortSpec = literally(Optional.empty());
+        private BindingSpec<Map<String, String>> loginExtraParamsSpec = literally(ImmutableMap.of());
         private BindingSpec<Boolean> loginPendingSpec = literally(false);
 
         public Builder setClientId(BindingSpec<String> clientIdSpec) {
@@ -154,6 +155,7 @@ public final class OAuth2TokenManagerModule extends BaseExposedKeyModule<OAuth2T
             return this;
         }
 
+        /// @param apiNameSpec the name of the API, which must be in upper camel case and contain only ASCII letters and digits
         public Builder setApiName(BindingSpec<String> apiNameSpec) {
             this.apiNameSpec = checkNotNull(apiNameSpec);
             return this;

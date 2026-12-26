@@ -9,6 +9,8 @@ import net.yudichev.jiotty.common.lang.Append;
 import net.yudichev.jiotty.common.lang.MutableReference;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.rest.HttpStatuses;
+import net.yudichev.jiotty.common.rest.RestClients;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.rest.UnsuccessfulResponseDetailExtractor;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
@@ -44,7 +46,7 @@ import static javax.xml.stream.XMLStreamConstants.END_ELEMENT;
 import static javax.xml.stream.XMLStreamConstants.START_ELEMENT;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
-import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.security.LogRedaction.appendRedacted;
 
 /// The three CalDAV exchanges the iCloud connector makes: finding the account's calendar home, listing the calendars in it, and reading one calendar's
@@ -62,6 +64,8 @@ final class CalDavClient {
     static final String PROPFIND = "PROPFIND";
     @VisibleForTesting
     static final String REPORT = "REPORT";
+    /// iCloud responds with a 401 when it rejects one user's credentials.
+    private static final RoutineHttpStatuses ROUTINE_STATUSES = RoutineHttpStatuses.of(UNAUTHORIZED_401);
     private static final String DAV_NAMESPACE = "DAV:";
     @VisibleForTesting
     static final QName DISPLAY_NAME = new QName(DAV_NAMESPACE, "displayname");
@@ -194,9 +198,10 @@ final class CalDavClient {
                                                .header(DEPTH_HEADER, Integer.toString(depth))
                                                .method(method, requestBody)
                                                .tag(Exchange.class, exchange)
+                                               .tag(RoutineHttpStatuses.class, ROUTINE_STATUSES)
                                                .build();
         // the callers retry the whole exchange
-        return callSuppressingResponseBody(httpClient.newCall(request), parser, 0, loggableUrl, UnsuccessfulResponseDetailExtractor.NONE);
+        return RestClients.call(httpClient.newCall(request), parser, 0, loggableUrl, UnsuccessfulResponseDetailExtractor.NONE);
     }
 
     /// Resolves a server-supplied href, which is usually an absolute path, and refuses one leading off iCloud — the account's credentials would follow it.

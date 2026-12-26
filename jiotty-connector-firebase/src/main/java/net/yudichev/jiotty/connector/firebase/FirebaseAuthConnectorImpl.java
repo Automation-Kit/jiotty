@@ -134,12 +134,10 @@ public final class FirebaseAuthConnectorImpl extends BaseLifecycleComponent impl
     private CompletableFuture<Void> runOnUser(String firebaseUid, String operationName, String failurePrefix, Supplier<ApiFuture<Void>> operation) {
         checkNotNull(firebaseUid, "firebaseUid");
         checkArgument(!firebaseUid.isBlank(), "firebaseUid must not be blank");
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? toCompletableFuture(operation.get()).exceptionally(throwable -> ignoreAbsentUser(throwable,
-                                                                                                                           firebaseUid,
-                                                                                                                           operationName,
-                                                                                                                           failurePrefix))
-                                        : new CompletableFuture<>());
+        return executeWhileStarted(() -> toCompletableFuture(operation.get()).exceptionally(throwable -> ignoreAbsentUser(throwable,
+                                                                                                                          firebaseUid,
+                                                                                                                          operationName,
+                                                                                                                          failurePrefix)));
     }
 
     /// Completes an operation on `firebaseUid` normally when its `throwable` is Firebase reporting the user absent.

@@ -6,6 +6,7 @@ import net.yudichev.jiotty.common.app.Application;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -74,6 +75,7 @@ final class ManualBrevoClientRunner {
     private static void run(String apiKey, Module runnerModule) {
         Application.builder()
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> BrevoClientModule.builder()
                                                      .setApiKey(literally(apiKey))
                                                      .build())

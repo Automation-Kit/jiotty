@@ -5,6 +5,7 @@ import com.google.inject.Injector;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.testutil.StartedLifecycleComponents;
 import net.yudichev.jiotty.common.time.TimeModule;
 import org.junit.jupiter.api.AfterEach;
@@ -30,7 +31,10 @@ class OctopusEnergyModuleTest {
             builder.withMeterRegistry(literally(new SimpleMeterRegistry()));
         }
         ExposedKeyModule<OctopusEnergy> module = builder.build();
-        Injector injector = Guice.createInjector(ExecutorModule.builder().build(), TimeModule.builder().build(), module);
+        Injector injector = Guice.createInjector(ExecutorModule.builder().build(),
+                                                 TimeModule.builder().build(),
+                                                 HttpClientFactoryModule.builder().build(),
+                                                 module);
 
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
         assertThat(startedComponents.startAll(injector)).isNotEmpty();

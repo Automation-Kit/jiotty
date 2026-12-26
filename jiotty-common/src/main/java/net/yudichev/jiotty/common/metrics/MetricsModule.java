@@ -29,6 +29,9 @@ import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotatio
 /// Every meter carries the common tags from [Builder#withCommonTag]. A [Timer] publishes a percentile histogram only if the timer is
 /// built with [Timer.Builder#publishPercentileHistogram()].
 public final class MetricsModule extends BaseLifecycleComponentModule {
+    /// The key of the common tag that names the application whose process publishes the meters.
+    public static final String APPLICATION_TAG = "application";
+
     private final BindingSpec<Integer> listenPortSpec;
     private final Tags commonTags;
 

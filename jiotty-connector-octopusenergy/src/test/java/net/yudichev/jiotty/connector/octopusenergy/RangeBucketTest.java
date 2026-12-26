@@ -31,7 +31,7 @@ class RangeBucketTest {
     }
 
     @Test
-    void tagValues_areDistinct() {
-        assertThat(Arrays.stream(RangeBucket.values()).map(RangeBucket::tagValue)).doesNotHaveDuplicates();
+    void metricTagValues_areDistinct() {
+        assertThat(Arrays.stream(RangeBucket.values()).map(RangeBucket::metricTagValue)).doesNotHaveDuplicates();
     }
 }

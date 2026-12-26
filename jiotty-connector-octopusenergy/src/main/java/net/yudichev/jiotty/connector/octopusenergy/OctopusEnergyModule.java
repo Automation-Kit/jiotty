@@ -11,6 +11,7 @@ import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.misc.LoggingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 
 import java.time.Duration;
 
@@ -65,7 +66,8 @@ public final class OctopusEnergyModule extends BaseExposedKeyModule<OctopusEnerg
             return this;
         }
 
-        /// Sets the [MeterRegistry] that times each Octopus API call and each HTTP request it sends. Defaults to a [NoopMeterRegistry] (unmetered).
+        /// Sets the [MeterRegistry] that times each Octopus API call. Defaults to a [NoopMeterRegistry] (unmetered). The HTTP requests of a call are timed by
+        /// the [HttpClientFactory] of the injector that this module is installed in.
         public Builder withMeterRegistry(BindingSpec<MeterRegistry> meterRegistrySpec) {
             this.meterRegistrySpec = checkNotNull(meterRegistrySpec);
             return this;

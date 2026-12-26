@@ -14,6 +14,7 @@ import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.observer.ObservableValue;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.calendar.Calendar;
@@ -47,14 +48,17 @@ import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static java.util.concurrent.CompletableFuture.failedFuture;
+import static java.util.function.Function.identity;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdownNow;
 import static net.yudichev.jiotty.common.security.LogRedaction.redacted;
 
 @SuppressWarnings({"FieldAccessNotGuarded", "NonFinalGuard"}) // @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see
 public class IcloudCalendarService extends BaseLifecycleComponent implements CalendarService {
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "icloud_calendar";
+
     private static final Logger logger = LogManager.getLogger(IcloudCalendarService.class);
 
     @VisibleForTesting
@@ -71,6 +75,7 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
     private final Duration timeout;
     private final String logSubjectId;
     private final TaskFailureReporter taskFailureReporter;
+    private final HttpClientFactory httpClientFactory;
     private final ObservableValue<AuthState> apiKeyState;
     /// The calendars the latest retrieval returned, by the collection each describes. An unchanged calendar keeps its existing [IcloudCalendar] instance
     /// across retrievals, so the consumer's identity-based change detection only fires on real changes.
@@ -96,8 +101,10 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
                                  @Password String password,
                                  @Timeout Duration timeout,
                                  @LogSubjectId String logSubjectId,
-                                 TaskFailureReporter taskFailureReporter) {
+                                 TaskFailureReporter taskFailureReporter,
+                                 HttpClientFactory httpClientFactory) {
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         // Callers subscribe from their own threads, also before start(), while the executor publishes.
         apiKeyState = ObservableValue.concurrent(new AuthState.TransientFailure("Initialising"),
                                                  e -> taskFailureReporter.onTaskException(AUTH_STATE_DELIVERY_TASK, e));
@@ -128,11 +135,12 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
     /// Overridden in tests to supply a mock client returning canned responses.
     @VisibleForTesting
     OkHttpClient createHttpClient() {
-        return newClient(timeout).newBuilder()
-                                 .followRedirects(false)
-                                 .followSslRedirects(false)
-                                 .addInterceptor(new CredentialRejectionAndServerErrorLoggingInterceptor(logSubjectId))
-                                 .build();
+        return httpClientFactory.newClient(HTTP_SERVICE, timeout)
+                                .newBuilder()
+                                .followRedirects(false)
+                                .followSslRedirects(false)
+                                .addInterceptor(new CredentialRejectionAndServerErrorLoggingInterceptor(logSubjectId))
+                                .build();
     }
 
     @Override
@@ -268,16 +276,8 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
                                                       Instant from,
                                                       Instant to,
                                                       Function<? super List<String>, ? extends T> parser) {
-        return executor.handleWhile(this::isStarted,
-                                    whenStarted(),
-                                    "Starting an iCloud calendar events read",
-                                    // the failure is always null: whenStarted() returns a completed future or one that never completes
-                                    (_, _) -> readCalendarDataUnlessSuspended(calendarUrl, loggableUrl, from, to, parser));
-    }
-
-    /// @return a future already completed while this service is started, and one that never completes once it has stopped
-    private CompletableFuture<@Nullable Void> whenStarted() {
-        return whenNotLifecycling(() -> isStartedPlain() ? completedFuture(null) : new CompletableFuture<>());
+        return submitWhileStarted(operation -> executor.submitOrFail(operation::get).thenCompose(identity()),
+                                  () -> readCalendarDataUnlessSuspended(calendarUrl, loggableUrl, from, to, parser));
     }
 
     private <T> CompletableFuture<T> readCalendarDataUnlessSuspended(HttpUrl calendarUrl,

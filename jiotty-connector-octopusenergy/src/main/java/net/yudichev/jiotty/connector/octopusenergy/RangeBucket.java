@@ -1,14 +1,17 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
+import net.yudichev.jiotty.common.rest.HttpRequestMetricTag;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
 import java.time.Instant;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 /// The length of the time range that an Octopus API call requests, rounded up to one of a few lengths, as the {@value OctopusApiMetrics#WINDOW_TAG} tag of
 /// the connector's meters names it. Octopus take longer to answer a longer range. Rounding the length to these few values limits each call to a few
 /// Prometheus time series.
-enum RangeBucket {
+enum RangeBucket implements HttpRequestMetricTag {
     ONE_DAY("1d", Duration.ofDays(1)),
     THREE_DAYS("3d", Duration.ofDays(3)),
     SEVEN_DAYS("7d", Duration.ofDays(7)),
@@ -21,12 +24,12 @@ enum RangeBucket {
     /// Every bucket, in declaration order, which puts the buckets with a length first, shortest first.
     private static final RangeBucket[] BUCKETS = values();
 
-    private final String tagValue;
+    private final String metricTagValue;
     /// The longest range that this bucket holds; `null` for a bucket that holds no range of a fixed length.
     private final @Nullable Duration maxLength;
 
-    RangeBucket(String tagValue, @Nullable Duration maxLength) {
-        this.tagValue = tagValue;
+    RangeBucket(String metricTagValue, @Nullable Duration maxLength) {
+        this.metricTagValue = checkNotNull(metricTagValue);
         this.maxLength = maxLength;
     }
 
@@ -41,7 +44,13 @@ enum RangeBucket {
         return LONGER;
     }
 
-    public String tagValue() {
-        return tagValue;
+    @Override
+    public String metricTagKey() {
+        return OctopusApiMetrics.WINDOW_TAG;
+    }
+
+    @Override
+    public String metricTagValue() {
+        return metricTagValue;
     }
 }

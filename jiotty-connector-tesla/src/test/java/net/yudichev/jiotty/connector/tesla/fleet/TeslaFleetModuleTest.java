@@ -8,6 +8,7 @@ import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
@@ -50,7 +51,7 @@ class TeslaFleetModuleTest {
                                                               .withLocalLogin(localLogin)
                                                               .withAnnotation(forAnnotation(annotation))
                                                               .build();
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(TeslaFleet.class, annotation));
         assertThat(injector.getInstance(module.getExposedKey())).isInstanceOf(TeslaFleetImpl.class);
@@ -69,7 +70,7 @@ class TeslaFleetModuleTest {
                                                               .withLoginPending(literally(loginPending))
                                                               .withAnnotation(forAnnotation(uniqueAnnotation()))
                                                               .build();
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
         List<LifecycleComponent> components = injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})
                                                       .stream().map(binding -> injector.getInstance(binding.getKey())).toList();
         components.forEach(LifecycleComponent::start);
@@ -101,6 +102,7 @@ class TeslaFleetModuleTest {
                                                               .build();
         var injector = Guice.createInjector(TimeModule.builder().build(),
                                             ExecutorModule.builder().build(),
+                                            HttpClientFactoryModule.builder().build(),
                                             new AbstractModule() {
                                                 @Override
                                                 protected void configure() {
@@ -118,7 +120,11 @@ class TeslaFleetModuleTest {
     void supportsTwoInstancesSideBySide() {
         ExposedKeyModule<TeslaFleet> first = moduleForSubject("user-1");
         ExposedKeyModule<TeslaFleet> second = moduleForSubject("user-2");
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), first, second);
+        var injector = Guice.createInjector(TimeModule.builder().build(),
+                                            ExecutorModule.builder().build(),
+                                            HttpClientFactoryModule.builder().build(),
+                                            first,
+                                            second);
 
         assertThat(injector.getInstance(first.getExposedKey())).isNotSameAs(injector.getInstance(second.getExposedKey()));
     }

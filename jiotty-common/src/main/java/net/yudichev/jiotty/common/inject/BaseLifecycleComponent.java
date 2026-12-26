@@ -1,5 +1,8 @@
 package net.yudichev.jiotty.common.inject;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
@@ -12,8 +15,10 @@ import static net.yudichev.jiotty.common.lang.Locks.inLock;
 
 @SuppressWarnings("AbstractClassWithoutAbstractMethods") // designed for extension
 public abstract class BaseLifecycleComponent implements LifecycleComponent {
+    private static final Logger logger = LogManager.getLogger(BaseLifecycleComponent.class);
+
     private final Lock lifecycleStateLock = new ReentrantLock();
-    /// True from the moment [#start()] begins until [#stop()] finishes. [#ifNotStopped(Runnable)] reads the flag from producer callback threads with an
+    /// True from the moment [#start()] begins until [#stop()] begins. [#ifNotStopped(Runnable)] reads the flag from producer callback threads with an
     /// opaque read and no lock, which keeps the callback path cheap. The lifecycle lock orders the accesses of the lifecycle transitions below, so those
     /// accesses need no stronger mode.
     private final AtomicBoolean startAttempted = new AtomicBoolean();
@@ -97,17 +102,71 @@ public abstract class BaseLifecycleComponent implements LifecycleComponent {
         });
     }
 
-    /// Hands `operation` to `submitter`, which runs it later, while this component is started.
+    /// Passes `operation` to `submitter`, which submits `operation` to an executor or a queue, if this component is started.
+    ///
+    /// A call that another thread makes during [#start()] waits for the start to finish.
+    ///
+    /// [#doStop()] can run on another thread while `operation` is running. If `operation` uses state that is unsafe to use while [#doStop()] is running,
+    /// `operation` must use that state inside [#whenNotLifecycling(Supplier)], whose argument never runs at the same time as [#doStart()] or [#doStop()].
     ///
     /// @param <T> the type of the operation's value
-    /// @return the operation's outcome, or a future that never completes if this component stops before the operation starts, even when the operation was
-    ///         submitted before the stop
+    /// @return the operation's outcome. The future never completes in any of these cases:
+    /// - this component is not started when this method is called;
+    /// - this component stops before the operation starts, even when the operation was submitted before the stop;
+    /// - the submission or the operation fails once this component has stopped.
     protected final <T> CompletableFuture<T> submitWhileStarted(Function<Supplier<CompletableFuture<T>>, CompletableFuture<T>> submitter,
                                                                 Supplier<? extends CompletableFuture<T>> operation) {
         // The submitted operation re-checks isStarted() when it starts, which can be after this component has stopped.
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? submitter.apply(() -> isStarted() ? operation.get() : new CompletableFuture<>())
-                                        : new CompletableFuture<>());
+        return executeWhileStarted(() -> submitter.apply(() -> isStarted() ? operation.get() : new CompletableFuture<>()));
+    }
+
+    /// Runs `operation` on the calling thread if this component is started.
+    ///
+    /// A call that another thread makes during [#start()] waits for the start to finish.
+    ///
+    /// [#doStop()] can run on another thread while `operation` is running. If `operation` uses state that is unsafe to use while [#doStop()] is running,
+    /// `operation` must use that state inside [#whenNotLifecycling(Supplier)], whose argument never runs at the same time as [#doStart()] or [#doStop()].
+    ///
+    /// @param <T> the type of the operation's value
+    /// @return the operation's outcome. The future never completes if this component is not started, or if the operation fails once this component has
+    ///         stopped.
+    protected final <T> CompletableFuture<T> executeWhileStarted(Supplier<? extends CompletableFuture<T>> operation) {
+        if (!isStartedAfterWaitingForStart()) {
+            return new CompletableFuture<>();
+        }
+        CompletableFuture<T> outcome;
+        try {
+            outcome = operation.get();
+        } catch (RuntimeException e) {
+            if (isStarted()) {
+                throw e;
+            }
+            return logFailureAndCreateNeverCompletingFuture(e);
+        }
+        return outcome.exceptionallyCompose(e -> isStarted() ? CompletableFuture.failedFuture(e) : logFailureAndCreateNeverCompletingFuture(e));
+    }
+
+    /// Checks whether this component is started. If another thread is running [#start()], this method first waits for [#start()] to finish.
+    ///
+    /// If [#stop()] is running, this method returns `false` immediately. Waiting for [#stop()] could deadlock, because [#doStop()] can be waiting for the
+    /// calling thread to finish.
+    ///
+    /// @return `true` if this component is started
+    private boolean isStartedAfterWaitingForStart() {
+        if (isStarted()) {
+            return true;
+        }
+        // While start() runs, startAttempted is true and started is false. While stop() runs, both are false.
+        // Opaque: stop() clears startAttempted before its volatile write to started. If isStarted() read the value that stop() wrote, this read therefore
+        // returns false.
+        boolean startMayBeRunning = startAttempted.getOpaque();
+        // start() holds the lifecycle lock until it finishes, so acquiring the lock waits for start().
+        return startMayBeRunning && whenNotLifecycling(this::isStartedPlain);
+    }
+
+    private <T> CompletableFuture<T> logFailureAndCreateNeverCompletingFuture(Throwable failure) {
+        logger.debug("{}: ignoring the failure of an operation, because this component has stopped", this, failure);
+        return new CompletableFuture<>();
     }
 
     protected void doStart() {

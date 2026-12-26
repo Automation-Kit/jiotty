@@ -7,6 +7,7 @@ import net.yudichev.jiotty.common.app.ApplicationLifecycleControl;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -39,6 +40,7 @@ final class AnthropicChatLocalRunner {
         var model = args.length > 1 ? args[1] : DEFAULT_MODEL;
         Application.builder()
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> AnthropicClientModule.builder()
                                                          .setApiKey(literally(apiKey))
                                                          .build())

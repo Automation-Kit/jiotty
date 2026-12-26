@@ -2,12 +2,19 @@ package net.yudichev.jiotty.connector.miele;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.MutableReference;
+import net.yudichev.jiotty.common.net.AnyCertificateTrustManager;
+import net.yudichev.jiotty.common.net.SslCustomisation;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.security.AuthState;
+import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.security.OAuth2TokenManager;
 import okhttp3.Call;
 import okhttp3.Connection;
@@ -21,9 +28,11 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okio.Buffer;
+import okio.ForwardingSource;
 import okio.Okio;
 import okio.Source;
 import okio.Timeout;
+import org.apache.logging.log4j.Level;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,18 +42,15 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -59,10 +65,12 @@ import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static com.google.common.net.HttpHeaders.CONTENT_TYPE;
 import static com.google.common.util.concurrent.MoreExecutors.newDirectExecutorService;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
-import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
+import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 import static net.yudichev.jiotty.common.rest.ContentTypes.CONTENT_TYPE_EVENT_STREAM;
+import static net.yudichev.jiotty.common.rest.HttpClientFactory.REQUEST_TIMER_NAME;
+import static net.yudichev.jiotty.common.rest.HttpClientFactory.SERVICE_TAG;
+import static net.yudichev.jiotty.common.rest.HttpClientFactory.STATUS_TAG;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.INTERNAL_SERVER_ERROR_500;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.connector.miele.MieleDishwasherImpl.ACTIONS_EVENT;
@@ -126,6 +134,7 @@ class MieleDishwasherImplEventStreamTest {
     /// Run on the read that follows an event response's content, before that read reports the end of the response or fails; `null` for none.
     private @Nullable Runnable eventResponseEndHook;
     private @Nullable MieleDishwasherImpl startedDishwasher;
+    private @Nullable LogCapture log;
 
     @BeforeEach
     void setUp() {
@@ -142,6 +151,7 @@ class MieleDishwasherImplEventStreamTest {
         if (startedDishwasher != null) {
             startedDishwasher.stop();
         }
+        closeIfNotNull(log);
     }
 
     @Test
@@ -340,10 +350,11 @@ class MieleDishwasherImplEventStreamTest {
     }
 
     @Test
-    void whenRejectionBodyCannotBeRead_thenReconnects() {
+    void whenServerRejectsStream_thenReconnectsAndLogsTheStatusWithoutTheBody() {
         eventResponseCode = INTERNAL_SERVER_ERROR_500;
-        eventResponseBodyFailsAfterContent = true;
+        eventResponseBody = "no stream for user-1";
         MieleDishwasherImpl dishwasher = startWithRecordedEventRequests();
+        log = LogCapture.capture(MieleDishwasherImpl.class, Level.DEBUG);
         dishwasher.subscribeToEvents(receivedEvents::add);
         clock.tick();
         assertThat(receivedEvents).containsExactly(STREAM_DISCONNECTED);
@@ -351,6 +362,8 @@ class MieleDishwasherImplEventStreamTest {
         clock.advanceTimeAndTick(RECONNECTION_PERIOD);
 
         assertThat(eventRequests).hasSizeGreaterThan(1);
+        assertThat(log.lines()).anySatisfy(line -> assertThat(line.message()).contains("response code " + INTERNAL_SERVER_ERROR_500))
+                               .allSatisfy(line -> assertThat(line.text()).noneMatch(text -> text.contains("user-1")));
     }
 
     @Test
@@ -506,18 +519,36 @@ class MieleDishwasherImplEventStreamTest {
     }
 
     @Test
+    void whenStreamIsOpen_thenItsRequestIsAlreadyTimed() {
+        stubEventStream();
+        var meterRegistry = new SimpleMeterRegistry();
+        var sampleCountsAtReads = new ArrayList<Long>();
+        Tags expectedTags = Tags.of(SERVICE_TAG, MieleDishwasherImpl.HTTP_SERVICE, STATUS_TAG, Integer.toString(OK_200));
+        Runnable sampleCountRecorder = () -> sampleCountsAtReads.add(meterRegistry.get(REQUEST_TIMER_NAME)
+                                                                                  .tags(expectedTags)
+                                                                                  .timer()
+                                                                                  .count());
+        MieleDishwasherImpl dishwasher = start("http://" + LOOPBACK_ADDRESS + ':' + wireMock.getPort() + BASE_PATH,
+                                               new HttpClientFactoryImpl(Optional.of(meterRegistry)),
+                                               builder -> builder.dispatcher(new Dispatcher(newDirectExecutorService()))
+                                                                 .addInterceptor(chain -> runBeforeEachBodyRead(chain.proceed(chain.request()),
+                                                                                                                sampleCountRecorder)));
+
+        dishwasher.subscribeToEvents(_ -> {});
+        clock.tick();
+
+        assertThat(sampleCountsAtReads).isNotEmpty().containsOnly(1L);
+    }
+
+    @Test
     void whenResubscribedOverTls_thenNewStreamUsesNewHttp11Connection() {
-        wireMock.stubFor(get(urlPathEqualTo(EVENTS_PATH)).willReturn(aResponse().withStatus(OK_200)
-                                                                                .withHeader(CONTENT_TYPE, CONTENT_TYPE_EVENT_STREAM)
-                                                                                .withBody(PING_EVENT_PAYLOAD)));
+        stubEventStream();
         var connectionProtocols = new ArrayList<Protocol>();
         var tcpConnections = new ArrayList<InetSocketAddress>();
-        var trustManager = new AnyCertificateTrustManager();
-        SSLContext sslContext = getAsUnchecked(() -> SSLContext.getInstance("TLS"));
-        asUnchecked(() -> sslContext.init(null, new TrustManager[]{trustManager}, null));
+        SslCustomisation sslCustomisation = AnyCertificateTrustManager.createSslCustomisation();
         MieleDishwasherImpl dishwasher = start("https://" + LOOPBACK_ADDRESS + ':' + wireMock.getRuntimeInfo().getHttpsPort() + BASE_PATH,
                                                builder -> builder.dispatcher(new Dispatcher(newDirectExecutorService()))
-                                                                 .sslSocketFactory(sslContext.getSocketFactory(), trustManager)
+                                                                 .sslSocketFactory(sslCustomisation.socketFactory(), sslCustomisation.trustManager())
                                                                  .hostnameVerifier((_, _) -> true)
                                                                  .eventListener(new EventListener() {
                                                                      @Override
@@ -541,6 +572,25 @@ class MieleDishwasherImplEventStreamTest {
         assertThat(tcpConnections).hasSize(2);
     }
 
+    private static void stubEventStream() {
+        wireMock.stubFor(get(urlPathEqualTo(EVENTS_PATH)).willReturn(aResponse().withStatus(OK_200)
+                                                                                .withHeader(CONTENT_TYPE, CONTENT_TYPE_EVENT_STREAM)
+                                                                                .withBody(PING_EVENT_PAYLOAD)));
+    }
+
+    /// @return `response` with a body that runs `action` before each read of the body of `response`
+    private static Response runBeforeEachBodyRead(Response response, Runnable action) {
+        ResponseBody body = response.body();
+        var source = new ForwardingSource(body.source()) {
+            @Override
+            public long read(Buffer sink, long byteCount) throws IOException {
+                action.run();
+                return super.read(sink, byteCount);
+            }
+        };
+        return response.newBuilder().body(ResponseBody.create(Okio.buffer(source), body.contentType(), body.contentLength())).build();
+    }
+
     private MieleDishwasherImpl startWithRecordedEventRequests() {
         return start(BASE_URL,
                      builder -> builder.dispatcher(new Dispatcher(newDirectExecutorService()))
@@ -552,11 +602,18 @@ class MieleDishwasherImplEventStreamTest {
     }
 
     private MieleDishwasherImpl start(String baseUrl, Consumer<? super OkHttpClient.Builder> streamingClientCustomiser) {
+        return start(baseUrl, new HttpClientFactoryImpl(Optional.empty()), streamingClientCustomiser);
+    }
+
+    private MieleDishwasherImpl start(String baseUrl,
+                                      HttpClientFactory httpClientFactory,
+                                      Consumer<? super OkHttpClient.Builder> streamingClientCustomiser) {
         var dishwasher = new MieleDishwasherImpl(DEVICE_ID,
                                                  tokenManager,
                                                  clock,
                                                  clock,
                                                  RetryableOperationExecutor.noRetries(),
+                                                 httpClientFactory,
                                                  baseUrl,
                                                  _ -> {},
                                                  streamingClientCustomiser,
@@ -677,24 +734,6 @@ class MieleDishwasherImplEventStreamTest {
         @Override
         public boolean awaitTermination(long timeout, TimeUnit unit) {
             return true;
-        }
-    }
-
-    /// An [X509TrustManager] that accepts every certificate, the self-signed one of the [WireMockExtension] server included.
-    private static final class AnyCertificateTrustManager implements X509TrustManager {
-        private static final X509Certificate[] NO_ISSUERS = new X509Certificate[0];
-
-        @Override
-        public void checkClientTrusted(X509Certificate[] chain, String authType) {
-        }
-
-        @Override
-        public void checkServerTrusted(X509Certificate[] chain, String authType) {
-        }
-
-        @Override
-        public X509Certificate[] getAcceptedIssuers() {
-            return NO_ISSUERS;
         }
     }
 }

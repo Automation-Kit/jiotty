@@ -6,6 +6,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
 import net.yudichev.jiotty.common.lang.MoreThrowables;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 
 import java.io.BufferedReader;
@@ -23,6 +24,7 @@ final class ShellyPlugManualRunner {
         Application.builder()
                    .addModule(() -> TimeModule.builder().build())
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> ShellyPlugModule.builder()
                                                     .setHost(literally(args[0]))
                                                     .build())

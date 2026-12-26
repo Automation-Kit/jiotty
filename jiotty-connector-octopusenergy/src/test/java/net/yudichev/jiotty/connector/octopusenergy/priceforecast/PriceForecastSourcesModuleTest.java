@@ -7,6 +7,7 @@ import com.google.inject.ProvisionException;
 import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +25,7 @@ class PriceForecastSourcesModuleTest {
         ExposedKeyModule<List<PriceForecastSource>> module = PriceForecastSourcesModule.builder().build();
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(new TypeLiteral<List<PriceForecastSource>>() {}));
-        Injector injector = Guice.createInjector(TimeModule.builder().build(), module);
+        Injector injector = createInjector(module);
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
     }
 
@@ -36,18 +37,22 @@ class PriceForecastSourcesModuleTest {
                                                                                        .build();
 
         assertThat(module.getExposedKey()).isNotEqualTo(Key.get(new TypeLiteral<List<PriceForecastSource>>() {}));
-        Injector injector = Guice.createInjector(TimeModule.builder().build(), module);
+        Injector injector = createInjector(module);
         assertThat(injector.getBinding(module.getExposedKey())).isNotNull();
     }
 
     // The provider refuses a blank User-Agent, so failing to provision it proves the configured value is the one it receives.
     @Test
     void build_withUserAgent_handsTheValueToTheProvider() {
-        Injector injector = Guice.createInjector(TimeModule.builder().build(), PriceForecastSourcesModule.builder().withUserAgent(literally(" ")).build());
+        Injector injector = createInjector(PriceForecastSourcesModule.builder().withUserAgent(literally(" ")).build());
 
         assertThatThrownBy(() -> injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})
                                          .forEach(binding -> injector.getInstance(binding.getKey())))
                 .isInstanceOf(ProvisionException.class)
                 .hasRootCauseInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static Injector createInjector(ExposedKeyModule<List<PriceForecastSource>> module) {
+        return Guice.createInjector(TimeModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
     }
 }

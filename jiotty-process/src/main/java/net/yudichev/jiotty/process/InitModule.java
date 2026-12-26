@@ -14,6 +14,7 @@ import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import net.yudichev.jiotty.common.keystore.KeyStoreAccessModule;
 import net.yudichev.jiotty.common.lang.TypedBuilder;
 import net.yudichev.jiotty.common.metrics.MetricsModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.logging.PersistingLog4jLevelConfiguratorModule;
@@ -75,9 +76,10 @@ public final class InitModule extends AbstractModule {
     @Override
     protected void configure() {
         install(ExecutorModule.builder().build());
+        install(HttpClientFactoryModule.builder().build());
         if (applicationName != null) {
             install(MetricsModule.builder()
-                                 .withCommonTag("application", applicationName)
+                                 .withCommonTag(MetricsModule.APPLICATION_TAG, applicationName)
                                  .build());
         }
         install(timeModule);
@@ -185,7 +187,7 @@ public final class InitModule extends AbstractModule {
 
         /// Triggers installation of [MetricsModule] at the **root** injector.
         ///
-        /// @param applicationName the `application` metric common tag.
+        /// @param applicationName the value of the {@value MetricsModule#APPLICATION_TAG} metric common tag.
         public Builder withMetrics(String applicationName) {
             this.applicationName = checkNotNull(applicationName);
             return this;

@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.connector.homeassistant;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.reflect.TypeParameter;
 import com.google.common.reflect.TypeToken;
@@ -8,6 +9,7 @@ import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.rest.ContentTypes;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.RestClients;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -28,6 +30,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static com.google.common.net.HttpHeaders.CONTENT_TYPE;
 import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
@@ -35,9 +38,17 @@ import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
+import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 
 public final class HomeAssistantClientImpl extends BaseLifecycleComponent implements HomeAssistantClient {
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "home_assistant";
+
     private static final Logger logger = LogManager.getLogger(HomeAssistantClientImpl.class);
+
+    private static final MediaType JSON = MediaType.get(ContentTypes.CONTENT_TYPE_JSON);
+    private static final TypeToken<List<HALogbookEntry>> LOGBOOK_TYPE = new TypeToken<>() {};
+    private static final TypeToken<List<List<HAHistoryEntry>>> HISTORY_TYPE = new TypeToken<>() {};
 
     private final String baseUrl;
     private final String accessToken;
@@ -53,17 +64,19 @@ public final class HomeAssistantClientImpl extends BaseLifecycleComponent implem
 
     private final AtomicLong requestIdGenerator = new AtomicLong();
 
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient client;
 
     @Inject
-    public HomeAssistantClientImpl(@BaseUrl String baseUrl, @AccessToken String accessToken) {
+    public HomeAssistantClientImpl(@BaseUrl String baseUrl, @AccessToken String accessToken, HttpClientFactory httpClientFactory) {
         this.baseUrl = checkNotNull(baseUrl);
         this.accessToken = checkNotNull(accessToken);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
     }
 
     @Override
     protected void doStart() {
-        client = RestClients.newClient();
+        client = httpClientFactory.newClient(HTTP_SERVICE);
     }
 
     @Override
@@ -117,19 +130,20 @@ public final class HomeAssistantClientImpl extends BaseLifecycleComponent implem
     }
 
     private <T> CompletableFuture<T> invokeGet(String path, TypeToken<T> responseType) {
-        long requestId = requestIdGenerator.incrementAndGet();
-        logger.debug("[{}] Invoking GET {}", requestId, path);
-        var request = new Request.Builder().url(baseUrl + '/' + path)
-                                           .header("Authorization", "Bearer " + accessToken)
-                                           .get()
-                                           .build();
-        return callAndLogResponse(request, requestId, responseType);
+        return executeWhileStarted(() -> {
+            long requestId = requestIdGenerator.incrementAndGet();
+            logger.debug("[{}] Invoking GET {}", requestId, path);
+            Request request = new Request.Builder().url(baseUrl + '/' + path)
+                                                   .header(AUTHORIZATION, BEARER_PREFIX + accessToken)
+                                                   .get()
+                                                   .build();
+            return callAndLogResponse(request, requestId, responseType);
+        });
     }
 
     private <T> CompletableFuture<T> callAndLogResponse(Request request, long requestId, TypeToken<T> responseType) {
-        return whenStartedAndNotLifecycling(
-                () -> RestClients.call(client.newCall(request), responseType)
-                                 .whenComplete((o, throwable) -> logger.debug("[{}] Response {}", requestId, o, throwable)));
+        return RestClients.call(client.newCall(request), responseType)
+                          .whenComplete((o, throwable) -> logger.debug("[{}] Response {}", requestId, o, throwable));
     }
 
     @BindingAnnotation
@@ -148,11 +162,14 @@ public final class HomeAssistantClientImpl extends BaseLifecycleComponent implem
 
     private class BaseDomain<A> implements Domain<A> {
         protected final String domainId;
-        private final TypeToken<A> attrType;
+        private final TypeToken<HAState<A>> stateType;
+        private final TypeToken<List<HAState<A>>> statesType;
 
         protected BaseDomain(String domainId) {
             this.domainId = checkNotNull(domainId);
-            attrType = new TypeToken<>(getClass()) {};
+            var attrType = new TypeToken<A>(getClass()) {};
+            stateType = new TypeToken<HAState<A>>() {}.where(new TypeParameter<>() {}, attrType);
+            statesType = new TypeToken<List<HAState<A>>>() {}.where(new TypeParameter<>() {}, attrType);
         }
 
         @Override
@@ -161,22 +178,20 @@ public final class HomeAssistantClientImpl extends BaseLifecycleComponent implem
         }
 
         protected CompletableFuture<List<HAState<A>>> invokePostServices(String service, Object body) {
-            long requestId = requestIdGenerator.incrementAndGet();
-            logger.debug("[{}] Invoking POST {}.{}({})", requestId, domainId, service, body);
-            var request = new Request.Builder().url(baseUrl + "/services/" + domainId + "/" + service)
-                                               .header("Authorization", "Bearer " + accessToken)
-                                               .addHeader(CONTENT_TYPE, ContentTypes.CONTENT_TYPE_JSON)
-                                               .post(RequestBody.create(Json.stringify(body), MediaType.get(ContentTypes.CONTENT_TYPE_JSON)))
-                                               .build();
-            return callAndLogResponse(request, requestId,
-                                      new TypeToken<List<HAState<A>>>() {}
-                                              .where(new TypeParameter<>() {}, attrType));
+            return executeWhileStarted(() -> {
+                long requestId = requestIdGenerator.incrementAndGet();
+                logger.debug("[{}] Invoking POST {}.{}({})", requestId, domainId, service, body);
+                Request request = new Request.Builder().url(baseUrl + "/services/" + domainId + "/" + service)
+                                                       .header(AUTHORIZATION, BEARER_PREFIX + accessToken)
+                                                       .addHeader(CONTENT_TYPE, ContentTypes.CONTENT_TYPE_JSON)
+                                                       .post(RequestBody.create(Json.stringify(body), JSON))
+                                                       .build();
+                return callAndLogResponse(request, requestId, statesType);
+            });
         }
 
         protected CompletableFuture<HAState<A>> invokeGetState(String domainlessEntityId) {
-            return invokeGet("states/" + domainId + '.' + domainlessEntityId,
-                             new TypeToken<HAState<A>>() {}
-                                     .where(new TypeParameter<>() {}, attrType));
+            return invokeGet("states/" + domainId + '.' + domainlessEntityId, stateType);
         }
     }
 
@@ -264,7 +279,7 @@ public final class HomeAssistantClientImpl extends BaseLifecycleComponent implem
             return invokeGet("logbook" + from.map(t -> "/" + t).orElse("")
                              + "?entity=" + URLEncoder.encode(entityId, UTF_8)
                              + to.map(t -> "&end_time=" + t).orElse(""),
-                             new TypeToken<>() {});
+                             LOGBOOK_TYPE);
         }
     }
 
@@ -277,16 +292,15 @@ public final class HomeAssistantClientImpl extends BaseLifecycleComponent implem
                              + "?filter_entity_id=" + URLEncoder.encode(String.join(",", entityIds), UTF_8)
                              + "&minimal_response&no_attributes"
                              + to.map(t -> "&end_time=" + t).orElse(""),
-                             new TypeToken<List<List<HAHistoryEntry>>>() {})
+                             HISTORY_TYPE)
                     .thenApply(lists -> {
                         var resultBuilder = ImmutableMap.<String, List<HAHistoryEntry>>builderWithExpectedSize(lists.size());
                         for (List<HAHistoryEntry> entityList : lists) {
-                            String entityId = entityList.isEmpty()
-                                              ? null
-                                              : entityList.getFirst()
-                                                          .entityId()
-                                                          .orElseThrow(() -> new RuntimeException("Unexpectedly missing entityId on the first history element"));
-                            if (entityId != null) {
+                            if (!entityList.isEmpty()) {
+                                String entityId = entityList.getFirst()
+                                                            .entityId()
+                                                            .orElseThrow(() -> new RuntimeException(
+                                                                    "Unexpectedly missing entityId on the first history element"));
                                 resultBuilder.put(entityId, entityList);
                             }
                         }

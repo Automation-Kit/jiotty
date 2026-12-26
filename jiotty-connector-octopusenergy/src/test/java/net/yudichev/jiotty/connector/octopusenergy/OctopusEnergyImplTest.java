@@ -1,6 +1,7 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegistry;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
@@ -8,14 +9,18 @@ import net.yudichev.jiotty.common.async.backoff.RecordingRetryableOperationExecu
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.misc.RecordingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamGoneException;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
+import net.yudichev.jiotty.common.rest.HttpRequestMetricTags;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
+import net.yudichev.jiotty.common.rest.LoopbackHttpServer;
 import net.yudichev.jiotty.common.rest.OkHttpStubs.PendingCall;
 import net.yudichev.jiotty.common.rest.RestClients;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import okhttp3.Call;
 import okhttp3.Callback;
-import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -55,7 +60,9 @@ import static com.google.common.base.Throwables.getCausalChain;
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
+import static net.yudichev.jiotty.common.lang.Closeable.closeIfNotNull;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_GATEWAY_502;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
@@ -163,6 +170,8 @@ class OctopusEnergyImplTest {
     private OctopusEnergyImpl octopusEnergy;
     /// The real client that a test obtained from [OctopusEnergyImpl#createHttpClient]; `null` in a test that obtained none.
     private @Nullable OkHttpClient createdClient;
+    /// The server to which a test sent real requests; `null` in a test that started no server.
+    private @Nullable LoopbackHttpServer server;
 
     @BeforeEach
     void setUp() {
@@ -187,9 +196,10 @@ class OctopusEnergyImplTest {
                                               taskFailureReporter,
                                               clock,
                                               clock,
-                                              meterRegistry) {
+                                              meterRegistry,
+                                              new HttpClientFactoryImpl(Optional.empty())) {
             @Override
-            OkHttpClient createHttpClient(EventListener.Factory requestListenerFactory) {
+            OkHttpClient createHttpClient() {
                 return httpClient;
             }
         };
@@ -244,6 +254,7 @@ class OctopusEnergyImplTest {
         if (createdClient != null) {
             RestClients.shutdown(createdClient);
         }
+        closeIfNotNull(server);
     }
 
     @Test
@@ -1389,8 +1400,8 @@ class OctopusEnergyImplTest {
 
             assertThat(latestReading).succeedsWithin(Duration.ZERO);
         }
-        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.LATEST_COSTED_READING.tagValue(),
-                                                          RangeBucket.THREE_DAYS.tagValue(),
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.LATEST_COSTED_READING.metricTagValue(),
+                                                          RangeBucket.THREE_DAYS.metricTagValue(),
                                                           OctopusApiMetrics.SUCCESS_OUTCOME,
                                                           1L));
     }
@@ -1419,8 +1430,8 @@ class OctopusEnergyImplTest {
             assertThat(body.path("variables").path(ACCOUNT_NUMBER_VARIABLE).asText()).isEqualTo(ACCOUNT_ID);
             assertThat(body.path("query").asText()).doesNotContain(ACCOUNT_ID);
         });
-        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.DEVICES.tagValue(),
-                                                          RangeBucket.NONE.tagValue(),
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.DEVICES.metricTagValue(),
+                                                          RangeBucket.NONE.metricTagValue(),
                                                           OctopusApiMetrics.SUCCESS_OUTCOME,
                                                           1L));
     }
@@ -1515,8 +1526,8 @@ class OctopusEnergyImplTest {
         }
 
         assertThat(requestLog).hasSize(2);
-        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.CONSUMPTION.tagValue(),
-                                                          RangeBucket.ONE_DAY.tagValue(),
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.CONSUMPTION.metricTagValue(),
+                                                          RangeBucket.ONE_DAY.metricTagValue(),
                                                           OctopusApiMetrics.SUCCESS_OUTCOME,
                                                           1L));
     }
@@ -1529,8 +1540,8 @@ class OctopusEnergyImplTest {
             assertThat(account.getAccount()).isCompletedExceptionally();
         }
 
-        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.ACCOUNT.tagValue(),
-                                                          RangeBucket.NONE.tagValue(),
+        assertThat(recordedCalls()).containsExactly(tuple(OctopusCall.ACCOUNT.metricTagValue(),
+                                                          RangeBucket.NONE.metricTagValue(),
                                                           OctopusApiMetrics.FAILURE_OUTCOME,
                                                           1L));
     }
@@ -1570,18 +1581,41 @@ class OctopusEnergyImplTest {
             clock.tick();
         }
 
-        assertThat(requestLog).extracting(request -> request.tag(OctopusRequestTag.class))
-                              .containsExactlyInAnyOrder(new OctopusRequestTag(OctopusCall.PRODUCTS, RangeBucket.NONE),
-                                                         new OctopusRequestTag(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE),
-                                                         new OctopusRequestTag(OctopusCall.UNIT_RATES, RangeBucket.THREE_DAYS),
-                                                         new OctopusRequestTag(OctopusCall.DAY_UNIT_RATES, RangeBucket.THREE_DAYS),
-                                                         new OctopusRequestTag(OctopusCall.NIGHT_UNIT_RATES, RangeBucket.THREE_DAYS),
-                                                         new OctopusRequestTag(OctopusCall.STANDING_CHARGES, RangeBucket.THREE_DAYS),
-                                                         new OctopusRequestTag(OctopusCall.ACCOUNT, RangeBucket.NONE),
-                                                         new OctopusRequestTag(OctopusCall.CONSUMPTION, RangeBucket.THREE_DAYS),
-                                                         new OctopusRequestTag(OctopusCall.KRAKEN_TOKEN, RangeBucket.NONE),
-                                                         new OctopusRequestTag(OctopusCall.COSTED_CONSUMPTION, RangeBucket.ONE_DAY),
-                                                         new OctopusRequestTag(OctopusCall.LATEST_COSTED_READING, RangeBucket.SEVEN_DAYS));
+        assertThat(requestLog).extracting(request -> request.tag(HttpRequestMetricTags.class))
+                              .containsExactlyInAnyOrder(HttpRequestMetricTags.of(OctopusCall.PRODUCTS, RangeBucket.NONE),
+                                                         HttpRequestMetricTags.of(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE),
+                                                         HttpRequestMetricTags.of(OctopusCall.UNIT_RATES, RangeBucket.THREE_DAYS),
+                                                         HttpRequestMetricTags.of(OctopusCall.DAY_UNIT_RATES, RangeBucket.THREE_DAYS),
+                                                         HttpRequestMetricTags.of(OctopusCall.NIGHT_UNIT_RATES, RangeBucket.THREE_DAYS),
+                                                         HttpRequestMetricTags.of(OctopusCall.STANDING_CHARGES, RangeBucket.THREE_DAYS),
+                                                         HttpRequestMetricTags.of(OctopusCall.ACCOUNT, RangeBucket.NONE),
+                                                         HttpRequestMetricTags.of(OctopusCall.CONSUMPTION, RangeBucket.THREE_DAYS),
+                                                         HttpRequestMetricTags.of(OctopusCall.KRAKEN_TOKEN, RangeBucket.NONE),
+                                                         HttpRequestMetricTags.of(OctopusCall.COSTED_CONSUMPTION, RangeBucket.ONE_DAY),
+                                                         HttpRequestMetricTags.of(OctopusCall.LATEST_COSTED_READING, RangeBucket.SEVEN_DAYS));
+    }
+
+    /// Octopus responds with a 401 or a 403 to an account request when it rejects one account's API key. No other request carries that key in a header.
+    @Test
+    void onlyAccountRequests_carryRoutineStatuses() {
+        stubGraphQl(TOKEN_FIELD, createTokenAnswer(TOKEN));
+
+        octopusEnergy.listProducts(PRODUCTS_AVAILABLE_AT);
+        try (OctopusAccountService account = octopusEnergy.account(ACCOUNT_ID, API_KEY)) {
+            account.getAccount();
+            account.getConsumption(MPAN, "99XXX99999", Instant.parse("2024-01-01T00:00:00Z"), Instant.parse("2024-01-04T00:00:00Z"));
+            account.getCostedConsumption(MPAN, READINGS_FROM, READINGS_LAST_SLOT_START);
+            clock.tick();
+        }
+
+        var accountRoutineStatuses = RoutineHttpStatuses.of(UNAUTHORIZED_401, FORBIDDEN_403);
+        assertThat(requestLog).extracting(request -> request.tag(HttpRequestMetricTags.class), request -> request.tag(RoutineHttpStatuses.class))
+                              .containsExactlyInAnyOrder(tuple(HttpRequestMetricTags.of(OctopusCall.PRODUCTS, RangeBucket.NONE), null),
+                                                         tuple(HttpRequestMetricTags.of(OctopusCall.ACCOUNT, RangeBucket.NONE), accountRoutineStatuses),
+                                                         tuple(HttpRequestMetricTags.of(OctopusCall.CONSUMPTION, RangeBucket.THREE_DAYS),
+                                                               accountRoutineStatuses),
+                                                         tuple(HttpRequestMetricTags.of(OctopusCall.KRAKEN_TOKEN, RangeBucket.NONE), null),
+                                                         tuple(HttpRequestMetricTags.of(OctopusCall.COSTED_CONSUMPTION, RangeBucket.ONE_DAY), null));
     }
 
     @Test
@@ -1601,30 +1635,44 @@ class OctopusEnergyImplTest {
     }
 
     @Test
-    void createHttpClient_installsTheRequestListenerFactory() {
-        EventListener.Factory requestListenerFactory = _ -> EventListener.NONE;
-        var unstubbedOctopusEnergy = new OctopusEnergyImpl(healthHandler,
-                                                           retryExecutor,
-                                                           new ListenerBackedTaskExceptionHandlerRegistry(),
-                                                           clock,
-                                                           clock,
-                                                           meterRegistry);
+    void createHttpClient_timesEachRequestWithTheServiceStatusCallAndWindowTagsOnly() {
+        LoopbackHttpServer loopbackServer = LoopbackHttpServer.start().addStatusHandler("/", OK_200);
+        server = loopbackServer;
+        var requestMeterRegistry = new SimpleMeterRegistry();
+        OkHttpClient client = createRealHttpClient(new HttpClientFactoryImpl(Optional.of(requestMeterRegistry)));
+        HttpRequestMetricTags requestTags = new OctopusRequestTag(OctopusCall.ACCOUNT, RangeBucket.NONE).httpMetricTags();
+        Request request = new Request.Builder().url(loopbackServer.url("/"))
+                                               .tag(HttpRequestMetricTags.class, requestTags)
+                                               .build();
 
-        OkHttpClient client = unstubbedOctopusEnergy.createHttpClient(requestListenerFactory);
-        createdClient = client;
+        try (Response response = getAsUnchecked(() -> client.newCall(request).execute())) {
+            assertThat(response.code()).isEqualTo(OK_200);
+        }
 
-        assertThat(client.eventListenerFactory()).isSameAs(requestListenerFactory);
+        // The tags of a meter are exported with every sample, so no tag may hold an account number, an MPAN or a meter serial.
+        assertThat(requestMeterRegistry.find(HttpClientFactory.REQUEST_TIMER_NAME).timers())
+                .singleElement()
+                .satisfies(timer -> assertThat(timer.getId().getTags())
+                        .containsExactlyInAnyOrder(Tag.of(HttpClientFactory.SERVICE_TAG, OctopusEnergyImpl.HTTP_SERVICE),
+                                                   Tag.of(HttpClientFactory.STATUS_TAG, Integer.toString(OK_200)),
+                                                   Tag.of(OctopusApiMetrics.CALL_TAG, OctopusCall.ACCOUNT.metricTagValue()),
+                                                   Tag.of(OctopusApiMetrics.WINDOW_TAG, RangeBucket.NONE.metricTagValue())));
     }
 
     @Test
     void createHttpClient_followsNoRedirect() {
-        var unstubbedOctopusEnergy = new OctopusEnergyImpl(healthHandler, retryExecutor, taskFailureReporter, clock, clock, meterRegistry);
-
-        OkHttpClient client = unstubbedOctopusEnergy.createHttpClient(_ -> EventListener.NONE);
-        createdClient = client;
+        OkHttpClient client = createRealHttpClient(new HttpClientFactoryImpl(Optional.empty()));
 
         assertThat(client.followRedirects()).isFalse();
         assertThat(client.followSslRedirects()).isFalse();
+    }
+
+    /// Creates the connector's real HTTP client with `httpClientFactory`. [#tearDown] shuts the client down.
+    private OkHttpClient createRealHttpClient(HttpClientFactory httpClientFactory) {
+        var unstubbedOctopusEnergy = new OctopusEnergyImpl(healthHandler, retryExecutor, taskFailureReporter, clock, clock, meterRegistry, httpClientFactory);
+        OkHttpClient client = unstubbedOctopusEnergy.createHttpClient();
+        createdClient = client;
+        return client;
     }
 
     @Test

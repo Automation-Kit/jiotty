@@ -15,7 +15,7 @@ import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.backoff.BackOff;
 import net.yudichev.jiotty.common.lang.backoff.ExponentialBackOff;
-import net.yudichev.jiotty.common.rest.ContentTypes;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.security.OAuth2TokenManager;
@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.net.HttpHeaders.ACCEPT;
@@ -65,8 +66,8 @@ import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 import static net.yudichev.jiotty.common.rest.ContentTypes.CONTENT_TYPE_EVENT_STREAM;
+import static net.yudichev.jiotty.common.rest.ContentTypes.CONTENT_TYPE_JSON;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdownNow;
 import static net.yudichev.jiotty.connector.miele.MieleStreamConnected.STREAM_CONNECTED;
@@ -101,9 +102,17 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
     @VisibleForTesting
     static final String PING_EVENT = "ping";
     private static final TypeToken<Map<String, MieleActions>> ACTIONS_BY_DEVICE_ID = new TypeToken<>() {};
+    private static final TypeToken<List<MieleProgram>> PROGRAMS_TYPE = new TypeToken<>() {};
+    private static final TypeToken<MieleActions> ACTIONS_TYPE = TypeToken.of(MieleActions.class);
+    private static final MediaType JSON = MediaType.get(CONTENT_TYPE_JSON);
     private static final Duration MAX_RECONNECT_TIME_BEFORE_GIVING_UP = Duration.ofDays(7);
     private static final List<Protocol> EVENTING_PROTOCOLS = ImmutableList.of(Protocol.HTTP_1_1);
     private static final ObjectWriter COMMAND_WRITER = Json.createWriterFor(MieleCommand.class);
+    private static final MieleCommand POWER_ON_COMMAND = MieleCommand.builder().setPowerOn(true).build();
+    private static final MieleCommand POWER_OFF_COMMAND = MieleCommand.builder().setPowerOff(true).build();
+    /// The `service` of both the command client and the event-stream client, so that the two are timed as one third-party API.
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "miele";
     /// Shared by the stream executors of every [MieleDishwasherImpl], so that a connection id in the logs names one connection of one dishwasher.
     private static final AtomicInteger connectionIdGenerator = new AtomicInteger();
 
@@ -114,6 +123,7 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
     private final ExecutorFactory executorFactory;
     private final CurrentDateTimeProvider dateTimeProvider;
     private final RetryableOperationExecutor retryableOperationExecutor;
+    private final HttpClientFactory httpClientFactory;
     private final Consumer<? super OkHttpClient.Builder> commandClientCustomiser;
     private final Consumer<? super OkHttpClient.Builder> streamingClientCustomiser;
     private final int getCallRetryCount;
@@ -129,41 +139,48 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
                                @Dependency OAuth2TokenManager tokenManager,
                                ExecutorFactory executorFactory,
                                CurrentDateTimeProvider dateTimeProvider,
-                               @Dependency RetryableOperationExecutor retryableOperationExecutor) {
+                               @Dependency RetryableOperationExecutor retryableOperationExecutor,
+                               HttpClientFactory httpClientFactory) {
         this(deviceId,
              tokenManager,
              executorFactory,
              dateTimeProvider,
              retryableOperationExecutor,
+             httpClientFactory,
              "https://api.mcs3.miele.com/v1",
              _ -> {},
              _ -> {},
              3);
     }
 
+    @VisibleForTesting
     MieleDishwasherImpl(String deviceId,
                         OAuth2TokenManager tokenManager,
                         ExecutorFactory executorFactory,
                         CurrentDateTimeProvider dateTimeProvider,
                         RetryableOperationExecutor retryableOperationExecutor,
+                        HttpClientFactory httpClientFactory,
                         String baseUrl,
                         Consumer<? super OkHttpClient.Builder> commandClientCustomiser,
-                        Consumer<? super OkHttpClient.Builder> streamingClientCustomiser, int getCallRetryCount) {
+                        Consumer<? super OkHttpClient.Builder> streamingClientCustomiser,
+                        int getCallRetryCount) {
         this.deviceId = checkNotNull(deviceId);
         this.tokenManager = checkNotNull(tokenManager);
         this.executorFactory = checkNotNull(executorFactory);
         this.dateTimeProvider = checkNotNull(dateTimeProvider);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         this.baseUrl = checkNotNull(baseUrl);
         this.commandClientCustomiser = checkNotNull(commandClientCustomiser);
         this.streamingClientCustomiser = checkNotNull(streamingClientCustomiser);
+        checkArgument(getCallRetryCount >= 0, "getCallRetryCount must not be negative, but was %s", getCallRetryCount);
         this.getCallRetryCount = getCallRetryCount;
         eventsUrl = HttpUrl.get(baseUrl + devicePath(deviceId, EVENTS_ENDPOINT));
     }
 
     @Override
     protected void doStart() {
-        eventingClient = newClient(builder -> {
+        eventingClient = httpClientFactory.newStreamingClient(HTTP_SERVICE, builder -> {
             streamingClientCustomiser.accept(builder);
             // HTTP/1.1 and a pool that keeps no idle connection, so that every connect, a re-subscription's included, opens a new TCP connection
             builder.readTimeout(ZERO)
@@ -172,7 +189,7 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
                    .protocols(EVENTING_PROTOCOLS)
                    .connectionPool(new ConnectionPool(0, 1, MINUTES));
         });
-        commandClient = newClient(commandClientCustomiser);
+        commandClient = httpClientFactory.newClient(HTTP_SERVICE, commandClientCustomiser);
         executor = executorFactory.createSingleThreadedSchedulingExecutor("MieleDishwasher");
         sharedEventStream = new SharedEventStream(executor, eventingClient);
         CompletableFuture<Void> firstToken = new CompletableFuture<>();
@@ -215,18 +232,18 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
 
     @Override
     public CompletableFuture<List<MieleProgram>> getPrograms() {
-        return invokeGet(PROGRAMS_ENDPOINT, new TypeToken<List<MieleProgram>>() {})
+        return invokeGet(PROGRAMS_ENDPOINT, PROGRAMS_TYPE)
                 // Miele sends rubbish with repeated empty programs with id=0
                 .thenApply(programs -> programs.stream().filter(program -> program.id() != 0).collect(toImmutableList()));
     }
 
     @Override
     public CompletableFuture<MieleActions> getActions() {
-        return invokeGet(ACTIONS_ENDPOINT, new TypeToken<>() {});
+        return invokeGet(ACTIONS_ENDPOINT, ACTIONS_TYPE);
     }
 
     private <T> CompletableFuture<T> invokeGet(String endpoint, TypeToken<T> responseType) {
-        return whenStartedAndNotLifecycling(() -> {
+        return executeWhileStarted(() -> {
             logger.debug("[{}] invoking GET {}", deviceId, endpoint);
             Request request = newDeviceRequest(deviceUrl(endpoint)).get().build();
             return call(commandClient.newCall(request), responseType, getCallRetryCount).whenComplete(logResult());
@@ -235,37 +252,35 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
 
     @Override
     public CompletableFuture<Void> startProgram(int programId) {
-        return invokePut(PROGRAMS_ENDPOINT, builder -> builder.setProgramId(programId));
+        return invokePut(PROGRAMS_ENDPOINT, MieleCommand.builder().setProgramId(programId).build());
     }
 
     @Override
     public CompletableFuture<Void> powerOn() {
-        return getActions().thenCompose(actions -> actions.powerOnAvailable()
-                                                   ? invokePut(ACTIONS_ENDPOINT, builder -> builder.setPowerOn(true))
-                                                   : CompletableFuture.completedFuture(null));
+        return executeWhileStarted(() -> getActions().thenComposeAsync(actions -> actions.powerOnAvailable()
+                                                                                  ? invokePut(ACTIONS_ENDPOINT, POWER_ON_COMMAND)
+                                                                                  : CompletableFuture.completedFuture(null),
+                                                                       executor));
     }
 
     @Override
     public CompletableFuture<Void> powerOff() {
-        return getActions().thenCompose(actions -> actions.powerOffAvailable()
-                                                   ? invokePut(ACTIONS_ENDPOINT, builder -> builder.setPowerOff(true))
-                                                   : CompletableFuture.completedFuture(null));
+        return executeWhileStarted(() -> getActions().thenComposeAsync(actions -> actions.powerOffAvailable()
+                                                                                  ? invokePut(ACTIONS_ENDPOINT, POWER_OFF_COMMAND)
+                                                                                  : CompletableFuture.completedFuture(null),
+                                                                       executor));
     }
 
-    private CompletableFuture<Void> invokePut(String endpoint, Consumer<MieleCommand.Builder> commandBuilder) {
-        return whenStartedAndNotLifecycling(() -> {
-            var builder = MieleCommand.builder();
-            commandBuilder.accept(builder);
-            var command = builder.build();
-            logger.debug("[{}] invoking PUT {}: {}", deviceId, endpoint, command);
-            Request request = newDeviceRequest(deviceUrl(endpoint)).put(RequestBody.create(getAsUnchecked(() -> COMMAND_WRITER.writeValueAsString(command)),
-                                                                                           MediaType.get(ContentTypes.CONTENT_TYPE_JSON)))
-                                                                   .addHeader(CONTENT_TYPE, ContentTypes.CONTENT_TYPE_JSON)
-                                                                   .build();
-
-            return retryableOperationExecutor.withBackOffAndRetry(command.toString(), () -> call(commandClient.newCall(request), Void.class, 1))
-                                             .whenComplete(logResult());
-        });
+    private CompletableFuture<Void> invokePut(String endpoint, MieleCommand command) {
+        return submitWhileStarted(operation -> retryableOperationExecutor.withBackOffAndRetry(command.toString(), operation).whenComplete(logResult()),
+                                  () -> {
+                                      logger.debug("[{}] invoking PUT {}: {}", deviceId, endpoint, command);
+                                      Request request = newDeviceRequest(deviceUrl(endpoint))
+                                              .put(RequestBody.create(getAsUnchecked(() -> COMMAND_WRITER.writeValueAsString(command)), JSON))
+                                              .addHeader(CONTENT_TYPE, CONTENT_TYPE_JSON)
+                                              .build();
+                                      return call(commandClient.newCall(request), Void.class, 1);
+                                  });
     }
 
     private HttpUrl deviceUrl(String endpoint) {
@@ -502,7 +517,7 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
                         // ! HTTP thread !
                         try (ResponseBody responseBody = response.body()) {
                             if (!response.isSuccessful()) {
-                                String failureReason = "failed to open SSE stream: response code " + response.code() + ", " + describe(responseBody);
+                                String failureReason = "failed to open SSE stream: response code " + response.code();
                                 executeIfCurrent("handle event stream rejection", () -> onConnectionFailed(failureReason));
                                 return;
                             }
@@ -600,14 +615,6 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
                     ifNotStopped(action);
                 } else {
                     logger.debug("[{}][{}] ignoring '{}' of a connection other than the stream's current one", deviceId, id, taskName);
-                }
-            }
-
-            private static String describe(ResponseBody responseBody) {
-                try {
-                    return "body: " + responseBody.string();
-                } catch (IOException | RuntimeException e) {
-                    return "failed getting response body: " + humanReadableMessage(e);
                 }
             }
         }

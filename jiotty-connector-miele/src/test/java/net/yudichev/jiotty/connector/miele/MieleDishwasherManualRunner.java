@@ -6,6 +6,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
 import net.yudichev.jiotty.common.lang.MoreThrowables;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.persistence.varstore.VarStoreModule;
 
@@ -25,6 +26,7 @@ final class MieleDishwasherManualRunner {
         Application.builder()
                    .addModule(() -> TimeModule.builder().build())
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> VarStoreModule.builder().withPath(literally(Paths.get(args[0], "varstore.json"))).build())
                    .addModule(() -> MieleModule.builder()
                                                .setDeviceId(literally(args[1]))

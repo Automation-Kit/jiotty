@@ -11,6 +11,7 @@ import net.yudichev.jiotty.common.lang.Append;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.MutableReference;
 import net.yudichev.jiotty.common.lang.StringFormattable;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.UnsuccessfulResponseDetailExtractor;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import okhttp3.OkHttpClient;
@@ -35,8 +36,7 @@ import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessageFormattable;
-import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
+import static net.yudichev.jiotty.common.rest.RestClients.call;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdownNow;
 
 /// An [AppleSystemStatusSource] that reads the data file behind Apple's public system status page, repeating a failed exchange with backoff.
@@ -58,16 +58,19 @@ public class AppleSystemStatusSourceImpl extends BaseLifecycleComponent implemen
     private final CurrentDateTimeProvider currentDateTimeProvider;
     private final Duration timeout;
     private final RetryableOperationExecutor retryableOperationExecutor;
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient httpClient;
 
     @Inject
     public AppleSystemStatusSourceImpl(CurrentDateTimeProvider currentDateTimeProvider,
                                        @Timeout Duration timeout,
-                                       @Dependency RetryableOperationExecutor retryableOperationExecutor) {
+                                       @Dependency RetryableOperationExecutor retryableOperationExecutor,
+                                       HttpClientFactory httpClientFactory) {
         this.currentDateTimeProvider = checkNotNull(currentDateTimeProvider);
         checkArgument(timeout.isPositive(), "timeout must be positive, but was %s", timeout);
         this.timeout = timeout;
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
     }
 
     @Override
@@ -84,9 +87,10 @@ public class AppleSystemStatusSourceImpl extends BaseLifecycleComponent implemen
     /// Creates the client that sends the status request. The client fails a call when the body of its response is longer than the client's size limit.
     @VisibleForTesting
     OkHttpClient createHttpClient() {
-        return newClient(timeout).newBuilder()
-                                 .addInterceptor(new BodySizeLimitInterceptor(1024 * 1024)) // the file is about 9 KB
-                                 .build();
+        return httpClientFactory.newClient("apple_system_status", timeout)
+                                .newBuilder()
+                                .addInterceptor(new BodySizeLimitInterceptor(1024 * 1024)) // the file is about 9 KB
+                                .build();
     }
 
     @Override
@@ -115,7 +119,7 @@ public class AppleSystemStatusSourceImpl extends BaseLifecycleComponent implemen
     private CompletableFuture<String> requestStatusFile() {
         // 0, the RestClients retry count: retryableOperationExecutor repeats a failed exchange with backoff, and a second retry loop inside it would
         // multiply the attempts
-        return callSuppressingResponseBody(httpClient.newCall(STATUS_REQUEST), body -> body, 0, LOGGABLE_URL, UnsuccessfulResponseDetailExtractor.NONE);
+        return call(httpClient.newCall(STATUS_REQUEST), body -> body, 0, LOGGABLE_URL, UnsuccessfulResponseDetailExtractor.NONE);
     }
 
     private IcloudCalendarStatus toStatus(String body) {

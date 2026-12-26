@@ -3,10 +3,19 @@ package net.yudichev.jiotty.connector.expopush;
 import com.fasterxml.jackson.databind.JsonNode;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.lang.Json;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
+import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
@@ -23,15 +32,30 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 
+import static com.google.common.net.HttpHeaders.AUTHORIZATION;
+import static com.google.common.util.concurrent.MoreExecutors.newDirectExecutorService;
+import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.bodyOf;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
+import static net.yudichev.jiotty.common.rest.RestClients.WITHHELD_BODY;
+import static net.yudichev.jiotty.connector.expopush.ExpoPushSenderImpl.DEVICE_NOT_REGISTERED;
 import static net.yudichev.jiotty.connector.expopush.ExpoPushSenderImpl.GET_RECEIPTS_PATH;
 import static net.yudichev.jiotty.connector.expopush.ExpoPushSenderImpl.MAX_MESSAGES_PER_SEND;
+import static net.yudichev.jiotty.connector.expopush.ExpoPushSenderImpl.RECEIPT_POLL_DELAY;
 import static net.yudichev.jiotty.connector.expopush.ExpoPushSenderImpl.SEND_PATH;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ExpoPushSenderImplTest {
@@ -43,6 +67,10 @@ class ExpoPushSenderImplTest {
 
     @Mock
     private ExpoPushEventListener listener;
+    @Mock
+    private HttpClientFactory httpClientFactory;
+    @Mock
+    private OkHttpClient httpClient;
     @Captor
     private ArgumentCaptor<String> errorCaptor;
 
@@ -71,7 +99,7 @@ class ExpoPushSenderImplTest {
         startSender(Optional.empty());
         cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-1"))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
 
         assertThat(capturedRequests).hasSize(1);
         CapturedRequest request = capturedRequests.getFirst();
@@ -115,9 +143,9 @@ class ExpoPushSenderImplTest {
     void send_ticketDeviceNotRegistered_firesOnDeadToken() {
         startSender(Optional.empty());
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data",
-                                                                            List.of(errorTicket("not registered", "DeviceNotRegistered"))))));
+                                                                            List.of(errorTicket("not registered", DEVICE_NOT_REGISTERED))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
 
         verify(listener).onDeadToken(TOKEN_A);
         verifyNoMoreInteractions(listener);
@@ -127,49 +155,74 @@ class ExpoPushSenderImplTest {
     void send_ticketOtherError_firesOnUnexpectedError() {
         startSender(Optional.empty());
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data",
-                                                                            List.of(errorTicket("rate limit", "MessageRateExceeded"))))));
+                                                                            List.of(errorTicket("rate limit for " + TOKEN_A,
+                                                                                                "MessageRateExceeded"))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
 
         verify(listener).onUnexpectedError(errorCaptor.capture());
-        assertThat(errorCaptor.getValue()).contains("MessageRateExceeded").contains("rate limit");
+        assertThat(errorCaptor.getValue()).contains("MessageRateExceeded").doesNotContain(TOKEN_A);
         verifyNoMoreInteractions(listener);
     }
 
-    @Test
-    void send_unexpectedResponseShape_firesOnUnexpectedError() {
+    @ParameterizedTest
+    @MethodSource
+    void send_unexpectedResponseShape_reportsTheShapeWithoutTheContent(Object responseBody, String expectedShape) {
         startSender(Optional.empty());
-        cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of())));
+        cannedResponses.add(CompletableFuture.completedFuture(jsonOf(responseBody)));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
 
         verify(listener).onUnexpectedError(errorCaptor.capture());
-        assertThat(errorCaptor.getValue()).contains("Unexpected Expo send response shape");
+        assertThat(errorCaptor.getValue()).isEqualTo("Unexpected Expo send response shape for 1 messages: " + expectedShape);
         verifyNoMoreInteractions(listener);
     }
 
-    @Test
-    void send_nonArrayData_firesOnUnexpectedError() {
-        startSender(Optional.empty());
-        cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", "oops"))));
+    static Stream<Arguments> send_unexpectedResponseShape_reportsTheShapeWithoutTheContent() {
+        return Stream.of(
+                arguments(Map.of("message", TOKEN_A), "no data"),
+                arguments(Map.of("data", TOKEN_A), "data is STRING with 0 elements"),
+                arguments(Map.of("data", List.of(TOKEN_A, TOKEN_B)), "data is ARRAY with 2 elements")
+        );
+    }
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+    @ParameterizedTest
+    @MethodSource
+    void send_expoRejectsTheRequest_failsWithTheErrorCodeAlone(String responseBody, String expectedDetail) {
+        List<Request> requests = stubCalls(httpClient, request -> response(request, BAD_REQUEST_400, responseBody));
+        startSenderOverHttp(Optional.of("secret-token"));
 
-        verify(listener).onUnexpectedError(errorCaptor.capture());
-        assertThat(errorCaptor.getValue()).contains("Unexpected Expo send response shape");
-        verifyNoMoreInteractions(listener);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).failsWithin(NO_WAIT)
+                                                    .withThrowableThat()
+                                                    .withMessageContaining(expectedDetail)
+                                                    .withMessageNotContaining(TOKEN_A);
+
+        assertThat(requests).singleElement().satisfies(request -> {
+            assertThat(request.url()).hasToString(BASE_URL + SEND_PATH);
+            assertThat(request.header(AUTHORIZATION)).isEqualTo(BEARER_PREFIX + "secret-token");
+            assertThat(bodyOf(request)).contains(TOKEN_A);
+        });
+        verifyNoInteractions(listener);
+    }
+
+    static Stream<Arguments> send_expoRejectsTheRequest_failsWithTheErrorCodeAlone() {
+        return Stream.of(
+                arguments(Json.stringify(Map.of("errors", List.of(Map.of("code", "PUSH_TOO_MANY_EXPERIENCE_IDS",
+                                                                         "message", "too many experiences for " + TOKEN_A)))),
+                          "PUSH_TOO_MANY_EXPERIENCE_IDS"),
+                arguments("a proxy's error page about " + TOKEN_A, WITHHELD_BODY)
+        );
     }
 
     @Test
-    void send_dataSizeMismatch_firesOnUnexpectedError() {
-        startSender(Optional.empty());
-        cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of())));
+    void send_overHttpWithoutAnAccessToken_sendsNoAuthorizationHeader() {
+        List<Request> requests = stubCalls(httpClient, request -> response(request, OK_200, okSendResponse(List.of("rcpt-1")).toString()));
+        startSenderOverHttp(Optional.empty());
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
 
-        verify(listener).onUnexpectedError(errorCaptor.capture());
-        assertThat(errorCaptor.getValue()).contains("Unexpected Expo send response shape");
-        verifyNoMoreInteractions(listener);
+        assertThat(requests).singleElement().satisfies(request -> assertThat(request.header(AUTHORIZATION)).isNull());
+        verifyNoInteractions(listener);
     }
 
     @Test
@@ -178,8 +231,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data",
                                                                             List.of(Map.of("status", "ok"))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         assertThat(capturedRequests).hasSize(1);
         verifyNoInteractions(listener);
@@ -191,8 +244,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data",
                                                                             List.of(Map.of("status", "queued"))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         assertThat(capturedRequests).hasSize(1);
         verifyNoInteractions(listener);
@@ -204,8 +257,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A"))));
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", List.of()))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         verify(listener).onUnexpectedError(errorCaptor.capture());
         assertThat(errorCaptor.getValue()).contains("Unexpected Expo receipts response shape");
@@ -218,8 +271,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A"))));
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", Map.of()))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         assertThat(capturedRequests).hasSize(2);
         verifyNoInteractions(listener);
@@ -230,7 +283,7 @@ class ExpoPushSenderImplTest {
         startSender(Optional.empty());
         cannedResponses.add(CompletableFuture.failedFuture(new IOException("boom")));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A))))
+        assertThat(sendAndTick(messageFor(TOKEN_A)))
                 .failsWithin(NO_WAIT)
                 .withThrowableThat()
                 .withCauseInstanceOf(IOException.class);
@@ -243,12 +296,12 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A", "rcpt-B"))));
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", Map.of(
                 "rcpt-A", Map.of("status", "ok"),
-                "rcpt-B", errorTicket("gone", "DeviceNotRegistered"))))));
+                "rcpt-B", errorTicket("not registered", DEVICE_NOT_REGISTERED))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A), messageFor(TOKEN_B)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A), messageFor(TOKEN_B))).succeedsWithin(NO_WAIT);
         assertThat(capturedRequests).hasSize(1);
 
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         assertThat(capturedRequests).hasSize(2);
         CapturedRequest receiptsRequest = capturedRequests.get(1);
@@ -265,8 +318,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", Map.of(
                 "rcpt-A", errorTicket("server bug", "InternalServerError"))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         verify(listener).onUnexpectedError(errorCaptor.capture());
         assertThat(errorCaptor.getValue()).contains("InternalServerError");
@@ -279,8 +332,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A"))));
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of())));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         verify(listener).onUnexpectedError(errorCaptor.capture());
         assertThat(errorCaptor.getValue()).contains("Unexpected Expo receipts response shape");
@@ -293,8 +346,8 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A"))));
         cannedResponses.add(CompletableFuture.failedFuture(new IOException("boom")));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
 
         verify(listener).onUnexpectedError(errorCaptor.capture());
         assertThat(errorCaptor.getValue()).contains("Expo receipts poll failed");
@@ -308,18 +361,91 @@ class ExpoPushSenderImplTest {
         cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", Map.of(
                 "rcpt-A", Map.of("status", "ok"))))));
 
-        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).succeedsWithin(NO_WAIT);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
         assertThat(capturedRequests.get(0).bearerToken()).contains("secret-token");
 
-        clock.advanceTimeAndTick(Duration.ofMinutes(20));
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
         assertThat(capturedRequests.get(1).bearerToken()).contains("secret-token");
         verifyNoInteractions(listener);
     }
 
+    @Test
+    void receipts_listenerThrows_theFailureReachesTheExecutor() {
+        startSender(Optional.empty());
+        cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A"))));
+        cannedResponses.add(CompletableFuture.completedFuture(jsonOf(Map.of("data", Map.of("rcpt-A", errorTicket("not registered", DEVICE_NOT_REGISTERED))))));
+        var bug = new IllegalStateException("bug");
+        doThrow(bug).when(listener).onDeadToken(TOKEN_A);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+
+        assertThatThrownBy(() -> clock.advanceTimeAndTick(RECEIPT_POLL_DELAY)).isSameAs(bug);
+    }
+
+    @Test
+    void receipts_arrivingAfterStop_areIgnored() {
+        startSender(Optional.empty());
+        var receipts = new CompletableFuture<JsonNode>();
+        cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-A"))));
+        cannedResponses.add(receipts);
+        assertThat(sendAndTick(messageFor(TOKEN_A))).succeedsWithin(NO_WAIT);
+        clock.advanceTimeAndTick(RECEIPT_POLL_DELAY);
+        assertThat(capturedRequests).extracting(CapturedRequest::url).containsExactly(BASE_URL + SEND_PATH, BASE_URL + GET_RECEIPTS_PATH);
+
+        sender.stop();
+        sender = null;
+        receipts.complete(jsonOf(Map.of("data", Map.of("rcpt-A", errorTicket("not registered", DEVICE_NOT_REGISTERED)))));
+        clock.tick();
+
+        verifyNoInteractions(listener);
+    }
+
+    /// The shutdown of an HTTP client waits for the calls in flight, so a response can arrive while the sender is stopping.
+    @Test
+    void send_answeredWhileTheSenderIsStopping_isHandled() {
+        var tickets = new CompletableFuture<JsonNode>();
+        cannedResponses.add(tickets);
+        when(httpClientFactory.newClient(ExpoPushSenderImpl.HTTP_SERVICE)).thenReturn(httpClient);
+        when(httpClient.dispatcher()).thenAnswer(_ -> {
+            tickets.complete(jsonOf(Map.of("data", List.of(errorTicket("not registered", DEVICE_NOT_REGISTERED)))));
+            return new Dispatcher(newDirectExecutorService());
+        });
+        when(httpClient.connectionPool()).thenReturn(new ConnectionPool());
+        startSender(Optional.empty(), httpClientFactory);
+        CompletableFuture<Void> result = sendAndTick(messageFor(TOKEN_A));
+
+        sender.stop();
+        sender = null;
+        clock.tick();
+
+        assertThat(result).succeedsWithin(NO_WAIT);
+        verify(listener).onDeadToken(TOKEN_A);
+    }
+
+    @Test
+    void send_afterStop_returnsAFutureThatNeverCompletes() {
+        startSender(Optional.empty());
+        ExpoPushSenderImpl sender = this.sender;
+        sender.stop();
+        this.sender = null;
+
+        assertThat(sender.send(List.of(messageFor(TOKEN_A)))).isNotDone();
+        assertThat(capturedRequests).isEmpty();
+    }
+
+    private CompletableFuture<Void> sendAndTick(ExpoPushMessage... messages) {
+        CompletableFuture<Void> result = sender.send(List.of(messages));
+        clock.tick();
+        return result;
+    }
+
     private void startSender(Optional<String> accessToken) {
-        sender = new ExpoPushSenderImpl(clock, listener, accessToken, BASE_URL) {
+        startSender(accessToken, new HttpClientFactoryImpl(Optional.empty()));
+    }
+
+    private void startSender(Optional<String> accessToken, HttpClientFactory httpClientFactory) {
+        sender = new ExpoPushSenderImpl(clock, listener, accessToken, BASE_URL, httpClientFactory) {
             @Override
-            protected CompletableFuture<JsonNode> postJson(String url, String jsonBody, Optional<String> bearerToken) {
+            CompletableFuture<JsonNode> postJson(String url, String jsonBody, Optional<String> bearerToken) {
                 capturedRequests.add(new CapturedRequest(url, jsonBody, bearerToken));
                 CompletableFuture<JsonNode> response = cannedResponses.poll();
                 if (response == null) {
@@ -328,6 +454,13 @@ class ExpoPushSenderImplTest {
                 return response;
             }
         };
+        sender.start();
+    }
+
+    /// Starts a sender whose requests go to [OkHttpClient#newCall] of the HTTP client that the test has stubbed.
+    private void startSenderOverHttp(Optional<String> accessToken) {
+        when(httpClientFactory.newClient(ExpoPushSenderImpl.HTTP_SERVICE)).thenReturn(httpClient);
+        sender = new ExpoPushSenderImpl(clock, listener, accessToken, BASE_URL, httpClientFactory);
         sender.start();
     }
 

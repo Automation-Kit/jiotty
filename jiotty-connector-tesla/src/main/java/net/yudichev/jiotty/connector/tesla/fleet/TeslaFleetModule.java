@@ -85,6 +85,7 @@ public final class TeslaFleetModule extends BaseExposedKeyModule<TeslaFleet> {
         }
         installLifecycleComponentModule(tokenManagerModuleBuilder.build());
         baseUrlSpec.bind(String.class).annotatedWith(TeslaFleetImpl.BaseUrl.class).installedBy(this::installLifecycleComponentModule);
+        logSubjectIdSpec.bind(String.class).annotatedWith(TeslaFleetImpl.LogSubjectId.class).installedBy(this::installLifecycleComponentModule);
         sslCustomisationSpec.bind(new TypeLiteral<>() {}).annotatedWith(TeslaFleetImpl.Dependency.class).installedBy(this::installLifecycleComponentModule);
         bind(exposedKey).to(registerLifecycleComponent(TeslaFleetImpl.class));
         expose(exposedKey);
@@ -135,8 +136,9 @@ public final class TeslaFleetModule extends BaseExposedKeyModule<TeslaFleet> {
             return this;
         }
 
-        /// Sets a GDPR-safe subject id, such as the internal user id, that tags this instance's token-manager logs and executor thread name. Concurrent
-        /// per-user instances then stay distinguishable in a shared log and in the executor metrics. The id defaults to empty, for single-instance use.
+        /// Sets a GDPR-safe subject id, such as the internal user id. The id tags this instance's log lines, and is part of the token manager's executor
+        /// thread name. Concurrent per-user instances then stay distinguishable in a shared log and in the executor metrics. The id defaults to empty, for
+        /// single-instance use.
         public Builder withLogSubjectId(BindingSpec<String> logSubjectIdSpec) {
             this.logSubjectIdSpec = checkNotNull(logSubjectIdSpec);
             return this;

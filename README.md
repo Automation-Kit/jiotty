@@ -393,7 +393,7 @@ interface — you then get `Command` metadata, `RetryingAppliance` and the appli
 | `jiotty-connector-pushover`         | Pushover user alerts                                                                 |
 | `jiotty-connector-rpi`              | Raspberry Pi GPIO via Pi4J                                                           |
 | `jiotty-connector-shelly`           | Shelly smart plugs (as `Appliance`s)                                                 |
-| `jiotty-connector-slide`            | Slide curtain motors, local and cloud                                                |
+| `jiotty-connector-slide`            | Slide curtain motors, over the local network                                         |
 | `jiotty-connector-sonyprojector`    | Sony projectors (power control and state)                                            |
 | `jiotty-connector-tesla`            | Tesla Fleet API, MQTT telemetry, TeslaMate database, Wall Connector                  |
 | `jiotty-connector-tplinksmartplug`  | TP-Link smart plugs, local or cloud                                                  |

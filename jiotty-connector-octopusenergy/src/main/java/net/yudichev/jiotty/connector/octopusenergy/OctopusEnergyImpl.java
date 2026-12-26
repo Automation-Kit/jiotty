@@ -23,14 +23,16 @@ import net.yudichev.jiotty.common.misc.UpstreamGoneException;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthReporting;
 import net.yudichev.jiotty.common.observer.ObservableValue;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpRequestMetricTags;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.KrakenToken;
 import net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ReadingsPageCursors;
 import okhttp3.Call;
-import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -59,6 +61,7 @@ import java.util.function.Supplier;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.google.common.io.BaseEncoding.base64;
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static java.lang.Math.toIntExact;
@@ -78,9 +81,8 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isRedirection;
 import static net.yudichev.jiotty.common.rest.RestClients.DEFAULT_CALL_RETRY_COUNT;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
-import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
+import static net.yudichev.jiotty.common.rest.RestClients.callLoggingResponseBody;
 import static net.yudichev.jiotty.common.rest.RestClients.forEachPage;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.paginate;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.connector.octopusenergy.KrakenGraphQlCalls.ACCOUNT_NUMBER_VARIABLE;
@@ -130,6 +132,11 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     static final String ACCOUNT_OPERATION_NAME = "get Octopus account";
     @VisibleForTesting
     static final String ADDRESS_CHECK_OPERATION_NAME = "check the Octopus API address";
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "octopus";
+    /// The routine statuses of the requests that [AccountServiceImpl#authedGetCall] builds, which carry one account's API key in the `Authorization` header.
+    /// Octopus responds with a 401 or a 403 when it rejects that key.
+    private static final RoutineHttpStatuses ACCOUNT_REQUEST_ROUTINE_STATUSES = RoutineHttpStatuses.of(UNAUTHORIZED_401, FORBIDDEN_403);
     private static final OctopusRequestTag DEVICES_TAG = new OctopusRequestTag(OctopusCall.DEVICES, RangeBucket.NONE);
     private static final OctopusRequestTag PRODUCTS_TAG = new OctopusRequestTag(OctopusCall.PRODUCTS, RangeBucket.NONE);
     private static final OctopusRequestTag PRODUCT_DETAILS_TAG = new OctopusRequestTag(OctopusCall.PRODUCT_DETAILS, RangeBucket.NONE);
@@ -155,6 +162,9 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     private static final int DAY_OR_NIGHT_RATE_COUNT_HINT = 4;
     private static final TypeToken<OctopusAccountData> ACCOUNT_TYPE = new TypeToken<>() {};
     private static final TypeToken<ConsumptionPage> CONSUMPTION_PAGE_TYPE = new TypeToken<>() {};
+    private static final TypeToken<StandardUnitRates> UNIT_RATES_TYPE = new TypeToken<>() {};
+    private static final TypeToken<StandingChargesPage> STANDING_CHARGES_PAGE_TYPE = new TypeToken<>() {};
+
     private static final Logger logger = LogManager.getLogger(OctopusEnergyImpl.class);
 
     private final Map<Character, RegionServiceImpl> regionServices = new ConcurrentHashMap<>();
@@ -167,6 +177,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     private final ExecutorFactory executorFactory;
     private final CurrentDateTimeProvider timeProvider;
     private final OctopusApiMetrics apiMetrics;
+    private final HttpClientFactory httpClientFactory;
     /// The names of the operations that failed with an [UpstreamGoneException] and have not succeeded since.
     @GuardedBy("executor")
     private final Set<String> activeGoneOperationNames = new HashSet<>();
@@ -180,20 +191,27 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                              TaskFailureReporter taskFailureReporter,
                              ExecutorFactory executorFactory,
                              CurrentDateTimeProvider timeProvider,
-                             @Dependency MeterRegistry meterRegistry) {
+                             @Dependency MeterRegistry meterRegistry,
+                             HttpClientFactory httpClientFactory) {
         this.healthHandler = checkNotNull(healthHandler);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
         this.taskFailureReporter = checkNotNull(taskFailureReporter);
         this.executorFactory = checkNotNull(executorFactory);
         this.timeProvider = checkNotNull(timeProvider);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         apiMetrics = new OctopusApiMetrics(meterRegistry, taskFailureReporter);
     }
 
     @Override
     protected void doStart() {
         executor = executorFactory.createSingleThreadedSchedulingExecutor("OctopusEnergy");
-        client = createHttpClient(apiMetrics);
+        client = createHttpClient();
         executor.scheduleAtFixedRate(ADDRESS_CHECK_INITIAL_DELAY, ADDRESS_CHECK_PERIOD, this::checkApiAddress);
+    }
+
+    @Override
+    protected void doStop() {
+        closeSafelyIfNotNull(logger, () -> shutdown(client), executor);
     }
 
     /// Creates the client that sends every request of this connector. The client follows no redirect, for two reasons:
@@ -201,16 +219,9 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     /// - A followed redirect to another host would send the account call without its `Authorization` header. Octopus would then reject the call, and the
     ///   user would be told that a valid API key is wrong.
     /// - A followed 307 or 308 would send the body of a token request, which holds the account's API key, to the redirect's host.
-    ///
-    /// @param requestListenerFactory creates the listener of each request that the client sends
     @VisibleForTesting
-    OkHttpClient createHttpClient(EventListener.Factory requestListenerFactory) {
-        return newClient(builder -> builder.eventListenerFactory(requestListenerFactory).followRedirects(false).followSslRedirects(false));
-    }
-
-    @Override
-    protected void doStop() {
-        closeSafelyIfNotNull(logger, () -> shutdown(client), executor);
+    OkHttpClient createHttpClient() {
+        return httpClientFactory.newClient(HTTP_SERVICE, builder -> builder.followRedirects(false).followSslRedirects(false));
     }
 
     /// Reads the product listing and compares each product's `self` link with [#PRODUCTS_URL], then records the [AddressCheckOutcome] in the metrics.
@@ -221,7 +232,9 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     /// since. A failed check would delay that report until a check succeeds, [#ADDRESS_CHECK_PERIOD] later at the earliest.
     private void checkApiAddress() {
         apiMetrics.timeCall(() -> retryableOperationExecutor.withBackOffAndRetry(ADDRESS_CHECK_OPERATION_NAME,
-                                                                                 () -> call(openGetCall(PRODUCTS_URL, PRODUCTS_TAG), PRODUCTS_PAGE_TYPE)),
+                                                                                 () -> callLoggingResponseBody(openGetCall(PRODUCTS_URL, PRODUCTS_TAG),
+                                                                                                               PRODUCTS_PAGE_TYPE,
+                                                                                                               DEFAULT_CALL_RETRY_COUNT)),
                             PRODUCTS_TAG)
                   .whenComplete((page, failure) -> executor.tryExecute(
                           "Record the Octopus API address check",
@@ -314,7 +327,9 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     public CompletableFuture<ProductDetails> getProductDetails(String code) {
         return timedReportingHealth("get Octopus product details",
                                     PRODUCT_DETAILS_TAG,
-                                    () -> call(openGetCall(PRODUCTS_URL + code + "/", PRODUCT_DETAILS_TAG), PRODUCT_DETAILS_TYPE));
+                                    () -> callLoggingResponseBody(openGetCall(PRODUCTS_URL + code + "/", PRODUCT_DETAILS_TAG),
+                                                                  PRODUCT_DETAILS_TYPE,
+                                                                  DEFAULT_CALL_RETRY_COUNT));
     }
 
     /// [#reportingHealth(String, Supplier)], timed as one call of the connector's API.
@@ -368,7 +383,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                    .flatMap(property -> property.electricityMeterPoints().stream())
                    .flatMap(meterPoint -> meterPoint.meters().stream()
                                                     .map(meter -> MpanAndMeter.of(meterPoint.mpan(), meter.serialNumber())))
-                   .toList();
+                   .collect(toImmutableList());
     }
 
     /// Builds a GET [Call] for an open (no-auth) Octopus endpoint. Suitable as the call-factory parameter for [RestClients#paginate] and for ad-hoc single-shot
@@ -383,7 +398,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
     /// @param tag         the [OctopusCall] and [RangeBucket] that the request's metrics are tagged with
     /// @param loggableUrl what the log line shows in place of the request URL, or `null` to show the URL itself
     private Call loggedCall(Request.Builder requestBuilder, OctopusRequestTag tag, @Nullable StringFormattable loggableUrl) {
-        Request request = requestBuilder.tag(OctopusRequestTag.class, tag).build();
+        Request request = requestBuilder.tag(HttpRequestMetricTags.class, tag.httpMetricTags()).build();
         logger.debug("Calling {}", loggableUrl == null ? request.url() : loggableUrl);
         return client.newCall(request);
     }
@@ -545,7 +560,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                         () -> paginate(pageUrl -> openGetCall(pageUrl, tag),
                                                        url,
                                                        expectedRateCount,
-                                                       new TypeToken<>() {},
+                                                       UNIT_RATES_TYPE,
                                                        StandardUnitRates::rates,
                                                        createApiHostNextUrlReader(StandardUnitRates::nextUrl)));
         }
@@ -564,7 +579,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                         () -> paginate(pageUrl -> openGetCall(pageUrl, tag),
                                                        url,
                                                        4,
-                                                       new TypeToken<>() {},
+                                                       STANDING_CHARGES_PAGE_TYPE,
                                                        StandingChargesPage::results,
                                                        createApiHostNextUrlReader(StandingChargesPage::nextUrl)));
         }
@@ -619,15 +634,10 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
         @Override
         public CompletableFuture<OctopusAccountData> getAccount() {
-            // The account carries the customer's address and supply identifiers, so callSuppressingResponseBody omits the response body from every log line
-            // and failure message.
             CompletableFuture<OctopusAccountData> future = timedReportingHealth(
                     ACCOUNT_OPERATION_NAME,
                     ACCOUNT_TAG,
-                    () -> callSuppressingResponseBody(authedGetCall(accountUrl, ACCOUNT_TAG, loggableAccountUrl),
-                                                      ACCOUNT_TYPE,
-                                                      DEFAULT_CALL_RETRY_COUNT,
-                                                      loggableAccountUrl));
+                    () -> call(authedGetCall(accountUrl, ACCOUNT_TAG, loggableAccountUrl), ACCOUNT_TYPE, DEFAULT_CALL_RETRY_COUNT, loggableAccountUrl));
             future.whenComplete(this::updateAuthStateFromOutcome);
             return future;
         }
@@ -660,10 +670,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
 
         private CompletableFuture<ConsumptionPage> fetchConsumptionPage(String pageUrl, OctopusRequestTag tag, String mpan, String meterSerial) {
             StringFormattable loggablePageUrl = maskPersonalValues(pageUrl, mpan, meterSerial);
-            return callSuppressingResponseBody(authedGetCall(pageUrl, tag, loggablePageUrl),
-                                               CONSUMPTION_PAGE_TYPE,
-                                               DEFAULT_CALL_RETRY_COUNT,
-                                               loggablePageUrl);
+            return call(authedGetCall(pageUrl, tag, loggablePageUrl), CONSUMPTION_PAGE_TYPE, DEFAULT_CALL_RETRY_COUNT, loggablePageUrl);
         }
 
         /// Subscribed to every authenticated call's outcome. On a 401 or 403 anywhere in the cause chain (the bound api key is no longer valid), transitions
@@ -694,6 +701,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                       .url(url)
                                       .header(AUTHORIZATION,
                                               "Basic " + base64().encode(key.apiKey().getBytes(StandardCharsets.US_ASCII)))
+                                      .tag(RoutineHttpStatuses.class, ACCOUNT_REQUEST_ROUTINE_STATUSES)
                                       .get(),
                               tag,
                               loggableUrl);
@@ -874,11 +882,11 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
                                               @Nullable KrakenToken token,
                                               BiFunction<String, String, T> answerReader) {
             return reportingHealth(operationName,
-                                   () -> callSuppressingResponseBody(createGraphQlCall(body, tag, token, loggableUrl),
-                                                                     Function.identity(),
-                                                                     DEFAULT_CALL_RETRY_COUNT,
-                                                                     loggableUrl,
-                                                                     ERROR_CODE_EXTRACTOR)
+                                   () -> call(createGraphQlCall(body, tag, token, loggableUrl),
+                                              Function.identity(),
+                                              DEFAULT_CALL_RETRY_COUNT,
+                                              loggableUrl,
+                                              ERROR_CODE_EXTRACTOR)
                                            .exceptionallyCompose(failure -> failedFuture(toKrakenGraphQlFailure(operationName, failure)))
                                            .thenApply(answer -> answerReader.apply(operationName, answer)));
         }

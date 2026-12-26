@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.async.ExecutorFactoryImpl;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.Json;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.TimeProvider;
 import net.yudichev.jiotty.security.OAuth2TokenManager;
@@ -30,6 +31,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.put;
 import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
@@ -74,6 +76,10 @@ class MieleDishwasherImplTest {
     }
 
     private MieleDishwasherImpl createDishwasher() {
+        return createDishwasher(1);
+    }
+
+    private MieleDishwasherImpl createDishwasher(int getCallRetryCount) {
         OAuth2TokenManager mockTokenManager = new OAuth2TokenManager() {
             @Override
             public Optional<String> clientSecret() {
@@ -116,13 +122,14 @@ class MieleDishwasherImplTest {
                 new ExecutorFactoryImpl(),
                 new TimeProvider(),
                 RetryableOperationExecutor.noRetries(),
+                new HttpClientFactoryImpl(Optional.empty()),
                 baseUrl,
                 builder -> builder.connectTimeout(Duration.ofSeconds(1))
                                   .callTimeout(Duration.ofSeconds(1))
                                   .readTimeout(Duration.ofSeconds(1))
                                   .writeTimeout(Duration.ofSeconds(1)),
                 _ -> {},
-                1);
+                getCallRetryCount);
     }
 
     @AfterEach
@@ -305,10 +312,41 @@ class MieleDishwasherImplTest {
                 .hasRootCauseInstanceOf(IOException.class);
     }
 
+    @Test
+    void stop_whileTheActionsAreAwaitedForPowerOn_completesWithoutPoweringOn() {
+        stubActions(true, false, Duration.ofMillis(500));
+        CompletableFuture<Void> powerOn = mieleDishwasher.powerOn();
+
+        assertThat(CompletableFuture.runAsync(mieleDishwasher::stop)).succeedsWithin(Duration.ofSeconds(5));
+
+        assertThat(powerOn).isNotDone();
+        verify(getRequestedFor(urlPathEqualTo(ACTIONS_PATH)));
+        verify(0, putRequestedFor(urlPathEqualTo(ACTIONS_PATH)));
+    }
+
+    @Test
+    void callsAfterStop_returnFuturesThatNeverComplete() {
+        mieleDishwasher.stop();
+
+        assertThat(mieleDishwasher.getActions()).isNotDone();
+        assertThat(mieleDishwasher.powerOn()).isNotDone();
+        assertThat(mieleDishwasher.startProgram(123)).isNotDone();
+    }
+
+    @Test
+    void constructor_negativeRetryCount_isRejected() {
+        assertThatThrownBy(() -> createDishwasher(-1)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("-1");
+    }
+
     private static void stubActions(boolean powerOnAvailable, boolean powerOffAvailable) {
+        stubActions(powerOnAvailable, powerOffAvailable, Duration.ZERO);
+    }
+
+    private static void stubActions(boolean powerOnAvailable, boolean powerOffAvailable, Duration responseDelay) {
         stubFor(get(urlPathEqualTo(ACTIONS_PATH))
                         .withHeader(AUTHORIZATION, equalTo(BEARER_PREFIX + ACCESS_TOKEN))
                         .willReturn(aResponse().withStatus(OK_200)
+                                               .withFixedDelay((int) responseDelay.toMillis())
                                                .withHeader(CONTENT_TYPE, CONTENT_TYPE_JSON)
                                                .withBody(Json.stringify(Map.of("powerOn", powerOnAvailable, "powerOff", powerOffAvailable)))));
     }

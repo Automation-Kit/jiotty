@@ -1,5 +1,7 @@
 package net.yudichev.jiotty.common.rest;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.reflect.TypeToken;
@@ -30,126 +32,102 @@ import static com.google.common.base.Preconditions.checkState;
 import static java.util.Objects.requireNonNull;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
+import static net.yudichev.jiotty.common.lang.MoreThrowables.findInCausalChain;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.NO_CONTENT_204;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 
 public final class RestClients {
-    /// What [HttpResponseException#body()] carries in place of the response's body after an unsuccessful response to
-    /// [#callSuppressingResponseBody(Call, Class, int)] or another overload of that method. A call with an [UnsuccessfulResponseDetailExtractor] carries the
-    /// part of the body that the extractor returns instead.
+    /// The value of [HttpResponseException#body()] after an unsuccessful response to a `call` method. If the call has an
+    /// [UnsuccessfulResponseDetailExtractor] that extracts a part of the body, the value is that part.
     public static final String WITHHELD_BODY = "<withheld: may carry personal data>";
 
     private static final Logger logger = LogManager.getLogger(RestClients.class);
 
     public static final int DEFAULT_CALL_RETRY_COUNT = 3;
-    private static final Duration DEFAULT_HTTP_TIMEOUT = Duration.ofSeconds(60);
     private static final AtomicInteger requestIdGenerator = new AtomicInteger();
 
     private RestClients() {
     }
 
-    public static OkHttpClient newClient() {
-        return newClient(_ -> {});
-    }
-
-    /// Creates a client that gives up on a connect, a read, a write or a whole call once `timeout` has passed.
-    public static OkHttpClient newClient(Duration timeout) {
-        return createBuilder(timeout).build();
-    }
-
-    public static OkHttpClient newClient(Consumer<? super OkHttpClient.Builder> customizer) {
-        OkHttpClient.Builder builder = createBuilder(DEFAULT_HTTP_TIMEOUT);
-        customizer.accept(builder);
-        return builder.build();
-    }
-
-    private static OkHttpClient.Builder createBuilder(Duration timeout) {
-        return new OkHttpClient.Builder()
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .connectTimeout(timeout)
-                .callTimeout(timeout)
-                .readTimeout(timeout)
-                .writeTimeout(timeout);
-    }
-
+    /// Makes the call as [#call(Call, TypeToken, int)] does, with {@value #DEFAULT_CALL_RETRY_COUNT} retries.
+    ///
+    /// @param <T> the type of the call's value
     public static <T> CompletableFuture<T> call(Call theCall, Class<? extends T> responseType) {
         return call(theCall, responseType, DEFAULT_CALL_RETRY_COUNT);
     }
 
+    /// Makes the call as [#call(Call, TypeToken, int)] does, with {@value #DEFAULT_CALL_RETRY_COUNT} retries.
+    ///
+    /// @param <T> the type of the call's value
     public static <T> CompletableFuture<T> call(Call theCall, TypeToken<? extends T> responseType) {
         return call(theCall, responseType, DEFAULT_CALL_RETRY_COUNT);
     }
 
+    /// Makes the call as [#call(Call, TypeToken, int)] does.
+    ///
+    /// @param <T> the type of the call's value
     public static <T> CompletableFuture<T> call(Call theCall, Class<? extends T> responseType, int retryCount) {
         return call(theCall, TypeToken.of(responseType), retryCount);
     }
 
+    /// Makes `theCall` and parses the body of a successful response as `responseType`. An unsuccessful response fails the returned future with an
+    /// [HttpResponseException].
+    ///
+    /// The log and the failure messages never carry the response's body, because a body can hold personal data or a secret. For example, an email API quotes
+    /// a rejected recipient, and a token endpoint returns the token. A DEBUG line holds the status of the response and the length of the body.
+    ///
+    /// @param <T>        the type of the call's value
+    /// @param retryCount how many more times the call is made if no response arrives
     public static <T> CompletableFuture<T> call(Call theCall, TypeToken<? extends T> responseType, int retryCount) {
         return call(theCall, responseType, retryCount, false);
     }
 
+    /// Makes the call as [#call(Call, TypeToken, int)] does.
+    ///
+    /// @param <T>                                the type of the call's value
+    /// @param attemptParsingUnsuccessfulResponse whether the body of an unsuccessful response is parsed as `responseType` too. A response with status
+    ///                                           {@value HttpStatuses#UNAUTHORIZED_401} always fails the returned future with an [HttpResponseException].
     public static <T> CompletableFuture<T> call(Call theCall, TypeToken<? extends T> responseType, int retryCount, boolean attemptParsingUnsuccessfulResponse) {
-        return call(theCall, responseType, retryCount, attemptParsingUnsuccessfulResponse, ResponseBodyLogging.FULL);
+        return call(theCall, responseType, retryCount, attemptParsingUnsuccessfulResponse, ResponseBodyLogging.WITHHELD, null);
     }
 
-    /// Calls as [#call(Call, TypeToken, int)] does, and logs `loggableUrl` in place of the URL. The endpoint's URL must be the only part of the exchange
-    /// that carries personal data, such as a vehicle identifier in the URL's path. An unsuccessful response's body still travels in [HttpResponseException].
+    /// Makes the call as [#call(Call, TypeToken, int)] does, for a URL that carries personal data, such as a vehicle identifier in the URL's path.
     ///
     /// @param <T>         the type of the call's value
     /// @param loggableUrl stands in for the URL in every log line and failure message
     public static <T> CompletableFuture<T> call(Call theCall, TypeToken<? extends T> responseType, int retryCount, StringFormattable loggableUrl) {
-        return call(theCall, responseType, retryCount, false, ResponseBodyLogging.FULL, checkNotNull(loggableUrl));
+        return call(theCall, responseType, retryCount, false, ResponseBodyLogging.WITHHELD, checkNotNull(loggableUrl));
     }
 
-    /// [#call(Call, Class, int)] for an endpoint whose responses can carry personal data: the body is kept out of the log line, the parse-failure message and
-    /// [HttpResponseException], while the status and the body's length still travel.
-    ///
-    /// Use it wherever the upstream quotes the submitted value back — a transactional email API naming the recipient it rejected, say.
-    ///
-    /// @param <T> the type of the call's value
-    public static <T> CompletableFuture<T> callSuppressingResponseBody(Call theCall, Class<? extends T> responseType, int retryCount) {
-        return call(theCall, TypeToken.of(responseType), retryCount, false, ResponseBodyLogging.SUPPRESSED, null);
-    }
-
-    /// [#callSuppressingResponseBody(Call, Class, int)] for an endpoint whose URL itself carries personal data, such as a vehicle identifier in its path:
-    /// `loggableUrl` stands in for the URL in every log line and failure message.
-    ///
-    /// @param <T> the type of the call's value
-    public static <T> CompletableFuture<T> callSuppressingResponseBody(Call theCall,
-                                                                       TypeToken<? extends T> responseType,
-                                                                       int retryCount,
-                                                                       StringFormattable loggableUrl) {
-        return call(theCall, responseType, retryCount, false, ResponseBodyLogging.SUPPRESSED, checkNotNull(loggableUrl));
-    }
-
-    /// Calls as [#callSuppressingResponseBody(Call, TypeToken, int, StringFormattable)] does, except that `parser` turns the body into the call's value.
+    /// Makes the call as [#call(Call, TypeToken, int, StringFormattable)] does, except that `parser` turns the body into the call's value.
     ///
     /// @param <T>                                 the type of the call's value
     /// @param parser                              turns a successful response's body into the call's value; a {@value HttpStatuses#NO_CONTENT_204} fails
     ///                                            the call, as it does for a non-[Void] type
     /// @param unsuccessfulResponseDetailExtractor extracts the part of an unsuccessful response's body that [HttpResponseException#body()] carries in place
     ///                                            of the withheld body
-    public static <T> CompletableFuture<T> callSuppressingResponseBody(Call theCall,
-                                                                       Function<String, ? extends T> parser,
-                                                                       int retryCount,
-                                                                       StringFormattable loggableUrl,
-                                                                       UnsuccessfulResponseDetailExtractor unsuccessfulResponseDetailExtractor) {
+    public static <T> CompletableFuture<T> call(Call theCall,
+                                                Function<String, ? extends T> parser,
+                                                int retryCount,
+                                                StringFormattable loggableUrl,
+                                                UnsuccessfulResponseDetailExtractor unsuccessfulResponseDetailExtractor) {
         return call(theCall,
                     new ResponseReader<>(parser, false, "a body"),
                     retryCount,
                     false,
-                    ResponseBodyLogging.SUPPRESSED,
+                    ResponseBodyLogging.WITHHELD,
                     checkNotNull(loggableUrl),
                     checkNotNull(unsuccessfulResponseDetailExtractor));
     }
 
-    private static <T> CompletableFuture<T> call(Call theCall,
-                                                 TypeToken<? extends T> responseType,
-                                                 int retryCount,
-                                                 boolean attemptParsingUnsuccessfulResponse,
-                                                 ResponseBodyLogging responseBodyLogging) {
-        return call(theCall, responseType, retryCount, attemptParsingUnsuccessfulResponse, responseBodyLogging, null);
+    /// Makes the call as [#call(Call, TypeToken, int)] does, except that the response's body is logged at DEBUG and carried in full by a parse failure's
+    /// message and by [HttpResponseException#body()].
+    ///
+    /// The endpoint's responses, the unsuccessful ones included, must hold neither personal data nor secrets. A public price list is an example.
+    ///
+    /// @param <T> the type of the call's value
+    public static <T> CompletableFuture<T> callLoggingResponseBody(Call theCall, TypeToken<? extends T> responseType, int retryCount) {
+        return call(theCall, responseType, retryCount, false, ResponseBodyLogging.FULL, null);
     }
 
     /// @param <T>         the type of the call's value
@@ -190,11 +168,9 @@ public final class RestClients {
                 String url = loggableUrl == null ? call.request().url().toString() : loggableUrl.toString(128);
                 logger.debug("[{}] Call failed: {} {}, retries left: {}", requestId, call.request().method(), url, retryCount, e);
                 if (retryCount == 0) {
-                    future.completeExceptionally(createCallFailure(call, url, e));
+                    future.completeExceptionally(new RuntimeException("call failed: " + call.request().method() + ' ' + url, e));
                 } else {
-                    // attemptParsingUnsuccessfulResponse, responseBodyLogging and loggableUrl are carried into the retry. Dropping one here would silently
-                    // restore body or URL logging (or unsuccessful-response parsing) for every attempt after the first, which is precisely when a flaky
-                    // endpoint is being retried.
+                    // A retry that passed null as loggableUrl would put the real URL, which can carry personal data, in the log and in the failure message.
                     call(call.clone(),
                          responseReader,
                          retryCount - 1,
@@ -240,12 +216,11 @@ public final class RestClients {
                             if (attemptParsingUnsuccessfulResponse && response.code() != UNAUTHORIZED_401) {
                                 parseAndCompleteFuture(responseString);
                             } else {
-                                // The status is kept, since SharedUpstreamOutage classifies retryability from it. On a suppressed endpoint the body, which can
-                                // quote the offending value back, is replaced by whatever unsuccessfulResponseDetailExtractor extracts.
+                                // The failure carries the status, from which SharedUpstreamOutage classifies retryability.
                                 future.completeExceptionally(new HttpResponseException(response.code(), switch (responseBodyLogging) {
                                     case FULL -> responseString;
-                                    case SUPPRESSED -> unsuccessfulResponseDetailExtractor.extract(response.code(), responseString)
-                                                                                          .orElse(WITHHELD_BODY);
+                                    case WITHHELD -> unsuccessfulResponseDetailExtractor.extract(response.code(), responseString)
+                                                                                        .orElse(WITHHELD_BODY);
                                 }));
                             }
                         }
@@ -262,7 +237,7 @@ public final class RestClients {
                 // An expression switch, so a third logging mode is a compile error here rather than a body silently logged verbatim.
                 Object body = switch (responseBodyLogging) {
                     case FULL -> responseString;
-                    case SUPPRESSED -> responseString.length() + " chars, body withheld: may carry personal data";
+                    case WITHHELD -> responseString.length() + " chars, body withheld: may carry personal data";
                 };
                 logger.debug("[{}] Response code {}: {}", id, statusCode, body);
             }
@@ -273,13 +248,30 @@ public final class RestClients {
                     responseData = responseReader.parser().apply(responseString);
                     future.complete(responseData);
                 } catch (RuntimeException e) {
-                    // The unparseable body is the whole diagnosis, so the message normally quotes the body. On a suppressed endpoint the body must stay out
-                    // of the message, because the message travels in an exception that is logged at ERROR.
                     future.completeExceptionally(switch (responseBodyLogging) {
                         case FULL -> new RuntimeException("Failed parsing response " + responseString, e);
-                        case SUPPRESSED -> new RuntimeException("Failed parsing response of " + responseString.length() + " chars", e);
+                        case WITHHELD -> new RuntimeException("Failed parsing response of " + responseString.length() + " chars", withoutBodyValues(e));
                     });
                 }
+            }
+
+            /// Replaces a failure that a [JsonProcessingException] caused, because the message of that exception quotes the value that did not parse, and the
+            /// causal chain of a failed call is logged at ERROR.
+            ///
+            /// @return a [JsonProcessingException] that names the type of the original one and the path to the value; `parseFailure` when no
+            ///         [JsonProcessingException] caused it
+            private static Exception withoutBodyValues(RuntimeException parseFailure) {
+                JsonProcessingException jsonFailure = findInCausalChain(parseFailure, JsonProcessingException.class).orElse(null);
+                if (jsonFailure == null) {
+                    return parseFailure;
+                }
+                String failureType = jsonFailure.getClass().getSimpleName();
+                var replacement = new JsonMappingException(null,
+                                                           jsonFailure instanceof JsonMappingException mappingFailure
+                                                           ? failureType + " at " + mappingFailure.getPathReference()
+                                                           : failureType);
+                replacement.setStackTrace(jsonFailure.getStackTrace());
+                return replacement;
             }
 
             private static String safelyToString(ResponseBody responseBody) {
@@ -291,13 +283,6 @@ public final class RestClients {
             }
         });
         return future;
-    }
-
-    /// Creates the exception a call that got no response fails with: its message names the request method and `loggableUrl`, and its cause is `cause`.
-    ///
-    /// @param loggableUrl what the message shows for the request URL, which must carry no personal data
-    public static RuntimeException createCallFailure(Call call, String loggableUrl, IOException cause) {
-        return new RuntimeException("call failed: " + call.request().method() + ' ' + checkNotNull(loggableUrl), checkNotNull(cause));
     }
 
     /// Generic page-following fetch for REST endpoints that return `{ "results": [...], "next": "<url>" }`-shaped pages. Issues a GET via `callFactory` for
@@ -319,8 +304,7 @@ public final class RestClients {
     }
 
     /// Paginates as [#paginate(Function, String, int, TypeToken, Function, Function)] does. `pageFetcher` makes each page's call, so the caller chooses how
-    /// the call is made and logged. Pages that carry personal data, for example, are fetched with
-    /// [#callSuppressingResponseBody(Call, TypeToken, int, StringFormattable)].
+    /// the call is made and logged. For example, pages whose URL carries personal data are fetched with [#call(Call, TypeToken, int, StringFormattable)].
     ///
     /// @param <PageT>            the type of a page
     /// @param <T>                the type of the results that each page lists
@@ -361,28 +345,40 @@ public final class RestClients {
         });
     }
 
+    /// Reads the node that `parentNode` holds under `nodeName`. The message of a failure names `nodeName` alone, because `parentNode` can hold personal data
+    /// or a secret.
+    ///
+    /// @throws IllegalStateException if `parentNode` holds no such node
     public static JsonNode getRequiredNode(JsonNode parentNode, String nodeName) {
         JsonNode childNode = parentNode.get(nodeName);
-        checkState(childNode != null,
-                   "no '%s' node in response: %s", nodeName, parentNode);
+        checkState(childNode != null, "no '%s' node in response", nodeName);
         return childNode;
     }
 
+    /// Reads the text that `parentNode` holds under `nodeName`, as [#getRequiredNode] does.
+    ///
+    /// @throws IllegalStateException if `parentNode` holds no such node, or the node is not text
     public static String getRequiredNodeString(JsonNode parentNode, String nodeName) {
         JsonNode childNode = getRequiredNode(parentNode, nodeName);
-        checkState(childNode.isTextual(), "node '%s' is not textual in %s", nodeName, parentNode);
+        checkState(childNode.isTextual(), "node '%s' is not textual", nodeName);
         return childNode.asText();
     }
 
+    /// Reads the integer that `parentNode` holds under `nodeName`, as [#getRequiredNode] does.
+    ///
+    /// @throws IllegalStateException if `parentNode` holds no such node, or the node is not an integer
     public static int getRequiredNodeInt(JsonNode parentNode, String nodeName) {
         JsonNode childNode = getRequiredNode(parentNode, nodeName);
-        checkState(childNode.isInt(), "node '%s' is not an integer in %s", nodeName, parentNode);
+        checkState(childNode.isInt(), "node '%s' is not an integer", nodeName);
         return childNode.asInt();
     }
 
+    /// Reads the long that `parentNode` holds under `nodeName`, as [#getRequiredNode] does.
+    ///
+    /// @throws IllegalStateException if `parentNode` holds no such node, or the node is not a long
     public static long getRequiredNodeLong(JsonNode parentNode, String nodeName) {
         JsonNode childNode = getRequiredNode(parentNode, nodeName);
-        checkState(childNode.isLong(), "node '%s' is not a long in %s", nodeName, parentNode);
+        checkState(childNode.isLong(), "node '%s' is not a long", nodeName);
         return childNode.asLong();
     }
 
@@ -431,10 +427,9 @@ public final class RestClients {
 
     /// Whether a response body may be reproduced in log lines and failure messages.
     private enum ResponseBodyLogging {
-        /// The body is logged verbatim at DEBUG and carried in [HttpResponseException#body()], which is what makes a failed call diagnosable.
+        /// The body is logged verbatim at DEBUG and carried by [HttpResponseException#body()] and by a parse failure's message.
         FULL,
-        /// The body is replaced by its length wherever it would otherwise be reproduced. For upstreams that quote a submitted value back — the recipient a
-        /// transactional email API rejected, say — where a raised log level would otherwise be enough to spill personal data into the log file.
-        SUPPRESSED
+        /// Log lines and parse failures carry the body's length, and [HttpResponseException#body()] is [#WITHHELD_BODY] or the extracted detail.
+        WITHHELD
     }
 }

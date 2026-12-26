@@ -4,13 +4,17 @@ import com.google.api.services.calendar.model.CalendarList;
 import com.google.api.services.calendar.model.Events;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.time.calendar.CalendarAuthorisationException;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -20,11 +24,15 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import java.util.stream.Stream;
 
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_GATEWAY_502;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
@@ -41,6 +49,8 @@ import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.TI
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarService.RATE_LIMIT_EXCEEDED_REASON;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleErrorReasons.AUTH_ERROR_REASON;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Named.named;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 @ExtendWith(MockitoExtension.class)
 class GoogleCalendarApiTest {
@@ -121,6 +131,33 @@ class GoogleCalendarApiTest {
                 });
     }
 
+    /// A 401 is Google's rejection of one user's token. A 410 is routine only for a request that sends a sync token, which can expire.
+    @ParameterizedTest
+    @MethodSource
+    void request_carriesItsRoutineStatuses(Function<GoogleCalendarApi, CompletableFuture<?>> apiCall, RoutineHttpStatuses expectedRoutineStatuses) {
+        List<Request> requests = stubCalls(httpClient, request -> response(request, OK_200, "{}"));
+
+        apiCall.apply(api);
+
+        assertThat(requests).singleElement()
+                            .satisfies(request -> assertThat(request.tag(RoutineHttpStatuses.class)).isEqualTo(expectedRoutineStatuses));
+    }
+
+    static Stream<Arguments> request_carriesItsRoutineStatuses() {
+        return Stream.of(arguments(createNamedApiCall("full calendar listing", api -> api.listCalendars(ACCESS_TOKEN, Optional.empty(), _ -> {})),
+                                   RoutineHttpStatuses.of(UNAUTHORIZED_401)),
+                         arguments(createNamedApiCall("incremental calendar listing", api -> api.listCalendars(ACCESS_TOKEN, Optional.of("sync-1"), _ -> {})),
+                                   RoutineHttpStatuses.of(UNAUTHORIZED_401, GONE_410)),
+                         arguments(createNamedApiCall("events listing",
+                                                      api -> api.listEvents(ACCESS_TOKEN,
+                                                                            CALENDAR_ID,
+                                                                            _ -> {},
+                                                                            Instant.EPOCH,
+                                                                            Instant.EPOCH.plusSeconds(1),
+                                                                            _ -> {})),
+                                   RoutineHttpStatuses.of(UNAUTHORIZED_401)));
+    }
+
     @Test
     void createEventsLoggableUrl_namesTheSubjectAndTheCalendar() {
         assertThat(api.createEventsLoggableUrl("Hom…").toString(64)).isEqualTo("[" + SUBJECT + "] Google events of calendar Hom…");
@@ -129,9 +166,11 @@ class GoogleCalendarApiTest {
     /// Google's error `reason` names no user data, so the failure carries it in place of the withheld body.
     @Test
     void listCalendars_failure_carriesTheTextualErrorReason() {
-        stubCalls(httpClient, request -> response(request, FORBIDDEN_403, """
-                                                                          {"error":{"code":403,"errors":[{"reason":"%s","message":"Forbidden: rate limit exceeded"}]}}""".formatted(
-                RATE_LIMIT_EXCEEDED_REASON)));
+        String errorBody = """
+                           {"error":{"code":403,"errors":[
+                             {"reason":"%s","message":"Forbidden: rate limit exceeded"}
+                           ]}}""".formatted(RATE_LIMIT_EXCEEDED_REASON);
+        stubCalls(httpClient, request -> response(request, FORBIDDEN_403, errorBody));
 
         assertThat(api.listCalendars(ACCESS_TOKEN, Optional.empty(), _ -> {}))
                 .failsWithin(Duration.ZERO)
@@ -191,6 +230,11 @@ class GoogleCalendarApiTest {
 
         assertThat(GoogleCalendarApi.errorReason(httpFailure)).isEmpty();
         assertThat(GoogleCalendarApi.createResponseFailure(httpFailure, "do the thing")).hasMessage("Failed to do the thing: HTTP 502");
+    }
+
+    private static Named<Function<GoogleCalendarApi, CompletableFuture<?>>> createNamedApiCall(String name,
+                                                                                               Function<GoogleCalendarApi, CompletableFuture<?>> apiCall) {
+        return named(name, apiCall);
     }
 
     private static void assertTheEventsQuery(Request request, Instant from, Instant to) {

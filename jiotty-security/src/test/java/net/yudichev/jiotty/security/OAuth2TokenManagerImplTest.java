@@ -1,9 +1,10 @@
 package net.yudichev.jiotty.security;
 
-import com.google.common.collect.ImmutableMap;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.rest.OkHttpStubs;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
 import net.yudichev.jiotty.common.testutil.LogCapture;
@@ -11,7 +12,6 @@ import net.yudichev.jiotty.common.testutil.LogCapture.CapturedLine;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
 import okhttp3.Call;
 import okhttp3.Callback;
-import okhttp3.FormBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import org.apache.logging.log4j.Level;
@@ -22,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -42,6 +43,7 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.TOO_MANY_REQUESTS_429;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.formValuesByFieldName;
 import static net.yudichev.jiotty.security.GrantRevocation.INVALID_TOKEN_ERROR;
 import static net.yudichev.jiotty.security.GrantRevocation.TOKEN_PARAM;
 import static net.yudichev.jiotty.security.GrantRevocation.TOKEN_TYPE_HINT_PARAM;
@@ -52,6 +54,7 @@ import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.TOKEN_RETRY_MA
 import static net.yudichev.jiotty.security.StoredGrantRevoker.Result.REFUSED;
 import static net.yudichev.jiotty.security.StoredGrantRevoker.Result.UNREACHABLE;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
@@ -61,7 +64,7 @@ import static org.mockito.Mockito.lenient;
 class OAuth2TokenManagerImplTest {
     private static final String CLIENT_ID = "test-client-id";
     private static final String CLIENT_SECRET = "test-client-secret";
-    private static final String API_NAME = "testApi";
+    private static final String API_NAME = "TestApi";
     private static final String SCOPE = "test-scope";
     private static final String TOKEN_URL = "http://token-host/token";
     private static final String REVOCATION_URL = "http://token-host/revoke";
@@ -79,6 +82,8 @@ class OAuth2TokenManagerImplTest {
     private final List<FakeResponse> responses = new ArrayList<>();
     // Auth states the manager publishes, captured in order (the manager runs on the single-threaded ProgrammableClock executor, so a plain list is safe).
     private final List<AuthState> authStates = new ArrayList<>();
+    private final List<OauthAccessToken> tokensSetDuringStart = new ArrayList<>();
+    private final List<OauthAccessToken> tokensSetAfterStart = new ArrayList<>();
     private int responseIndex;
     private Optional<String> revocationUrl = Optional.of(REVOCATION_URL);
     // Set while the manager is starting, and by the stopped-manager test. The test captures the okhttp callback and answers the callback later, so the
@@ -120,6 +125,39 @@ class OAuth2TokenManagerImplTest {
     }
 
     @Test
+    void httpClientServiceName_isTheApiNameInSnakeCaseWithAnOauth2Suffix() {
+        assertThat(OAuth2TokenManagerImpl.httpClientServiceName("GoogleCalendar")).isEqualTo("google_calendar_oauth2");
+        assertThat(OAuth2TokenManagerImpl.httpClientServiceName("Miele")).isEqualTo("miele_oauth2");
+    }
+
+    @Test
+    void constructor_apiNameInUpperCamelCaseWithDigit_isAccepted() {
+        assertThat(createTokenManager("TeslaFleet2")).isNotNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "miele", "Google Calendar", "Google_Calendar", "Café"})
+    void constructor_apiNameNotInUpperCamelCaseAscii_isRejected(String apiName) {
+        assertThatThrownBy(() -> createTokenManager(apiName))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'" + apiName + "'");
+    }
+
+    private OAuth2TokenManagerImpl createTokenManager(String apiName) {
+        return new OAuth2TokenManagerImpl(() -> clock.createSingleThreadedSchedulingExecutor("oauth2"),
+                                          clock,
+                                          varStore,
+                                          CLIENT_ID,
+                                          Optional.of(CLIENT_SECRET),
+                                          apiName,
+                                          TOKEN_URL,
+                                          revocationUrl,
+                                          SCOPE,
+                                          false,
+                                          new HttpClientFactoryImpl(Optional.empty()));
+    }
+
+    @Test
     void authCodeExchange_sendsCorrectFormParamsAndDeliversToken() {
         respondWithToken("test-access-token", "test-refresh-token", 3600);
         startTokenManager();
@@ -127,15 +165,27 @@ class OAuth2TokenManagerImplTest {
         tokenManager.onNewAuthCode("auth-code-123", "http://localhost/callback");
         clock.tick();
 
-        assertThat(formParams(soleRequest())).containsEntry("grant_type", "authorization_code")
-                                             .containsEntry("code", "auth-code-123")
-                                             .containsEntry("redirect_uri", "http://localhost/callback")
-                                             .containsEntry("client_id", CLIENT_ID)
-                                             .containsEntry("client_secret", CLIENT_SECRET)
-                                             .doesNotContainKey(REFRESH_TOKEN)
-                                             .doesNotContainKey("code_verifier");
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", "authorization_code")
+                                                        .containsEntry("code", "auth-code-123")
+                                                        .containsEntry("redirect_uri", "http://localhost/callback")
+                                                        .containsEntry("client_id", CLIENT_ID)
+                                                        .containsEntry("client_secret", CLIENT_SECRET)
+                                                        .doesNotContainKey(REFRESH_TOKEN)
+                                                        .doesNotContainKey("code_verifier");
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("test-access-token"));
+    }
+
+    /// An authorisation server responds with a 400 when one user's grant has expired. Such a response is not a failure of the server.
+    @Test
+    void tokenRequest_carriesBadRequestAsARoutineStatus() {
+        respondWithToken("at", "rt", 3600);
+        startTokenManager();
+
+        tokenManager.onNewAuthCode("auth-code-123", "http://localhost/callback");
+        clock.tick();
+
+        assertThat(soleRequest().tag(RoutineHttpStatuses.class)).isEqualTo(RoutineHttpStatuses.of(BAD_REQUEST_400));
     }
 
     @Test
@@ -146,12 +196,12 @@ class OAuth2TokenManagerImplTest {
         tokenManager.onNewAuthCode("auth-code-123", "http://localhost/callback", Optional.of("pkce-verifier"));
         clock.tick();
 
-        assertThat(formParams(soleRequest())).containsEntry("grant_type", "authorization_code")
-                                             .containsEntry("code", "auth-code-123")
-                                             .containsEntry("redirect_uri", "http://localhost/callback")
-                                             .containsEntry("client_id", CLIENT_ID)
-                                             .containsEntry("code_verifier", "pkce-verifier")
-                                             .doesNotContainKey("client_secret");
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", "authorization_code")
+                                                        .containsEntry("code", "auth-code-123")
+                                                        .containsEntry("redirect_uri", "http://localhost/callback")
+                                                        .containsEntry("client_id", CLIENT_ID)
+                                                        .containsEntry("code_verifier", "pkce-verifier")
+                                                        .doesNotContainKey("client_secret");
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("at"));
     }
@@ -185,10 +235,10 @@ class OAuth2TokenManagerImplTest {
 
         startTokenManager(Optional.empty());
 
-        assertThat(formParams(soleRequest())).containsEntry("grant_type", REFRESH_TOKEN)
-                                             .containsEntry(REFRESH_TOKEN, "old-rt")
-                                             .containsEntry("client_id", CLIENT_ID)
-                                             .doesNotContainKey("client_secret");
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", REFRESH_TOKEN)
+                                                        .containsEntry(REFRESH_TOKEN, "old-rt")
+                                                        .containsEntry("client_id", CLIENT_ID)
+                                                        .doesNotContainKey("client_secret");
     }
 
     @Test
@@ -217,6 +267,16 @@ class OAuth2TokenManagerImplTest {
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("stored-at"));
         assertThat(requestLog).isEmpty();
+    }
+
+    @Test
+    void startupWithValidStoredToken_setsTheTokenOnTheExecutor() {
+        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+
+        startTokenManager();
+
+        assertThat(tokensSetDuringStart).isEmpty();
+        assertThat(tokensSetAfterStart).extracting(OauthAccessToken::accessToken).containsExactly("stored-at");
     }
 
     @Test
@@ -267,12 +327,12 @@ class OAuth2TokenManagerImplTest {
 
         startTokenManager();
 
-        assertThat(formParams(soleRequest())).containsEntry("grant_type", REFRESH_TOKEN)
-                                             .containsEntry(REFRESH_TOKEN, "old-rt")
-                                             .containsEntry("client_id", CLIENT_ID)
-                                             .containsEntry("client_secret", CLIENT_SECRET)
-                                             .doesNotContainKey("code")
-                                             .doesNotContainKey("redirect_uri");
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", REFRESH_TOKEN)
+                                                        .containsEntry(REFRESH_TOKEN, "old-rt")
+                                                        .containsEntry("client_id", CLIENT_ID)
+                                                        .containsEntry("client_secret", CLIENT_SECRET)
+                                                        .doesNotContainKey("code")
+                                                        .doesNotContainKey("redirect_uri");
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("new-at"));
     }
@@ -315,10 +375,18 @@ class OAuth2TokenManagerImplTest {
                                                            success -> assertThat(success.authInfo()).isEqualTo("at"));
     }
 
-    @Test
-    void tokenTypeValidation_rejectsNonBearerType() {
-        responses.add(new FakeResponse(OK_200, """
-                                               {"access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "MAC"}"""));
+    @ParameterizedTest
+    @ValueSource(strings = {
+            """
+            {"access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "MAC"}""",
+            """
+            {"access_token": "at", "refresh_token": "rt", "expires_in": 3600}""",
+            """
+            {"access_token": "at", "expires_in": 3600, "token_type": "Bearer"}""",
+            """
+            {"access_token": "at", "refresh_token": "rt", "expires_in": 60, "token_type": "Bearer"}"""})
+    void unusableTokenResponse_isATransientFailure(String responseJson) {
+        responses.add(new FakeResponse(OK_200, responseJson));
         startTokenManager();
 
         tokenManager.onNewAuthCode("code", "http://r");
@@ -619,7 +687,7 @@ class OAuth2TokenManagerImplTest {
         assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
         assertThat(soleRequest()).satisfies(request -> {
             assertThat(request.url()).hasToString(REVOCATION_URL);
-            assertThat(formParams(request)).isEqualTo(Map.of(TOKEN_PARAM, "stored-rt", TOKEN_TYPE_HINT_PARAM, REFRESH_TOKEN));
+            assertThat(formValuesByFieldName(request)).isEqualTo(Map.of(TOKEN_PARAM, "stored-rt", TOKEN_TYPE_HINT_PARAM, REFRESH_TOKEN));
         });
         assertThat(lastAuthState()).isInstanceOf(AuthState.PermanentFailure.class);
     }
@@ -745,7 +813,7 @@ class OAuth2TokenManagerImplTest {
         assertThat(requestLog).hasSize(2);
         assertThat(requestLog.getLast()).satisfies(request -> {
             assertThat(request.url()).hasToString(REVOCATION_URL);
-            assertThat(formParams(request)).containsEntry(TOKEN_PARAM, "rt");
+            assertThat(formValuesByFieldName(request)).containsEntry(TOKEN_PARAM, "rt");
         });
         assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
         assertThat(authStates).noneMatch(AuthState.Success.class::isInstance);
@@ -826,10 +894,17 @@ class OAuth2TokenManagerImplTest {
                                                   TOKEN_URL,
                                                   revocationUrl,
                                                   SCOPE,
-                                                  loginPending) {
+                                                  loginPending,
+                                                  new HttpClientFactoryImpl(Optional.empty())) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;
+            }
+
+            @Override
+            protected void setCurrentToken(OauthAccessToken accessToken) {
+                (captureOnly ? tokensSetDuringStart : tokensSetAfterStart).add(accessToken);
+                super.setCurrentToken(accessToken);
             }
         };
         // A token request issued during start() refreshes an expired stored token. The test answers that request only after start() returns, as the real
@@ -891,15 +966,6 @@ class OAuth2TokenManagerImplTest {
     private AuthState lastAuthState() {
         assertThat(authStates).isNotEmpty();
         return authStates.getLast();
-    }
-
-    private static Map<String, String> formParams(Request request) {
-        var body = (FormBody) checkNotNull(request.body());
-        var paramsByName = ImmutableMap.<String, String>builderWithExpectedSize(body.size());
-        for (int i = 0; i < body.size(); i++) {
-            paramsByName.put(body.name(i), body.value(i));
-        }
-        return paramsByName.build();
     }
 
     private record FakeResponse(int status, String body) {}

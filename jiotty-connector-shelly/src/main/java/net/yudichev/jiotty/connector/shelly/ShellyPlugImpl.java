@@ -9,6 +9,7 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -38,12 +39,18 @@ import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static net.yudichev.jiotty.common.lang.Locks.inLock;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.connector.shelly.ShellyPlugImpl.SampleAggregator.MAX_SAMPLE_COUNT;
 
-/// <a href="https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch">Guide</a>
-class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
+/// A [ShellyPlug] controlled through the [Switch component](https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Switch) of the Shelly Gen2
+/// device API.
+public class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "shelly";
+    /// The time between the starts of two consecutive requests of a consumption measurement.
+    @VisibleForTesting
+    static final Duration SAMPLING_PERIOD = Duration.ofMinutes(1);
+
     private static final Logger logger = LogManager.getLogger(ShellyPlugImpl.class);
 
     private final String host;
@@ -53,21 +60,25 @@ class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
     private final Request requestPowerOff;
     private final Request requestGetStatus;
     private final CurrentDateTimeProvider timeProvider;
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient httpClient;
 
     private SchedulingExecutor executor;
 
-    private @Nullable ConsumptionMeasurementImpl activeMeasurement;
+    /// `null` until the first measurement starts.
+    private @Nullable ConsumptionMeasurementImpl latestMeasurement;
 
     @Inject
-    ShellyPlugImpl(@Host String host,
-                   ExecutorFactory executorFactory,
-                   @Dependency RetryableOperationExecutor retryableOperationExecutor,
-                   CurrentDateTimeProvider timeProvider) {
+    public ShellyPlugImpl(@Host String host,
+                          ExecutorFactory executorFactory,
+                          @Dependency RetryableOperationExecutor retryableOperationExecutor,
+                          CurrentDateTimeProvider timeProvider,
+                          HttpClientFactory httpClientFactory) {
         this.host = checkNotNull(host);
         this.executorFactory = checkNotNull(executorFactory);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
         this.timeProvider = checkNotNull(timeProvider);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         String baseUrl = "http://" + host;
         requestPowerOn = new Request.Builder().url(baseUrl + "/rpc/Switch.Set?id=0&on=true").get().build();
         requestPowerOff = new Request.Builder().url(baseUrl + "/rpc/Switch.Set?id=0&on=false").get().build();
@@ -80,14 +91,14 @@ class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
         httpClient = createHttpClient();
     }
 
-    @VisibleForTesting
-    OkHttpClient createHttpClient() {
-        return newClient();
-    }
-
     @Override
     protected void doStop() {
         closeSafelyIfNotNull(logger, () -> shutdown(httpClient), executor);
+    }
+
+    @VisibleForTesting
+    OkHttpClient createHttpClient() {
+        return httpClientFactory.newClient(HTTP_SERVICE);
     }
 
     @Override
@@ -102,28 +113,22 @@ class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
 
     @Override
     public CompletableFuture<SwitchStatus> getStatus() {
-        return getSwitchStatus();
+        return submitWhileStarted(operation -> retryableOperationExecutor.withBackOffAndRetry("Shelly-Switch.GetStatus-" + host, operation),
+                                  () -> call(httpClient.newCall(requestGetStatus), SwitchStatus.class, 0));
     }
 
     private CompletableFuture<Boolean> switchSet(Request request, String targetStateName) {
-        return whenStartedAndNotLifecycling(() -> retryableOperationExecutor
-                .withBackOffAndRetry(
-                        "Shelly-Switch.Set" + targetStateName + "-" + host,
-                        () -> call(httpClient.newCall(request), SwitchSetResponse.class, 0)))
+        return submitWhileStarted(operation -> retryableOperationExecutor.withBackOffAndRetry("Shelly-Switch.Set" + targetStateName + "-" + host, operation),
+                                  () -> call(httpClient.newCall(request), SwitchSetResponse.class, 0))
                 .thenApply(SwitchSetResponse::wasOn);
     }
 
     @Override
     public ConsumptionMeasurement startMeasuringConsumption(Consumer<String> errorHandler) {
         return whenStartedAndNotLifecycling(() -> {
-            checkState(activeMeasurement == null, "Already started measuring consumption");
-            return activeMeasurement = new ConsumptionMeasurementImpl(errorHandler);
+            checkState(latestMeasurement == null || !latestMeasurement.isRunning(), "Already started measuring consumption");
+            return latestMeasurement = new ConsumptionMeasurementImpl(errorHandler);
         });
-    }
-
-    private CompletableFuture<SwitchStatus> getSwitchStatus() {
-        return retryableOperationExecutor.withBackOffAndRetry("Shelly-Switch.GetStatus-" + host,
-                                                              () -> call(httpClient.newCall(requestGetStatus), SwitchStatus.class, 0));
     }
 
     @BindingAnnotation
@@ -140,26 +145,23 @@ class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
 
     private class ConsumptionMeasurementImpl implements ConsumptionMeasurement {
 
-        private static final Duration SAMPLING_PERIOD = Duration.ofMinutes(1);
-
         private final Consumer<String> errorHandler;
 
         private final Lock lock = new ReentrantLock();
         /// `null` means we are stopped
         private @Nullable SampleAggregator sampleAggregator = new SampleAggregator();
-        private Instant sampleStartTime;
         private @Nullable Closeable nextSamplingSchedule;
 
         public ConsumptionMeasurementImpl(Consumer<String> errorHandler) {
             this.errorHandler = checkNotNull(errorHandler);
             logger.info("[{}] Starting sampling consumption", host);
-            executor.execute(this::sample);
+            executor.execute("sampleConsumption", this::sample);
         }
 
         @Override
         public Optional<ConsumptionCurve> snap() {
             return inLock(lock, () -> {
-                checkState(isRunning(), "Consumption sampling already stopped or failed earlier");
+                checkState(sampleAggregator != null, "Consumption sampling already stopped or failed earlier");
                 return sampleAggregator.generateConsumptionCurve();
             });
         }
@@ -175,88 +177,56 @@ class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug {
         }
 
         private void sample() {
-            sampleStartTime = timeProvider.currentInstant();
-            getSwitchStatus()
-                    .whenCompleteAsync((switchStatus, e) -> {
-                        if (inLock(lock, this::isRunning)) {
-                            processResponse(switchStatus, e);
-                        } else {
-                            logger.debug("[{}] Discarded response after stop: {}", host, switchStatus, e);
-                        }
-                    }, executor);
+            Instant startTime = timeProvider.currentInstant();
+            getStatus().whenComplete((switchStatus, e) -> executor.tryExecute(
+                    "processConsumptionSample",
+                    () -> ifNotStopped(() -> processResponse(startTime, switchStatus, e))));
         }
 
-        @SuppressWarnings("TypeMayBeWeakened")
-        private void processResponse(SwitchStatus switchStatus, Throwable e) {
+        /// @param switchStatus the status received, or `null` if the request failed
+        /// @param e            the failure of the request, or `null` if the request succeeded
+        private void processResponse(Instant sampleStartTime, @Nullable SwitchStatus switchStatus, @Nullable Throwable e) {
             logger.debug("[{}] Processing response {}", host, switchStatus);
-            if (e != null) {
-                inLock(lock, this::stopAndReleaseResources);
-                onFailure(humanReadableMessage(e));
-            } else {
-                try {
-                    boolean canProceed = processResponse(switchStatus.energyStatus());
-                    if (canProceed) {
-                        var nextSampleStartTime = sampleStartTime.plus(SAMPLING_PERIOD);
-                        var delayUntilNextSample = Duration.between(timeProvider.currentInstant(), nextSampleStartTime);
-                        if (delayUntilNextSample.isNegative()) {
-                            delayUntilNextSample = Duration.ZERO;
-                        }
-                        logger.debug("[{}] Processed, next sample in {}", host, delayUntilNextSample);
-                        nextSamplingSchedule = executor.schedule(delayUntilNextSample, this::sample);
-                    }
-                } catch (RuntimeException ex) {
-                    logger.error("[{}] Consumption response processing failed", host, ex);
+            String errorMessage = inLock(lock, () -> {
+                if (sampleAggregator == null) {
+                    logger.debug("[{}] Discarded response after stop: {}", host, switchStatus, e);
+                    return null;
                 }
-            }
-        }
-
-        /// @return `true` if can processed, otherwise indicates we are stopped
-        private boolean processResponse(SwitchEnergyStatus switchEnergyStatus) {
-            enum Outcome {EXCEEDED_MAX_SIZE, OK, ALREADY_STOPPED}
-            Outcome outcome = inLock(lock, () -> {
-                if (isRunning()) {
-                    var weExceededMaxSize = sampleAggregator.processResponse(switchEnergyStatus);
-                    if (weExceededMaxSize) {
-                        stopAndReleaseResources();
-                        return Outcome.EXCEEDED_MAX_SIZE;
-                    }
-                    return Outcome.OK;
-                } else {
-                    logger.info("[{}] Ignored response after stop: {}", host, switchEnergyStatus);
-                    return Outcome.ALREADY_STOPPED;
+                if (e != null) {
+                    stopAndReleaseResources();
+                    return humanReadableMessage(e);
                 }
+                assert switchStatus != null : "a request that did not fail returned a status";
+                if (sampleAggregator.processResponse(switchStatus.energyStatus())) {
+                    stopAndReleaseResources();
+                    return "Sample count exceeded max size " + MAX_SAMPLE_COUNT;
+                }
+                scheduleNextSample(sampleStartTime);
+                return null;
             });
-            return switch (outcome) {
-                case OK -> true;
-                case EXCEEDED_MAX_SIZE -> {
-                    onFailure("Sample count exceeded max size " + MAX_SAMPLE_COUNT);
-                    yield false;
-                }
-                case ALREADY_STOPPED -> false;
-            };
+            if (errorMessage != null) {
+                logger.info("[{}] Consumption sampling failed: {}", host, errorMessage);
+                errorHandler.accept(errorMessage);
+            }
         }
 
-        private void onFailure(String errorMessage) {
-            try {
-                errorHandler.accept(errorMessage);
-                stopAndReleaseResources();
-            } catch (RuntimeException ex) {
-                logger.error("[{}] Error handler failed", host, ex);
+        private void scheduleNextSample(Instant sampleStartTime) {
+            var delayUntilNextSample = Duration.between(timeProvider.currentInstant(), sampleStartTime.plus(SAMPLING_PERIOD));
+            if (delayUntilNextSample.isNegative()) {
+                delayUntilNextSample = Duration.ZERO;
             }
+            logger.debug("[{}] Processed, next sample in {}", host, delayUntilNextSample);
+            nextSamplingSchedule = executor.schedule(delayUntilNextSample, this::sample);
         }
 
         private boolean isRunning() {
-            return sampleAggregator != null;
+            return inLock(lock, () -> sampleAggregator != null);
         }
 
         private void stopAndReleaseResources() {
             closeSafelyIfNotNull(logger, nextSamplingSchedule);
             nextSamplingSchedule = null;
             sampleAggregator = null;
-            // allow starting new measurements
-            whenStartedAndNotLifecycling(() -> {
-                activeMeasurement = null;
-            });
         }
     }
 

@@ -1,7 +1,12 @@
 package net.yudichev.jiotty.connector.octopusenergy;
 
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpRequestMetricTag;
+
+import static com.google.common.base.Preconditions.checkNotNull;
+
 /// An Octopus API that this connector calls, as the {@value OctopusApiMetrics#CALL_TAG} tag of its meters names it.
-enum OctopusCall {
+enum OctopusCall implements HttpRequestMetricTag {
     ACCOUNT("account"),
     CONSUMPTION("consumption"),
     COSTED_CONSUMPTION("costed_consumption"),
@@ -13,17 +18,23 @@ enum OctopusCall {
     DAY_UNIT_RATES("day_unit_rates"),
     NIGHT_UNIT_RATES("night_unit_rates"),
     STANDING_CHARGES("standing_charges"),
-    /// The request that obtains a token for a GraphQL call. Only {@value OctopusApiMetrics#REQUEST_TIMER_NAME} carries this value; the request's time counts
-    /// towards the GraphQL call's {@value OctopusApiMetrics#CALL_TIMER_NAME}.
+    /// The request that obtains a token for a GraphQL call. Only {@value HttpClientFactory#REQUEST_TIMER_NAME} carries this value; the request's time
+    /// counts towards the GraphQL call's {@value OctopusApiMetrics#CALL_TIMER_NAME}.
     KRAKEN_TOKEN("kraken_token");
 
-    private final String tagValue;
+    private final String metricTagValue;
 
-    OctopusCall(String tagValue) {
-        this.tagValue = tagValue;
+    OctopusCall(String metricTagValue) {
+        this.metricTagValue = checkNotNull(metricTagValue);
     }
 
-    public String tagValue() {
-        return tagValue;
+    @Override
+    public String metricTagKey() {
+        return OctopusApiMetrics.CALL_TAG;
+    }
+
+    @Override
+    public String metricTagValue() {
+        return metricTagValue;
     }
 }

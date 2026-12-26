@@ -5,6 +5,7 @@ import jakarta.inject.Provider;
 import net.yudichev.jiotty.common.app.Application;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -17,6 +18,7 @@ import static net.yudichev.jiotty.common.lang.CompletableFutures.logErrorOnFailu
 final class PriceForecastSourcesManualRunner {
     static void main() {
         Application.builder()
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> PriceForecastSourcesModule.builder().build())
                    .addModule(() -> new BaseLifecycleComponentModule() {
                        @Override

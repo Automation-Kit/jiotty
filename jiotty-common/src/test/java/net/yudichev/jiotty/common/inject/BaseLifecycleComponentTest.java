@@ -3,16 +3,26 @@ package net.yudichev.jiotty.common.inject;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.async.SequentialOperationQueue;
+import net.yudichev.jiotty.common.lang.MutableReference;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 
 import static java.util.concurrent.CompletableFuture.completedFuture;
+import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class BaseLifecycleComponentTest {
+    private static final RuntimeException FAILURE = new RuntimeException("oops");
+    private static final Duration MULTI_THREADED_TIMEOUT = Duration.ofSeconds(10);
+    /// How long a call that must block is watched. A call that returns within the period fails the test.
+    private static final Duration BLOCKED_CALL_OBSERVATION_PERIOD = Duration.ofMillis(200);
+
     private final List<String> actionsRun = new ArrayList<>();
     private final TestComponent component = new TestComponent();
     private final ProgrammableClock clock = new ProgrammableClock();
@@ -119,6 +129,132 @@ class BaseLifecycleComponentTest {
             return completedFuture("outcome");
         });
         clock.tick();
+
+        assertThat(future).isNotDone();
+        assertThat(actionsRun).isEmpty();
+    }
+
+    @Test
+    void executeWhileStartedBeforeTheFirstStartNeverCompletesAndRunsNothing() {
+        CompletableFuture<String> future = component.executeWhileStarted(() -> {
+            actionsRun.add("operation");
+            return completedFuture("outcome");
+        });
+
+        assertThat(future).isNotDone();
+        assertThat(actionsRun).isEmpty();
+    }
+
+    @Test
+    void executeWhileStartedRunsTheOperationOnTheCallingThread() {
+        component.start();
+        var operationThread = new MutableReference<Thread>();
+
+        CompletableFuture<String> future = component.executeWhileStarted(() -> {
+            operationThread.set(Thread.currentThread());
+            return completedFuture("outcome");
+        });
+
+        assertThat(future).isCompletedWithValue("outcome");
+        assertThat(operationThread.get()).isSameAs(Thread.currentThread());
+    }
+
+    @Test
+    void executeWhileStartedDeliversAFailureWhileStarted() {
+        component.start();
+        var operation = new CompletableFuture<String>();
+        CompletableFuture<String> future = component.executeWhileStarted(() -> operation);
+
+        operation.completeExceptionally(FAILURE);
+
+        assertThat(future).failsWithin(Duration.ZERO).withThrowableThat().withCause(FAILURE);
+    }
+
+    @Test
+    void executeWhileStartedDeliversASuccessThatArrivesAfterTheStop() {
+        component.start();
+        var operation = new CompletableFuture<String>();
+        CompletableFuture<String> future = component.executeWhileStarted(() -> operation);
+        component.stop();
+
+        operation.complete("outcome");
+
+        assertThat(future).isCompletedWithValue("outcome");
+    }
+
+    @Test
+    void executeWhileStartedNeverCompletesWhenTheOperationFailsAfterTheStop() {
+        component.start();
+        var operation = new CompletableFuture<String>();
+        CompletableFuture<String> future = component.executeWhileStarted(() -> operation);
+        component.stop();
+
+        operation.completeExceptionally(FAILURE);
+
+        assertThat(future).isNotDone();
+    }
+
+    @Test
+    void submitWhileStartedRethrowsWhatTheSubmissionThrowsWhileStarted() {
+        component.start();
+
+        assertThatThrownBy(() -> component.submitWhileStarted(_ -> {throw FAILURE;}, () -> completedFuture("outcome"))).isSameAs(FAILURE);
+    }
+
+    /// The stop closes the executor to which the operation is being submitted, so the submission is rejected.
+    @Test
+    void submitWhileStartedNeverCompletesWhenTheSubmissionThrowsBecauseOfAStopUnderWay() {
+        component.start();
+
+        CompletableFuture<String> future = component.submitWhileStarted(_ -> {
+            component.stop();
+            throw FAILURE;
+        }, () -> completedFuture("outcome"));
+
+        assertThat(future).isNotDone();
+    }
+
+    /// A component's stop waits for the component's own threads to finish. A call from such a thread must return while the stop is still running.
+    @Test
+    void executeWhileStartedDuringTheStopReturnsWithoutWaitingForTheStopToFinish() {
+        component.onStop = () -> assertThat(supplyAsync(() -> component.executeWhileStarted(() -> completedFuture("outcome"))))
+                .succeedsWithin(MULTI_THREADED_TIMEOUT)
+                .satisfies(future -> assertThat(future).isNotDone());
+        component.start();
+
+        component.stop();
+    }
+
+    @Test
+    void executeWhileStartedDuringTheStartRunsTheOperationOnceTheStartFinishes() {
+        var callerRunning = new CompletableFuture<Void>();
+        var futureHolder = new MutableReference<CompletableFuture<CompletableFuture<String>>>();
+        component.onStart = () -> {
+            futureHolder.set(supplyAsync(() -> {
+                callerRunning.complete(null);
+                return component.executeWhileStarted(() -> completedFuture("outcome"));
+            }));
+            assertThat(callerRunning).succeedsWithin(MULTI_THREADED_TIMEOUT);
+            assertThat(futureHolder.get()).as("a call made during the start")
+                                          .failsWithin(BLOCKED_CALL_OBSERVATION_PERIOD)
+                                          .withThrowableThat()
+                                          .isInstanceOf(TimeoutException.class);
+        };
+
+        component.start();
+
+        assertThat(futureHolder.get()).succeedsWithin(MULTI_THREADED_TIMEOUT).satisfies(future -> assertThat(future).isCompletedWithValue("outcome"));
+    }
+
+    @Test
+    void executeWhileStartedAfterAFailedStartNeverCompletesAndRunsNothing() {
+        component.onStart = () -> {throw FAILURE;};
+        assertThatThrownBy(component::start).isSameAs(FAILURE);
+
+        CompletableFuture<String> future = component.executeWhileStarted(() -> {
+            actionsRun.add("operation");
+            return completedFuture("outcome");
+        });
 
         assertThat(future).isNotDone();
         assertThat(actionsRun).isEmpty();

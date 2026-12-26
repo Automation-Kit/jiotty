@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
 import net.yudichev.jiotty.common.keystore.KeyStoreAccessModule;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.common.time.calendar.Calendar;
@@ -67,6 +68,7 @@ final class LocalGoogleCalendarRunner {
         Application.builder()
                    .addModule(() -> TimeModule.builder().build())
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> GoogleCalendarModule
                            .builder()
                            .setClientId(literally(args[0]))

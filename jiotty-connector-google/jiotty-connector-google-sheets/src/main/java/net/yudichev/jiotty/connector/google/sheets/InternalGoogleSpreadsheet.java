@@ -7,7 +7,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.inject.assistedinject.Assisted;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
-import net.yudichev.jiotty.common.rest.RestClients;
+import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.connector.google.common.GoogleAuthorization;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -23,25 +23,28 @@ import java.util.concurrent.CompletableFuture;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
+import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
+import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 import static net.yudichev.jiotty.connector.google.common.impl.Bindings.Authorization;
 import static net.yudichev.jiotty.connector.google.sheets.Bindings.Internal;
 
-final class InternalGoogleSpreadsheet implements GoogleSpreadsheet {
+public final class InternalGoogleSpreadsheet implements GoogleSpreadsheet {
     private final Sheets sheets;
     private final Spreadsheet spreadsheet;
     private final Provider<GoogleAuthorization> googleAuthorizationProvider;
     private final OkHttpClient httpClient;
 
     @Inject
-    InternalGoogleSpreadsheet(@Internal Sheets sheets,
-                              @Assisted Spreadsheet spreadsheet,
-                              @Authorization Provider<GoogleAuthorization> googleAuthorizationProvider) {
+    public InternalGoogleSpreadsheet(@Internal Sheets sheets,
+                                     @Assisted Spreadsheet spreadsheet,
+                                     @Authorization Provider<GoogleAuthorization> googleAuthorizationProvider,
+                                     @Internal OkHttpClient httpClient) {
         this.sheets = checkNotNull(sheets);
         this.spreadsheet = checkNotNull(spreadsheet);
         this.googleAuthorizationProvider = checkNotNull(googleAuthorizationProvider);
-        httpClient = RestClients.newClient();
+        this.httpClient = checkNotNull(httpClient);
     }
 
     @Override
@@ -80,7 +83,7 @@ final class InternalGoogleSpreadsheet implements GoogleSpreadsheet {
                                                .addQueryParameter("size", "7")
                                                .addQueryParameter("portrait", "true")
                                                .build())
-                                   .header("authorization", "Bearer " + googleAuthorizationProvider.get().getCredential().getAccessToken())
+                                   .header(AUTHORIZATION, BEARER_PREFIX + googleAuthorizationProvider.get().getCredential().getAccessToken())
                                    .get()
                                    .build())
                   .enqueue(new Callback() {
@@ -91,9 +94,12 @@ final class InternalGoogleSpreadsheet implements GoogleSpreadsheet {
 
                       @Override
                       public void onResponse(Call call, Response response) {
-                          ResponseBody responseBody = checkNotNull(response.body());
-                          try {
-                              future.complete(responseBody.bytes());
+                          try (ResponseBody responseBody = response.body()) {
+                              if (response.isSuccessful()) {
+                                  future.complete(responseBody.bytes());
+                              } else {
+                                  future.completeExceptionally(new HttpResponseException(response.code(), responseBody.string()));
+                              }
                           } catch (RuntimeException | IOException e) {
                               future.completeExceptionally(new RuntimeException("failed to get response body", e));
                           }

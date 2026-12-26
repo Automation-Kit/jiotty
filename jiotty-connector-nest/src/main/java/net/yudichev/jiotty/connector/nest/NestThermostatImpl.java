@@ -1,10 +1,12 @@
 package net.yudichev.jiotty.connector.nest;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.inject.BindingAnnotation;
 import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.rest.ContentTypes;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -16,6 +18,7 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.util.concurrent.CompletableFuture;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static com.google.common.net.HttpHeaders.CONTENT_TYPE;
 import static java.lang.annotation.ElementType.FIELD;
@@ -23,30 +26,35 @@ import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
+import static net.yudichev.jiotty.common.rest.BearerTokens.BEARER_PREFIX;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 
-final class NestThermostatImpl extends BaseLifecycleComponent implements NestThermostat {
+public final class NestThermostatImpl extends BaseLifecycleComponent implements NestThermostat {
     private static final Logger logger = LogManager.getLogger(NestThermostatImpl.class);
+
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "nest";
 
     private final String hvacModeUrl;
     private final String authorization;
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient client;
 
     @Inject
-    NestThermostatImpl(String accessToken, String deviceId) {
-        authorization = "Bearer " + accessToken;
-        hvacModeUrl = "https://developer-api.nest.com/devices/thermostats/" + deviceId + "/hvac_mode";
+    public NestThermostatImpl(@AccessToken String accessToken, @DeviceId String deviceId, HttpClientFactory httpClientFactory) {
+        authorization = BEARER_PREFIX + checkNotNull(accessToken);
+        hvacModeUrl = "https://developer-api.nest.com/devices/thermostats/" + checkNotNull(deviceId) + "/hvac_mode";
+        this.httpClientFactory = checkNotNull(httpClientFactory);
     }
 
     @Override
     protected void doStart() {
-        client = newClient(builder -> builder
-                .authenticator((route, response) -> response.request().newBuilder()
-                                                            .header(AUTHORIZATION, authorization)
-                                                            .build())
-                .build());
+        client = httpClientFactory.newClient(HTTP_SERVICE, builder -> builder.authenticator((_, response) -> {
+            Request request = response.request();
+            // null ends the call with the 401; the same token sent again would be rejected again
+            return authorization.equals(request.header(AUTHORIZATION)) ? null : request.newBuilder().header(AUTHORIZATION, authorization).build();
+        }));
     }
 
     @Override

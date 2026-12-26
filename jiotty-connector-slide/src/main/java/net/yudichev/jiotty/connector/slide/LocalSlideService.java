@@ -5,9 +5,13 @@ import com.burgstaller.okhttp.CachingAuthenticatorDecorator;
 import com.burgstaller.okhttp.digest.CachingAuthenticator;
 import com.burgstaller.okhttp.digest.Credentials;
 import com.burgstaller.okhttp.digest.DigestAuthenticator;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.reflect.TypeToken;
+import com.google.inject.BindingAnnotation;
 import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -15,45 +19,61 @@ import okhttp3.RequestBody;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.Target;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.function.Function;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.lang.annotation.ElementType.FIELD;
+import static java.lang.annotation.ElementType.METHOD;
+import static java.lang.annotation.ElementType.PARAMETER;
+import static java.lang.annotation.RetentionPolicy.RUNTIME;
+import static java.util.function.Function.identity;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.lang.Json.object;
 import static net.yudichev.jiotty.common.rest.ContentTypes.CONTENT_TYPE_JSON;
 import static net.yudichev.jiotty.common.rest.RestClients.call;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
-import static net.yudichev.jiotty.connector.slide.Bindings.DeviceCode;
-import static net.yudichev.jiotty.connector.slide.Bindings.DeviceHost;
 
-final class LocalSlideService extends BaseLifecycleComponent implements SlideService {
+public final class LocalSlideService extends BaseLifecycleComponent implements SlideService {
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "slide_local";
+    @VisibleForTesting
+    static final String GET_INFO_PATH = "/rpc/Slide.GetInfo";
+    @VisibleForTesting
+    static final String SET_POS_PATH = "/rpc/Slide.SetPos";
+
     private static final Logger logger = LogManager.getLogger(LocalSlideService.class);
 
-    private final String getInfoUrl;
-    private final String setPostUrl;
+    private static final MediaType JSON = MediaType.get(CONTENT_TYPE_JSON);
+    private static final TypeToken<SlideInfo> INFO_TYPE = TypeToken.of(SlideInfo.class);
+    private static final TypeToken<LocalSlideResponse> RESPONSE_TYPE = TypeToken.of(LocalSlideResponse.class);
+
+    private final Request getInfoRequest;
+    private final HttpUrl setPosUrl;
     private final String deviceCode;
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient client;
 
     @Inject
-    LocalSlideService(@DeviceHost String deviceHost, @DeviceCode String deviceCode) {
-        getInfoUrl = "http://" + deviceHost + "/rpc/Slide.GetInfo";
-        setPostUrl = "http://" + deviceHost + "/rpc/Slide.SetPos";
+    public LocalSlideService(@DeviceHost String deviceHost, @DeviceCode String deviceCode, HttpClientFactory httpClientFactory) {
+        String baseUrl = "http://" + checkNotNull(deviceHost);
+        getInfoRequest = new Request.Builder().url(baseUrl + GET_INFO_PATH).get().build();
+        setPosUrl = HttpUrl.get(baseUrl + SET_POS_PATH);
         this.deviceCode = checkNotNull(deviceCode);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
     }
 
     @Override
     protected void doStart() {
         Map<String, CachingAuthenticator> authCache = new ConcurrentHashMap<>();
         var authenticator = new DigestAuthenticator(new Credentials("user", deviceCode));
-        client = newClient(builder -> builder
+        client = httpClientFactory.newClient(HTTP_SERVICE, builder -> builder
                 .authenticator(new CachingAuthenticatorDecorator(authenticator, authCache))
-                .addInterceptor(new AuthenticationCacheInterceptor(authCache))
-                .build());
+                .addInterceptor(new AuthenticationCacheInterceptor(authCache)));
     }
 
     @Override
@@ -63,24 +83,41 @@ final class LocalSlideService extends BaseLifecycleComponent implements SlideSer
 
     @Override
     public CompletableFuture<SlideInfo> getSlideInfo(long slideId, Executor executor) {
-        logger.debug("Getting slide info ({})", slideId);
-        return call(client.newCall(new Request.Builder().url(getInfoUrl).get().build()), new TypeToken<SlideInfo>() {})
-                .thenApplyAsync(Function.identity(), executor);
+        return executeWhileStarted(() -> {
+            logger.debug("[{}] Getting slide info", slideId);
+            return call(client.newCall(getInfoRequest), INFO_TYPE).thenApplyAsync(identity(), executor);
+        });
     }
 
     @Override
     public CompletableFuture<Void> setSlidePosition(long slideId, double position, Executor executor) {
-        logger.debug("Set slide {} position to {}", slideId, position);
-        return call(client.newCall(new Request.Builder()
-                                           .url(setPostUrl)
-                                           .post(RequestBody.create(object()
-                                                                            .put("pos", position)
-                                                                            .toString(),
-                                                                    MediaType.get(CONTENT_TYPE_JSON)))
-                                           .build()),
-                    new TypeToken<LocalSlideResponse>() {})
-                .thenAcceptAsync(response -> response.response()
-                                                     .map(responseMsg -> "success".equals(responseMsg) ? null : responseMsg)
-                                                     .ifPresent(error -> {throw new RuntimeException("Failed to set slide position: " + error);}));
+        return executeWhileStarted(() -> {
+            logger.debug("[{}] Setting position to {}", slideId, position);
+            Request request = new Request.Builder()
+                    .url(setPosUrl)
+                    .post(RequestBody.create(object().put("pos", position).toString(), JSON))
+                    .build();
+            return call(client.newCall(request), RESPONSE_TYPE).thenAcceptAsync(LocalSlideService::verifySuccess, executor);
+        });
+    }
+
+    private static void verifySuccess(LocalSlideResponse response) {
+        response.response().ifPresent(message -> {
+            if (!"success".equals(message)) {
+                throw new RuntimeException("Failed to set slide position: " + message);
+            }
+        });
+    }
+
+    @BindingAnnotation
+    @Target({FIELD, PARAMETER, METHOD})
+    @Retention(RUNTIME)
+    @interface DeviceHost {
+    }
+
+    @BindingAnnotation
+    @Target({FIELD, PARAMETER, METHOD})
+    @Retention(RUNTIME)
+    @interface DeviceCode {
     }
 }

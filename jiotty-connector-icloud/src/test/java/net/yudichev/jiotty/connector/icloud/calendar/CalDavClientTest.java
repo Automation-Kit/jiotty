@@ -3,6 +3,7 @@ package net.yudichev.jiotty.connector.icloud.calendar;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.connector.icloud.calendar.CalDavClient.CalendarCollection;
 import net.yudichev.jiotty.connector.icloud.calendar.CalDavClient.DavProperty;
 import net.yudichev.jiotty.connector.icloud.calendar.CalDavClient.DavResponse;
@@ -12,6 +13,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -25,11 +27,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
 import static com.google.common.net.HttpHeaders.AUTHORIZATION;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
+import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.bodyOf;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
 import static net.yudichev.jiotty.connector.icloud.calendar.CalDavClient.DEPTH_HEADER;
@@ -49,6 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.assertj.core.api.InstanceOfAssertFactories.list;
+import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
@@ -85,6 +90,24 @@ class CalDavClientTest {
             assertThat(bodyOf(request)).contains("calendar-home-set");
             assertThat(request.tag(Exchange.class)).isEqualTo(Exchange.CALENDAR_HOME);
         });
+    }
+
+    /// A 401 is iCloud's rejection of one user's credentials, and not a failure of iCloud.
+    @ParameterizedTest
+    @MethodSource
+    void request_carriesUnauthorisedAsARoutineStatus(Function<CalDavClient, CompletableFuture<?>> exchange) {
+        answerWith(request -> createErrorResponse(request, UNAUTHORIZED_401));
+
+        exchange.apply(client);
+
+        assertThat(requests).singleElement()
+                            .satisfies(request -> assertThat(request.tag(RoutineHttpStatuses.class)).isEqualTo(RoutineHttpStatuses.of(UNAUTHORIZED_401)));
+    }
+
+    static Stream<Named<Function<CalDavClient, CompletableFuture<?>>>> request_carriesUnauthorisedAsARoutineStatus() {
+        return Stream.of(named("calendar home", CalDavClient::discoverCalendarHome),
+                         named("calendar listing", client -> client.listCalendars(HOME)),
+                         named("events", client -> client.fetchCalendarData(HOME, _ -> {}, Instant.EPOCH, Instant.EPOCH.plusSeconds(1))));
     }
 
     @Test

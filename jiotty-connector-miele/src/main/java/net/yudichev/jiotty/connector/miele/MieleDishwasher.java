@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
+/// A dishwasher controlled through the Miele cloud. A future that a method of the dishwasher returns never completes if the dishwasher is not started.
 public interface MieleDishwasher {
     /// Subscribes `eventHandler` to the dishwasher's event stream. The handler first receives the latest of the stream's [MieleStreamConnected] or
     /// [MieleStreamDisconnected], [MieleDevice] and [MieleActions] events, where the stream has delivered one, then each event as the stream delivers it.

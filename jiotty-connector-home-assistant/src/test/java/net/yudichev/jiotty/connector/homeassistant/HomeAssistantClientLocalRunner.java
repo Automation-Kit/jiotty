@@ -4,6 +4,7 @@ import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.app.Application;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import org.jspecify.annotations.Nullable;
 
 import java.io.BufferedReader;
@@ -23,6 +24,7 @@ import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 final class HomeAssistantClientLocalRunner {
     static void main(String[] args) {
         Application.builder()
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> HomeAssistantClientModule
                            .builder()
                            .setBaseUrl(literally(args[0]))

@@ -9,6 +9,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Optional;
+
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,7 +21,7 @@ class RestServerModuleTest {
 
     @BeforeEach
     void setUp() {
-        client = RestClients.newClient();
+        client = new HttpClientFactoryImpl(Optional.empty()).newClient("test");
     }
 
     @AfterEach

@@ -5,11 +5,13 @@ import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegist
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
 import net.yudichev.jiotty.common.metrics.NoopMeterRegistry;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.time.TimeProvider;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 /// Manual smoke test against the live Octopus API. Not run by CI — invoked from an IDE run configuration.
@@ -23,7 +25,8 @@ final class ManualOctopusEnergyRunner {
                                                               new ListenerBackedTaskExceptionHandlerRegistry(),
                                                               new ExecutorFactoryImpl(),
                                                               new TimeProvider(),
-                                                              new NoopMeterRegistry());
+                                                              new NoopMeterRegistry(),
+                                                              new HttpClientFactoryImpl(Optional.empty()));
 
     static void main(String[] args) {
         // args: [0]=accountId, [1]=apiKey, [2]=productCode, [3]=tariffCode (e.g. "E-1R-AGILE-23-12-06-A")

@@ -13,10 +13,10 @@ import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthReporting;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.rest.UnsuccessfulResponseDetailExtractor;
-import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -44,8 +44,7 @@ import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.misc.UpstreamHealthReporting.reportingHealth;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
-import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
+import static net.yudichev.jiotty.common.rest.RestClients.call;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.connector.brevo.BrevoClient.AccessCheckResult.ACCEPTED;
 import static net.yudichev.jiotty.connector.brevo.BrevoClient.AccessCheckResult.KEY_REJECTED;
@@ -78,6 +77,7 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
     private final UpstreamHealthHandler healthHandler;
     private final RetryableOperationExecutor retryableOperationExecutor;
     private final Request checkAccessRequest;
+    private final HttpClientFactory httpClientFactory;
 
     private OkHttpClient client;
 
@@ -86,12 +86,14 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
                            @BaseUrl String baseUrl,
                            @Timeout Duration timeout,
                            @Dependency UpstreamHealthHandler healthHandler,
-                           @Dependency RetryableOperationExecutor retryableOperationExecutor) {
+                           @Dependency RetryableOperationExecutor retryableOperationExecutor,
+                           HttpClientFactory httpClientFactory) {
         this.apiKey = checkNotNull(apiKey);
         this.baseUrl = checkNotNull(baseUrl);
         this.timeout = checkNotNull(timeout);
         this.healthHandler = checkNotNull(healthHandler);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         checkAccessRequest = newRequest(AGGREGATED_REPORT_PATH).get().build();
     }
 
@@ -114,7 +116,7 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
         logger.debug("Sending email with subject '{}'", email.subject());
         return callApi(SEND_EMAIL_OPERATION,
                        "Brevo transactional email call failed",
-                       () -> callSuppressingResponseBody(client.newCall(httpRequest), SendEmailResponse.class, REST_CLIENT_RETRIES))
+                       () -> call(client.newCall(httpRequest), SendEmailResponse.class, REST_CLIENT_RETRIES))
                 .thenApply(_ -> null);
     }
 
@@ -123,11 +125,11 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
         logger.debug("Checking Brevo accepts the API key");
         return callApi(CHECK_ACCESS_OPERATION,
                        "Brevo transactional email statistics call failed",
-                       () -> callSuppressingResponseBody(client.newCall(checkAccessRequest),
-                                                         _ -> ACCEPTED,
-                                                         REST_CLIENT_RETRIES,
-                                                         CHECK_ACCESS_LOGGABLE_URL,
-                                                         UnsuccessfulResponseDetailExtractor.NONE))
+                       () -> call(client.newCall(checkAccessRequest),
+                                  _ -> ACCEPTED,
+                                  REST_CLIENT_RETRIES,
+                                  CHECK_ACCESS_LOGGABLE_URL,
+                                  UnsuccessfulResponseDetailExtractor.NONE))
                 .exceptionallyCompose(BrevoClientImpl::toKeyRejection);
     }
 
@@ -163,20 +165,17 @@ public class BrevoClientImpl extends BaseLifecycleComponent implements BrevoClie
     /// Runs `call` through [UpstreamHealthReporting#reportingHealth], so one sustained Brevo outage is reported once rather than once per call.
     ///
     /// @param <T>  the type of the call's value
-    /// @param call issues the request, and must do so through [RestClients#callSuppressingResponseBody(Call, Class, int)] or one of its overloads. Brevo
-    ///             quotes the offending value back in its rejection bodies, so a rejected recipient comes back as a message that names the address. The
-    ///             suppression keeps the body out of the DEBUG log line and out of [HttpResponseException], and keeps the status code.
+    /// @param call issues the request, and must use a method of [RestClients] that withholds the body of the response from log lines and from
+    ///             [HttpResponseException]. Brevo quotes the offending value when Brevo rejects a request, so a rejection can contain the recipient's address.
     private <T> CompletableFuture<T> callApi(String operationName, String failureMessage, Supplier<CompletableFuture<T>> call) {
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? reportingHealth(retryableOperationExecutor, healthHandler, operationName, failureMessage, call)
-                                        : new CompletableFuture<>());
+        return executeWhileStarted(() -> reportingHealth(retryableOperationExecutor, healthHandler, operationName, failureMessage, call));
     }
 
     /// Builds the HTTP client this component owns. Overridable — and the reason this class is not final — so a test can substitute one that answers without
     /// networking.
     @VisibleForTesting
     OkHttpClient createHttpClient() {
-        return newClient(timeout);
+        return httpClientFactory.newClient("brevo", timeout);
     }
 
     /// Brevo's `POST /v3/smtp/email` payload. [JsonInclude.Include#NON_NULL] keeps an absent recipient name out of the JSON entirely — Brevo rejects an

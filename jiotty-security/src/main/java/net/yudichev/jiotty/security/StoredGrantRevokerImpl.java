@@ -6,6 +6,7 @@ import net.yudichev.jiotty.common.async.ExecutorFactory;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import net.yudichev.jiotty.persistence.varstore.VarStore;
 import okhttp3.OkHttpClient;
@@ -24,7 +25,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Throwables.getRootCause;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static net.yudichev.jiotty.common.lang.CompletableFutures.toFutureOfList;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.security.Bindings.ApiName;
 import static net.yudichev.jiotty.security.Bindings.ClientID;
@@ -48,6 +48,7 @@ public class StoredGrantRevokerImpl extends BaseLifecycleComponent implements St
     private final String varStoreKeyPrefix;
     private final String varStoreKeySuffix;
     private final GrantRevocation.Method method;
+    private final HttpClientFactory httpClientFactory;
 
     private SchedulingExecutor executor;
     private OkHttpClient httpClient;
@@ -63,10 +64,12 @@ public class StoredGrantRevokerImpl extends BaseLifecycleComponent implements St
                                   @ApiName String apiName,
                                   @TokenUrl Optional<String> tokenUrl,
                                   @RevocationUrl Optional<String> revocationUrl,
-                                  @Scope String scope) {
+                                  @Scope String scope,
+                                  HttpClientFactory httpClientFactory) {
         this.executorFactory = checkNotNull(executorFactory);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
         this.currentDateTimeProvider = checkNotNull(currentDateTimeProvider);
-        this.apiName = checkNotNull(apiName);
+        this.apiName = OAuth2TokenManagerImpl.checkApiName(apiName);
         checkNotNull(clientSecret);
         checkNotNull(scope);
         checkArgument(revocationUrl.isPresent() || (clientId.isPresent() && tokenUrl.isPresent()),
@@ -77,12 +80,6 @@ public class StoredGrantRevokerImpl extends BaseLifecycleComponent implements St
         varStoreKeySuffix = OAuth2TokenManagerImpl.varStoreKeySuffix(scope);
         method = revocationUrl.<GrantRevocation.Method>map(GrantRevocation.Method.Rfc7009::new)
                               .orElseGet(() -> new GrantRevocation.Method.Rotation(tokenUrl.orElseThrow(), clientId.orElseThrow(), clientSecret));
-    }
-
-    /// Creates the HTTP client the revocations are sent with. Overridden in tests to inject a deterministic fake.
-    @VisibleForTesting
-    OkHttpClient createHttpClient() {
-        return newClient();
     }
 
     @Override
@@ -102,12 +99,16 @@ public class StoredGrantRevokerImpl extends BaseLifecycleComponent implements St
         Closeable.closeSafelyIfNotNull(logger, () -> shutdown(httpClient), executor);
     }
 
+    /// Creates the HTTP client that sends the revocations. Overridden in tests to inject a deterministic fake.
+    @VisibleForTesting
+    OkHttpClient createHttpClient() {
+        return httpClientFactory.newClient(OAuth2TokenManagerImpl.httpClientServiceName(apiName));
+    }
+
     @Override
     public CompletableFuture<Result> revoke(VarStore varStore) {
         checkNotNull(varStore);
-        return whenNotLifecycling(() -> isStartedPlain()
-                                        ? executor.submit(() -> whenStartedAndNotLifecycling(() -> revokeOnExecutor(varStore))).thenCompose(Function.identity())
-                                        : new CompletableFuture<>());
+        return submitWhileStarted(operation -> executor.submit(operation::get).thenCompose(Function.identity()), () -> revokeOnExecutor(varStore));
     }
 
     /// Runs on [#executor], as does the completion of [GrantRevocation#revoke], which hands every outcome to it.

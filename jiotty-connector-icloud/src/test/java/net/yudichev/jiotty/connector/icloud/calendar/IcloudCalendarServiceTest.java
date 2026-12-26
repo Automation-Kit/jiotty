@@ -4,6 +4,8 @@ import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegist
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.misc.SharedUpstreamOutage;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.OkHttpStubs.PendingCall;
 import net.yudichev.jiotty.common.rest.RestClients;
@@ -35,6 +37,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -65,6 +68,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.InstanceOfAssertFactories.list;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class IcloudCalendarServiceTest {
@@ -105,6 +109,8 @@ class IcloudCalendarServiceTest {
     private final List<AuthState> authStates = new ArrayList<>();
     private final ListenerBackedTaskExceptionHandlerRegistry taskFailureRegistry = new ListenerBackedTaskExceptionHandlerRegistry();
     @Mock
+    private HttpClientFactory httpClientFactory;
+    @Mock
     private OkHttpClient httpClient;
     private List<Request> requests = List.of();
     private SchedulingExecutor executor;
@@ -118,7 +124,8 @@ class IcloudCalendarServiceTest {
                                             PASSWORD,
                                             Duration.ofSeconds(30),
                                             LOG_SUBJECT_ID,
-                                            taskFailureRegistry) {
+                                            taskFailureRegistry,
+                                            httpClientFactory) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;
@@ -786,11 +793,19 @@ class IcloudCalendarServiceTest {
     }
 
     private OkHttpClient createUnstubbedHttpClient(Duration timeout) {
+        OkHttpClient realClient = new HttpClientFactoryImpl(Optional.empty()).newClient("test", timeout);
+        when(httpClientFactory.newClient(IcloudCalendarService.HTTP_SERVICE, timeout)).thenReturn(realClient);
         return newUnstubbedService(timeout).createHttpClient();
     }
 
     private IcloudCalendarService newUnstubbedService(Duration timeout) {
-        return new IcloudCalendarService(() -> executor, USERNAME, PASSWORD, timeout, LOG_SUBJECT_ID, new ListenerBackedTaskExceptionHandlerRegistry());
+        return new IcloudCalendarService(() -> executor,
+                                         USERNAME,
+                                         PASSWORD,
+                                         timeout,
+                                         LOG_SUBJECT_ID,
+                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                         httpClientFactory);
     }
 
     /// @return the response of an account whose discovery succeeds and whose calendar listing fails with the status `listingStatus`

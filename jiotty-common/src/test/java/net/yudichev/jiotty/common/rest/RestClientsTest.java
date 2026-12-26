@@ -3,23 +3,31 @@ package net.yudichev.jiotty.common.rest;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.net.InetAddresses;
 import com.google.common.reflect.TypeToken;
 import net.yudichev.jiotty.common.lang.Append;
+import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.misc.SharedUpstreamOutage;
+import net.yudichev.jiotty.common.testutil.LogCapture;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
+import org.apache.logging.log4j.Level;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.io.IOException;
@@ -42,7 +50,6 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.NOT_FOUND_404;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.NO_CONTENT_204;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
-import static net.yudichev.jiotty.common.rest.OkHttpClientAssertions.assertGivesUpAfter;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -158,10 +165,10 @@ class RestClientsTest {
 
         CompletableFuture<List<Item>> items = RestClients.paginate(url -> {
                                                                        fetchedUrls.add(url);
-                                                                       return RestClients.callSuppressingResponseBody(callFactory.apply(url),
-                                                                                                                      new TypeToken<>() {},
-                                                                                                                      RestClients.DEFAULT_CALL_RETRY_COUNT,
-                                                                                                                      REDACTED_URL);
+                                                                       return RestClients.call(callFactory.apply(url),
+                                                                                               new TypeToken<>() {},
+                                                                                               RestClients.DEFAULT_CALL_RETRY_COUNT,
+                                                                                               REDACTED_URL);
                                                                    },
                                                                    BASE + "/items?p=1",
                                                                    2,
@@ -265,20 +272,53 @@ class RestClientsTest {
     }
 
     @Test
-    void call_nonSuccessResponse_throwsHttpResponseExceptionCarryingStatusAndBody() {
+    void callLoggingResponseBody_nonSuccessResponse_failsWithTheStatusAndTheBody() {
         urlToBody.put(BASE + "/forbidden", "{\"detail\":\"forbidden\"}");
         urlToHttpStatus.put(BASE + "/forbidden", FORBIDDEN_403);
 
-        CompletableFuture<Page> future = RestClients.call(callFactory.apply(BASE + "/forbidden"), new TypeToken<>() {});
+        CompletableFuture<Page> future = RestClients.callLoggingResponseBody(callFactory.apply(BASE + "/forbidden"), new TypeToken<>() {}, 0);
 
         assertThatThrownBy(future::join)
                 .cause()
                 .isInstanceOfSatisfying(HttpResponseException.class, http -> {
                     assertThat(http.statusCode()).isEqualTo(FORBIDDEN_403);
                     assertThat(http.body()).isEqualTo("{\"detail\":\"forbidden\"}");
-                    // Message format preserved verbatim from the previous untyped form so any string-matching callers keep working.
                     assertThat(http).hasMessageContaining("Response code 403").hasMessageContaining("forbidden");
                 });
+    }
+
+    @Test
+    void callLoggingResponseBody_logsTheBodyAndQuotesAnUnparseableBodyInTheFailure() {
+        urlToBody.put(BASE + "/garbage", "not json");
+
+        try (var log = LogCapture.capture(RestClients.class, Level.DEBUG)) {
+            CompletableFuture<Page> future = RestClients.callLoggingResponseBody(callFactory.apply(BASE + "/garbage"), new TypeToken<>() {}, 0);
+
+            assertThatThrownBy(future::join).cause().hasMessage("Failed parsing response not json");
+            assertThat(log.lines()).flatExtracting(line -> line.text().toList()).anyMatch(text -> text.contains("not json"));
+        }
+    }
+
+    /// An administrator can turn DEBUG on in production, so the default must hold at DEBUG.
+    @Test
+    void call_logsTheBodysLengthAndNeverTheBody() {
+        urlToBody.put(BASE + "/accepted", "{\"results\": [{\"name\": \"" + PERSONAL_MARKER + "\"}], \"next\": null}");
+        urlToBody.put(BASE + "/rejected", PERSONAL_MARKER);
+        urlToHttpStatus.put(BASE + "/rejected", FORBIDDEN_403);
+        urlToBody.put(BASE + "/garbage", PERSONAL_MARKER);
+
+        try (var log = LogCapture.capture(RestClients.class, Level.DEBUG)) {
+            CompletableFuture<Page> acceptedCall = RestClients.call(callFactory.apply(BASE + "/accepted"), Page.class);
+            CompletableFuture<Page> rejectedCall = RestClients.call(callFactory.apply(BASE + "/rejected"), Page.class);
+            CompletableFuture<Page> unparseableCall = RestClients.call(callFactory.apply(BASE + "/garbage"), Page.class);
+
+            assertThat(acceptedCall).succeedsWithin(Duration.ZERO);
+            assertThatThrownBy(rejectedCall::join).cause().hasMessage("Response code 403, body: " + RestClients.WITHHELD_BODY);
+            assertThat(unparseableCall).isCompletedExceptionally();
+            assertThat(log.lines()).flatExtracting(line -> line.text().toList())
+                                   .anyMatch(text -> text.contains("Response code 403: " + PERSONAL_MARKER.length() + " chars"))
+                                   .noneMatch(text -> text.contains(PERSONAL_MARKER));
+        }
     }
 
     /// Some upstreams report domain refusals in an error envelope the caller wants parsed, which is what the parsing overload is for. A rejected credential is
@@ -294,7 +334,7 @@ class RestClientsTest {
                 .cause()
                 .isInstanceOfSatisfying(HttpResponseException.class, http -> {
                     assertThat(http.statusCode()).isEqualTo(UNAUTHORIZED_401);
-                    assertThat(http.body()).isEqualTo("{\"error\":\"token expired\"}");
+                    assertThat(http.body()).isEqualTo(RestClients.WITHHELD_BODY);
                 });
     }
 
@@ -310,14 +350,14 @@ class RestClientsTest {
         assertThat(future.join().results()).singleElement().satisfies(item -> assertThat(item.name()).isEqualTo("refused"));
     }
 
-    /// The whole point of the suppressed variant: an upstream that quotes the submitted value back must not have that value reproduced in the exception, which
-    /// a caller turns into an operator alert. The status has to survive, because [SharedUpstreamOutage] classifies retryability from it.
+    /// An upstream can quote the submitted value back. The exception must not carry that value, because a caller turns the exception into an operator alert.
+    /// The exception must carry the status, from which [SharedUpstreamOutage] classifies retryability.
     @Test
-    void callSuppressingResponseBody_nonSuccessResponse_keepsTheStatusAndWithholdsTheBody() {
+    void call_nonSuccessResponse_keepsTheStatusAndWithholdsTheBody() {
         urlToBody.put(BASE + "/rejected", "{\"message\":\"someone@example.com is not valid\"}");
         urlToHttpStatus.put(BASE + "/rejected", FORBIDDEN_403);
 
-        CompletableFuture<Page> future = RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/rejected"), Page.class, 0);
+        CompletableFuture<Page> future = RestClients.call(callFactory.apply(BASE + "/rejected"), Page.class, 0);
 
         assertThatThrownBy(future::join)
                 .cause()
@@ -328,53 +368,75 @@ class RestClientsTest {
                 });
     }
 
-    /// Suppression is about what is *reproduced*, not about what is parsed: a successful response is still deserialised normally.
     @Test
-    void callSuppressingResponseBody_successfulResponse_stillParsesTheBody() {
+    void call_successfulResponse_parsesTheBody() {
         urlToBody.put(BASE + "/ok", """
                                     {"results": [{"name": "alpha"}], "next": null}
                                     """);
 
-        assertThat(RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/ok"), Page.class, 0).join().results())
+        assertThat(RestClients.call(callFactory.apply(BASE + "/ok"), Page.class, 0).join().results())
                 .extracting(Item::name)
                 .containsExactly("alpha");
     }
 
-    /// Suppression must hold on every retry. A flaky endpoint is hit again on every attempt after the first, and a flag that silently reverted on a retry
-    /// would log the body on the calls most likely to fail.
+    /// The body must be withheld after a retry too, because a flaky endpoint is the one that is called again.
     @Test
-    void callSuppressingResponseBody_survivesARetry() {
+    void call_withholdsTheBodyAfterARetry() {
         urlToFailure.put(BASE + "/flaky", new IOException("transport boom"));
+        failingAttemptCountsByUrl.put(BASE + "/flaky", 2);
+        urlToBody.put(BASE + "/flaky", PERSONAL_MARKER);
+        urlToHttpStatus.put(BASE + "/flaky", FORBIDDEN_403);
 
-        assertThatThrownBy(() -> RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/flaky"), Page.class, 2).join())
-                .hasRootCauseMessage("transport boom");
-        // One initial attempt plus the two retries, each of which had to carry the suppression with it.
+        assertThatThrownBy(() -> RestClients.call(callFactory.apply(BASE + "/flaky"), Page.class, 2).join())
+                .cause()
+                .isInstanceOfSatisfying(HttpResponseException.class, http -> assertThat(http.body()).isEqualTo(RestClients.WITHHELD_BODY));
         assertThat(urlHitCount).containsEntry(BASE + "/flaky", 3);
     }
 
-    /// A body that fails to parse is normally quoted in the failure message. A suppressed endpoint's payload must stay out of that message, because the
-    /// message travels in an exception that is logged at ERROR.
-    @Test
-    void callSuppressingResponseBody_unparseableBody_withholdsItFromTheFailureMessage() {
-        urlToBody.put(BASE + "/garbage", "not json: someone@example.com");
+    /// The rejected value must stay out of every message in the failure's causal chain, because the chain is logged at ERROR. The cause must be a
+    /// [JsonProcessingException], by which callers tell a response that cannot be parsed from a network error.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+                                            user-7f3a9c                | JsonParseException
+                                            {"results": "user-7f3a9c"} | MismatchedInputException at .*Page\\["results"]""")
+    void call_unparseableBody_failsWithTheTypeAndThePathOfTheParseFailure(String body, String expectedCauseMessagePattern) {
+        assertThat(body).contains(PERSONAL_MARKER);
+        urlToBody.put(BASE + "/garbage", body);
 
-        CompletableFuture<Page> future = RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/garbage"), Page.class, 0);
+        CompletableFuture<Page> future = RestClients.call(callFactory.apply(BASE + "/garbage"), Page.class, 0);
 
         assertThatThrownBy(future::join)
                 .cause()
-                .hasMessageNotContaining("someone@example.com")
-                .hasMessageContaining("chars");
+                .hasMessage("Failed parsing response of " + body.length() + " chars")
+                .satisfies(failure -> assertThat(Throwables.getStackTraceAsString(failure)).doesNotContain(PERSONAL_MARKER))
+                .cause()
+                .isInstanceOfSatisfying(JsonProcessingException.class,
+                                        cause -> assertThat(cause.getMessage()).containsPattern(expectedCauseMessagePattern));
+    }
+
+    @Test
+    void call_parserFailsForAReasonOtherThanJson_keepsTheParserFailureAsTheCause() {
+        urlToBody.put(BASE + "/ok", "{}");
+        var parserFailure = new IllegalStateException("no 'results' node in response");
+
+        CompletableFuture<Page> future = RestClients.call(callFactory.apply(BASE + "/ok"),
+                                                          _ -> {throw parserFailure;},
+                                                          0,
+                                                          appendable -> Append.to(appendable, BASE + "/ok"),
+                                                          UnsuccessfulResponseDetailExtractor.NONE);
+
+        assertThatThrownBy(future::join).cause().hasMessage("Failed parsing response of 2 chars").hasCause(parserFailure);
     }
 
     /// The VIN-shaped path segment is what the PII log guard looks for, so the guard also fails this test if a log line renders the real URL.
     @Test
-    void callSuppressingResponseBody_withLoggableUrl_keepsTheRealUrlOutOfTheFailureAcrossRetries() {
+    void call_withLoggableUrl_keepsTheRealUrlOutOfTheFailureAcrossRetries() {
         urlToFailure.put(VIN_URL, new IOException("transport boom"));
 
-        CompletableFuture<Page> future = RestClients.callSuppressingResponseBody(callFactory.apply(VIN_URL),
-                                                                                 TypeToken.of(Page.class),
-                                                                                 1,
-                                                                                 appendable -> Append.to(appendable, BASE + "/vehicles/5YJ***/config"));
+        CompletableFuture<Page> future = RestClients.call(callFactory.apply(VIN_URL),
+                                                          TypeToken.of(Page.class),
+                                                          1,
+                                                          appendable -> Append.to(appendable, BASE + "/vehicles/5YJ***/config"));
 
         assertThatThrownBy(future::join).cause()
                                         .hasMessage("call failed: GET " + BASE + "/vehicles/5YJ***/config")
@@ -383,14 +445,14 @@ class RestClientsTest {
     }
 
     @Test
-    void callSuppressingResponseBody_withLoggableUrl_nonSuccessResponse_keepsTheStatusAndWithholdsTheBody() {
+    void call_withLoggableUrl_nonSuccessResponse_keepsTheStatusAndWithholdsTheBody() {
         urlToBody.put(VIN_URL, "{\"error\":\"vehicle " + VIN + " not found\"}");
         urlToHttpStatus.put(VIN_URL, NOT_FOUND_404);
 
-        CompletableFuture<Page> future = RestClients.callSuppressingResponseBody(callFactory.apply(VIN_URL),
-                                                                                 TypeToken.of(Page.class),
-                                                                                 0,
-                                                                                 REDACTED_URL);
+        CompletableFuture<Page> future = RestClients.call(callFactory.apply(VIN_URL),
+                                                          TypeToken.of(Page.class),
+                                                          0,
+                                                          REDACTED_URL);
 
         assertThatThrownBy(future::join)
                 .cause()
@@ -400,37 +462,39 @@ class RestClientsTest {
                 });
     }
 
-    /// The VIN-shaped path segment is what the PII log guard looks for, so the guard also fails this test if a log line renders the real URL.
+    /// A caller's parent node can hold a token beside the missing node, so the message must name the missing node alone.
     @Test
-    void callWithLoggableUrl_keepsTheRealUrlOutOfTheFailure() {
-        urlToFailure.put(VIN_URL, new IOException("transport boom"));
+    void getRequiredNode_missingOrMistypedNode_failsWithoutQuotingTheParentNode() {
+        JsonNode parentNode = Json.parse("{\"token\": \"" + PERSONAL_MARKER + "\"}", JsonNode.class);
 
-        CompletableFuture<Page> future = RestClients.call(callFactory.apply(VIN_URL), TypeToken.of(Page.class), 1, REDACTED_URL);
-
-        assertThatThrownBy(future::join).cause().hasMessage("call failed: GET redacted");
-        assertThat(urlHitCount).containsEntry(VIN_URL, 2);
+        assertThatThrownBy(() -> RestClients.getRequiredNode(parentNode, "result"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("no 'result' node in response");
+        assertThatThrownBy(() -> RestClients.getRequiredNodeInt(parentNode, "token"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("node 'token' is not an integer");
+        assertThatThrownBy(() -> RestClients.getRequiredNodeLong(parentNode, "token"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("node 'token' is not a long");
+        assertThat(RestClients.getRequiredNodeString(parentNode, "token")).isEqualTo(PERSONAL_MARKER);
     }
 
     @Test
-    void callWithLoggableUrl_nonSuccessResponse_keepsTheStatusAndTheBody() {
-        urlToBody.put(VIN_URL, "{\"error\":\"vehicle unavailable\"}");
-        urlToHttpStatus.put(VIN_URL, NOT_FOUND_404);
+    void getRequiredNode_nodeOfTheRequiredType_returnsItsValue() {
+        JsonNode parentNode = Json.parse("{\"count\": 1, \"total\": 5000000000}", JsonNode.class);
 
-        CompletableFuture<Page> future = RestClients.call(callFactory.apply(VIN_URL), TypeToken.of(Page.class), 0, REDACTED_URL);
-
-        assertThatThrownBy(future::join)
-                .cause()
-                .isInstanceOfSatisfying(HttpResponseException.class, http -> {
-                    assertThat(http.statusCode()).isEqualTo(NOT_FOUND_404);
-                    assertThat(http.body()).isEqualTo("{\"error\":\"vehicle unavailable\"}");
-                });
+        assertThat(RestClients.getRequiredNodeInt(parentNode, "count")).isEqualTo(1);
+        assertThat(RestClients.getRequiredNodeLong(parentNode, "total")).isEqualTo(5_000_000_000L);
+        assertThatThrownBy(() -> RestClients.getRequiredNodeString(parentNode, "count"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("node 'count' is not textual");
     }
 
     /// Runs a real client against a socket that accepts the connection and never sends a response, so the first call is still in flight when the client shuts
     /// down.
     @Test
     void shutdownNow_failsTheCallsInFlightAndEnqueuedAfterwardsAndStopsTheDispatcher() throws IOException {
-        OkHttpClient client = RestClients.newClient();
+        OkHttpClient client = new HttpClientFactoryImpl(Optional.empty()).newClient("test");
         realClient = client;
         var server = new ServerSocket(0, 1, LOOPBACK);
         silentServer = server;
@@ -462,23 +526,14 @@ class RestClientsTest {
     }
 
     @Test
-    void newClient_withTimeout_appliesItToEveryKnob() {
-        Duration timeout = Duration.ofSeconds(7);
-
-        OkHttpClient client = RestClients.newClient(timeout);
-
-        assertGivesUpAfter(client, timeout);
-    }
-
-    @Test
-    void callSuppressingResponseBody_withParser_completesWithWhatTheParserMakesOfTheBody() {
+    void call_withParser_completesWithWhatTheParserMakesOfTheBody() {
         urlToBody.put(BASE + "/text", "<multistatus/>");
 
-        CompletableFuture<Integer> future = RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/text"),
-                                                                                    String::length,
-                                                                                    0,
-                                                                                    REDACTED_URL,
-                                                                                    UnsuccessfulResponseDetailExtractor.NONE);
+        CompletableFuture<Integer> future = RestClients.call(callFactory.apply(BASE + "/text"),
+                                                             String::length,
+                                                             0,
+                                                             REDACTED_URL,
+                                                             UnsuccessfulResponseDetailExtractor.NONE);
 
         assertThat(future).succeedsWithin(Duration.ZERO).isEqualTo("<multistatus/>".length());
     }
@@ -492,15 +547,15 @@ class RestClientsTest {
     }
 
     @Test
-    void callSuppressingResponseBody_withParser_noContent_fails() {
+    void call_withParser_noContent_fails() {
         urlToBody.put(BASE + "/empty", "");
         urlToHttpStatus.put(BASE + "/empty", NO_CONTENT_204);
 
-        CompletableFuture<String> future = RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/empty"),
-                                                                                   Function.identity(),
-                                                                                   0,
-                                                                                   REDACTED_URL,
-                                                                                   UnsuccessfulResponseDetailExtractor.NONE);
+        CompletableFuture<String> future = RestClients.call(callFactory.apply(BASE + "/empty"),
+                                                            Function.identity(),
+                                                            0,
+                                                            REDACTED_URL,
+                                                            UnsuccessfulResponseDetailExtractor.NONE);
 
         assertThat(future).failsWithin(Duration.ZERO).withThrowableThat().withMessageContaining("successful but empty");
     }
@@ -508,11 +563,11 @@ class RestClientsTest {
     /// The detail stands in for the body, so a caller can classify the failure by an error code. The rest of the body quotes the submitted value back, and
     /// the exception must not carry the submitted value.
     @Test
-    void callSuppressingResponseBody_withUnsuccessfulResponseDetail_carriesTheDetailInPlaceOfTheBody() {
+    void call_withUnsuccessfulResponseDetail_carriesTheDetailInPlaceOfTheBody() {
         urlToBody.put(BASE + "/limited", "{\"reason\":\"rateLimitExceeded\",\"message\":\"" + PERSONAL_MARKER + " is over quota\"}");
         urlToHttpStatus.put(BASE + "/limited", FORBIDDEN_403);
 
-        CompletableFuture<String> future = RestClients.callSuppressingResponseBody(
+        CompletableFuture<String> future = RestClients.call(
                 callFactory.apply(BASE + "/limited"),
                 Function.identity(),
                 0,
@@ -531,7 +586,7 @@ class RestClientsTest {
 
     /// The parser and the detail extractor are carried into a retry, which is when a flaky endpoint is being hit.
     @Test
-    void callSuppressingResponseBody_withParser_keepsTheParserAndTheDetailExtractorAcrossARetry() {
+    void call_withParser_keepsTheParserAndTheDetailExtractorAcrossARetry() {
         String rejectedUrl = BASE + "/rejected-after-retry";
         urlToFailure.put(rejectedUrl, new IOException("transport boom"));
         failingAttemptCountsByUrl.put(rejectedUrl, 1);
@@ -542,16 +597,16 @@ class RestClientsTest {
         failingAttemptCountsByUrl.put(acceptedUrl, 1);
         urlToBody.put(acceptedUrl, "<multistatus/>");
 
-        CompletableFuture<Integer> rejectedCall = RestClients.callSuppressingResponseBody(callFactory.apply(rejectedUrl),
-                                                                                          String::length,
-                                                                                          1,
-                                                                                          REDACTED_URL,
-                                                                                          (_, _) -> Optional.of("forbidden"));
-        CompletableFuture<Integer> acceptedCall = RestClients.callSuppressingResponseBody(callFactory.apply(acceptedUrl),
-                                                                                          String::length,
-                                                                                          1,
-                                                                                          REDACTED_URL,
-                                                                                          UnsuccessfulResponseDetailExtractor.NONE);
+        CompletableFuture<Integer> rejectedCall = RestClients.call(callFactory.apply(rejectedUrl),
+                                                                   String::length,
+                                                                   1,
+                                                                   REDACTED_URL,
+                                                                   (_, _) -> Optional.of("forbidden"));
+        CompletableFuture<Integer> acceptedCall = RestClients.call(callFactory.apply(acceptedUrl),
+                                                                   String::length,
+                                                                   1,
+                                                                   REDACTED_URL,
+                                                                   UnsuccessfulResponseDetailExtractor.NONE);
 
         assertThat(rejectedCall).failsWithin(Duration.ZERO)
                                 .withThrowableThat()
@@ -562,15 +617,15 @@ class RestClientsTest {
     }
 
     @Test
-    void callSuppressingResponseBody_withUnsuccessfulResponseDetail_withholdsTheBodyWhenThereIsNoDetail() {
+    void call_withUnsuccessfulResponseDetail_withholdsTheBodyWhenThereIsNoDetail() {
         urlToBody.put(BASE + "/proxy", "<html>" + PERSONAL_MARKER + "</html>");
         urlToHttpStatus.put(BASE + "/proxy", INTERNAL_SERVER_ERROR_500);
 
-        CompletableFuture<String> future = RestClients.callSuppressingResponseBody(callFactory.apply(BASE + "/proxy"),
-                                                                                   Function.identity(),
-                                                                                   0,
-                                                                                   REDACTED_URL,
-                                                                                   (_, _) -> Optional.empty());
+        CompletableFuture<String> future = RestClients.call(callFactory.apply(BASE + "/proxy"),
+                                                            Function.identity(),
+                                                            0,
+                                                            REDACTED_URL,
+                                                            (_, _) -> Optional.empty());
 
         assertThat(future).failsWithin(Duration.ZERO)
                           .withThrowableThat()

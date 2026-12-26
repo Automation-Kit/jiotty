@@ -6,6 +6,7 @@ import com.google.inject.Key;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +25,7 @@ class ShellyPlugModuleTest {
                                      .setHost(BindingSpec.literally("host"))
                                      .withAnnotation(SpecifiedAnnotation.forAnnotation(TheAnnotation.class))
                                      .build();
-        Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module)
+        Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module)
              .getBinding(Key.get(ShellyPlug.class, TheAnnotation.class));
     }
 

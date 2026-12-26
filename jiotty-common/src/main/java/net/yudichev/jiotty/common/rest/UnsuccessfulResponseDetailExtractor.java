@@ -1,5 +1,8 @@
 package net.yudichev.jiotty.common.rest;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import net.yudichev.jiotty.common.lang.Json;
+
 import java.util.Optional;
 
 /// Chooses the part of an unsuccessful response's body that [HttpResponseException#body()] carries in place of a withheld body. The chosen part, such as
@@ -7,6 +10,12 @@ import java.util.Optional;
 public interface UnsuccessfulResponseDetailExtractor {
     /// Extracts nothing, so the failure carries [RestClients#WITHHELD_BODY].
     UnsuccessfulResponseDetailExtractor NONE = (_, _) -> Optional.empty();
+    /// Extracts the `error` field of an [OAuth 2.0 error response](https://www.rfc-editor.org/rfc/rfc6749#section-5.2), a fixed code such as `invalid_grant`
+    /// that names the reason for a rejection.
+    UnsuccessfulResponseDetailExtractor OAUTH_ERROR_CODE = (_, body) -> Json.tryParse(body, JsonNode.class)
+                                                                            .map(root -> root.path("error"))
+                                                                            .filter(JsonNode::isTextual)
+                                                                            .map(JsonNode::asText);
 
     /// @param statusCode the unsuccessful response's status code
     /// @param body       the unsuccessful response's body

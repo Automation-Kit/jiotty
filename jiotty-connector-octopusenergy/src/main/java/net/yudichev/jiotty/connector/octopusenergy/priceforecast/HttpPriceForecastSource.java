@@ -62,7 +62,7 @@ final class HttpPriceForecastSource<R> implements PriceForecastSource {
             logger.debug("[{}] Calling {}", requestId, url);
         }
         // One request attempt per fetch: the caller's failover across sources plus its own retry policy own all repeat attempts.
-        return RestClients.call(callFactory.newCall(new Request.Builder().url(url).get().build()), responseType, 0)
+        return RestClients.callLoggingResponseBody(callFactory.newCall(new Request.Builder().url(url).get().build()), responseType, 0)
                           .thenApply(response -> {
                               if (logger.isDebugEnabled()) {
                                   logger.debug("[{}] Result: {}", requestId, response);

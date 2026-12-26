@@ -5,6 +5,7 @@ import java.util.concurrent.Executor;
 
 import static com.google.common.util.concurrent.MoreExecutors.directExecutor;
 
+/// Controls motorised curtain slides. A future that a method of the service returns never completes if the service is not started.
 public interface SlideService {
     CompletableFuture<SlideInfo> getSlideInfo(long slideId, Executor executor);
 

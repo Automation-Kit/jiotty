@@ -2,10 +2,10 @@ package net.yudichev.jiotty.security;
 
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.common.testutil.LogCapture.CapturedLine;
 import net.yudichev.jiotty.security.StoredGrantRevoker.Result;
-import okhttp3.FormBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -39,6 +39,7 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.TOO_MANY_REQUESTS_429;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.formValuesByFieldName;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
 import static net.yudichev.jiotty.security.GrantRevocation.INVALID_TOKEN_ERROR;
@@ -91,10 +92,25 @@ class GrantRevocationTest {
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
         assertThat(requestLog).singleElement().satisfies(request -> {
             assertThat(request.url()).hasToString(REVOCATION_URL);
-            var body = (FormBody) checkNotNull(request.body());
-            assertThat(body.name(0)).isEqualTo(TOKEN_PARAM);
-            assertThat(body.value(0)).isEqualTo(REFRESH_TOKEN_VALUE);
+            assertThat(formValuesByFieldName(request)).containsEntry(TOKEN_PARAM, REFRESH_TOKEN_VALUE);
         });
+    }
+
+    /// An authorisation server responds with a 400 when one user's grant has already ended. Such a response is not a failure of the server.
+    @ParameterizedTest
+    @MethodSource
+    void request_carriesBadRequestAsARoutineStatus(GrantRevocation.Method method) {
+        answer(BAD_REQUEST_400, "");
+
+        revoke(method);
+        clock.tick();
+
+        assertThat(requestLog).singleElement()
+                              .satisfies(request -> assertThat(request.tag(RoutineHttpStatuses.class)).isEqualTo(RoutineHttpStatuses.of(BAD_REQUEST_400)));
+    }
+
+    static Stream<GrantRevocation.Method> request_carriesBadRequestAsARoutineStatus() {
+        return Stream.of(rfc7009(), rotation());
     }
 
     /// A client error naming a grant that is already gone leaves nothing to end, whichever 4xx status carries it.
@@ -177,7 +193,8 @@ class GrantRevocationTest {
         clock.tick();
 
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
-        assertThat(requestLog).extracting(GrantRevocationTest::refreshTokenSent).containsExactly(REFRESH_TOKEN_VALUE, ROTATED_REFRESH_TOKEN);
+        assertThat(requestLog).extracting(request -> formValuesByFieldName(request).get(OAuth2TokenManagerImpl.REFRESH_TOKEN))
+                              .containsExactly(REFRESH_TOKEN_VALUE, ROTATED_REFRESH_TOKEN);
     }
 
     @Test
@@ -272,15 +289,5 @@ class GrantRevocationTest {
         assertThat(log.lines()).isNotEmpty();
         assertThat(log.lines().stream().flatMap(CapturedLine::text))
                 .noneMatch(text -> text.contains(REFRESH_TOKEN_VALUE) || text.contains(ROTATED_REFRESH_TOKEN));
-    }
-
-    private static String refreshTokenSent(Request request) {
-        var body = (FormBody) checkNotNull(request.body());
-        for (int i = 0; i < body.size(); i++) {
-            if (OAuth2TokenManagerImpl.REFRESH_TOKEN.equals(body.name(i))) {
-                return body.value(i);
-            }
-        }
-        throw new AssertionError("no refresh token in " + request);
     }
 }

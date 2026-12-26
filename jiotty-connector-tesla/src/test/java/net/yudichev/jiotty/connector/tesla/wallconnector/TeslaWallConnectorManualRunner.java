@@ -4,6 +4,7 @@ import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.app.Application;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
@@ -12,6 +13,7 @@ import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 class TeslaWallConnectorManualRunner {
     static void main(String[] args) {
         Application.builder()
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> TeslaWallConnectorModule.builder()
                                                             .setHostAddress(literally(args[0]))
                                                             .build())

@@ -7,6 +7,7 @@ import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.security.StoredGrantRevoker;
 import org.junit.jupiter.api.Test;
@@ -29,7 +30,7 @@ class TeslaFleetGrantRevokerModuleTest {
                                                                                   .withAnnotation(forAnnotation(annotation))
                                                                                   .build();
 
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(StoredGrantRevoker.class, annotation));
         assertThat(injector.getInstance(module.getExposedKey())).isNotNull();

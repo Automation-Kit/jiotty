@@ -6,7 +6,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.async.ExecutorProviderModule;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponentModule;
-import net.yudichev.jiotty.common.lang.CompletableFutures;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.calendar.Calendar;
 import net.yudichev.jiotty.common.time.calendar.CalendarService;
 import net.yudichev.jiotty.common.time.calendar.CalendarService.CalendarsResult.Calendars;
@@ -20,6 +20,7 @@ import java.util.List;
 
 import static net.yudichev.jiotty.common.inject.BindingSpec.exposedBy;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
+import static net.yudichev.jiotty.common.lang.CompletableFutures.toFutureOfList;
 
 final class LocalIcloudCalendarRunner {
     private static final Logger logger = LogManager.getLogger(LocalIcloudCalendarRunner.class);
@@ -27,6 +28,7 @@ final class LocalIcloudCalendarRunner {
     static void main(String[] args) {
         Application.builder()
                    .addModule(() -> ExecutorModule.builder().build())
+                   .addModule(() -> HttpClientFactoryModule.builder().build())
                    .addModule(() -> IcloudCalendarModule.builder()
                                                         .setUsername(literally(args[0]))
                                                         .setPassword(literally(args[1]))
@@ -66,7 +68,7 @@ final class LocalIcloudCalendarRunner {
                                                              logger.info("*** CALENDAR: {}, events: {}", calendar, calendarEvents.size());
                                                              calendarEvents.forEach(event -> logger.info("****** EVENT: {}", event));
                                                          }))
-                                .collect(CompletableFutures.toFutureOfList())
+                                .collect(toFutureOfList())
                                 .whenComplete((r, e) -> {
                                     logger.info("Completed: {}", r, e);
                                     var thread = new Thread(() -> System.exit(0));

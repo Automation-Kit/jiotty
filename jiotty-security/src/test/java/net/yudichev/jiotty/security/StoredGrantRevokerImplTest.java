@@ -1,13 +1,14 @@
 package net.yudichev.jiotty.security;
 
-import com.google.common.collect.ImmutableMap;
 import net.yudichev.jiotty.common.async.ProgrammableClock;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
+import net.yudichev.jiotty.common.rest.OkHttpStubs;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
 import net.yudichev.jiotty.persistence.varstore.VarStore;
 import net.yudichev.jiotty.security.StoredGrantRevoker.Result;
 import okhttp3.Call;
 import okhttp3.Callback;
-import okhttp3.FormBody;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -39,6 +40,7 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.SERVICE_UNAVAILABLE_503;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
+import static net.yudichev.jiotty.common.rest.OkHttpStubs.formValuesByFieldName;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static net.yudichev.jiotty.security.GrantRevocation.ROTATIONS;
 import static net.yudichev.jiotty.security.GrantRevocation.TOKEN_PARAM;
@@ -57,7 +59,7 @@ import static org.mockito.Mockito.when;
 class StoredGrantRevokerImplTest {
     private static final String CLIENT_ID = "test-client-id";
     private static final String CLIENT_SECRET = "test-client-secret";
-    private static final String API_NAME = "testApi";
+    private static final String API_NAME = "TestApi";
     private static final String SCOPE = "test-scope";
     private static final String TOKEN_URL = "http://token-host/token";
     private static final String REVOCATION_URL = "http://token-host/revoke";
@@ -119,7 +121,7 @@ class StoredGrantRevokerImplTest {
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
         assertThat(requestLog).hasSize(ROTATIONS)
                               .allSatisfy(request -> assertThat(request.url()).hasToString(TOKEN_URL))
-                              .extracting(StoredGrantRevokerImplTest::formParams)
+                              .extracting(OkHttpStubs::formValuesByFieldName)
                               .containsExactly(refreshGrant(STORED_REFRESH_TOKEN), refreshGrant(ROTATED_REFRESH_TOKEN));
         assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
     }
@@ -136,7 +138,7 @@ class StoredGrantRevokerImplTest {
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
         assertThat(requestLog).singleElement().satisfies(request -> {
             assertThat(request.url()).hasToString(REVOCATION_URL);
-            assertThat(formParams(request)).containsEntry(TOKEN_PARAM, STORED_REFRESH_TOKEN);
+            assertThat(formValuesByFieldName(request)).containsEntry(TOKEN_PARAM, STORED_REFRESH_TOKEN);
         });
         assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
     }
@@ -346,7 +348,7 @@ class StoredGrantRevokerImplTest {
         clock.tick();
 
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
-        assertThat(requestLog).extracting(request -> formParams(request).get(TOKEN_PARAM))
+        assertThat(requestLog).extracting(request -> formValuesByFieldName(request).get(TOKEN_PARAM))
                               .containsExactlyInAnyOrder(STORED_REFRESH_TOKEN, OTHER_CLIENT_REFRESH_TOKEN);
         assertThat(varStore.keysStartingWith("")).containsExactlyInAnyOrder(OAuth2TokenManagerImpl.varStoreKey(API_NAME, CLIENT_ID, "other-scope"),
                                                                             OAuth2TokenManagerImpl.varStoreKey("otherApi", CLIENT_ID, SCOPE));
@@ -368,7 +370,7 @@ class StoredGrantRevokerImplTest {
     void everyClient_aRefusalOutranksAnEndedGrant() {
         storeToken(VAR_STORE_KEY, STORED_REFRESH_TOKEN);
         storeToken(OTHER_CLIENT_VAR_STORE_KEY, OTHER_CLIENT_REFRESH_TOKEN);
-        answers.add(request -> STORED_REFRESH_TOKEN.equals(formParams(request).get(TOKEN_PARAM))
+        answers.add(request -> STORED_REFRESH_TOKEN.equals(formValuesByFieldName(request).get(TOKEN_PARAM))
                                ? response(request, OK_200, "")
                                : response(request, BAD_REQUEST_400, """
                                                                     {"error": "invalid_request"}"""));
@@ -386,7 +388,7 @@ class StoredGrantRevokerImplTest {
     void everyClient_anUnreachableServerOutranksAnEndedGrant() {
         storeToken(VAR_STORE_KEY, STORED_REFRESH_TOKEN);
         storeToken(OTHER_CLIENT_VAR_STORE_KEY, OTHER_CLIENT_REFRESH_TOKEN);
-        answers.add(request -> STORED_REFRESH_TOKEN.equals(formParams(request).get(TOKEN_PARAM))
+        answers.add(request -> STORED_REFRESH_TOKEN.equals(formValuesByFieldName(request).get(TOKEN_PARAM))
                                ? response(request, OK_200, "")
                                : response(request, SERVICE_UNAVAILABLE_503, ""));
         StoredGrantRevokerImpl revoker = startEveryClientRevoker();
@@ -408,8 +410,40 @@ class StoredGrantRevokerImplTest {
                                                             API_NAME,
                                                             Optional.of(TOKEN_URL),
                                                             Optional.empty(),
-                                                            SCOPE))
+                                                            SCOPE,
+                                                            new HttpClientFactoryImpl(Optional.empty())))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void constructor_apiNameNotInUpperCamelCaseAscii_isRejected() {
+        assertThatThrownBy(() -> new StoredGrantRevokerImpl(clock,
+                                                            clock,
+                                                            Optional.of(CLIENT_ID),
+                                                            Optional.empty(),
+                                                            "test api",
+                                                            Optional.of(TOKEN_URL),
+                                                            Optional.empty(),
+                                                            SCOPE,
+                                                            new HttpClientFactoryImpl(Optional.empty())))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("'test api'");
+    }
+
+    @Test
+    void createHttpClient_createsTheClientOfTheOAuth2ServiceOfTheApi(@Mock HttpClientFactory httpClientFactory) {
+        when(httpClientFactory.newClient(OAuth2TokenManagerImpl.httpClientServiceName(API_NAME))).thenReturn(httpClient);
+        var revoker = new StoredGrantRevokerImpl(clock,
+                                                 clock,
+                                                 Optional.of(CLIENT_ID),
+                                                 Optional.empty(),
+                                                 API_NAME,
+                                                 Optional.of(TOKEN_URL),
+                                                 Optional.empty(),
+                                                 SCOPE,
+                                                 httpClientFactory);
+
+        assertThat(revoker.createHttpClient()).isSameAs(httpClient);
     }
 
     private StoredGrantRevokerImpl startRevoker(Optional<String> revocationUrl) {
@@ -436,7 +470,15 @@ class StoredGrantRevokerImplTest {
             }
             return null;
         }).when(call).enqueue(any());
-        var revoker = new StoredGrantRevokerImpl(clock, clock, clientId, Optional.of(CLIENT_SECRET), API_NAME, Optional.of(TOKEN_URL), revocationUrl, SCOPE) {
+        var revoker = new StoredGrantRevokerImpl(clock,
+                                                 clock,
+                                                 clientId,
+                                                 Optional.of(CLIENT_SECRET),
+                                                 API_NAME,
+                                                 Optional.of(TOKEN_URL),
+                                                 revocationUrl,
+                                                 SCOPE,
+                                                 new HttpClientFactoryImpl(Optional.empty())) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;
@@ -473,14 +515,5 @@ class StoredGrantRevokerImplTest {
 
     private static Map<String, String> refreshGrant(String refreshToken) {
         return Map.of("grant_type", REFRESH_TOKEN, REFRESH_TOKEN, refreshToken, "client_id", CLIENT_ID, "client_secret", CLIENT_SECRET);
-    }
-
-    private static Map<String, String> formParams(Request request) {
-        var body = (FormBody) checkNotNull(request.body());
-        var paramsByName = ImmutableMap.<String, String>builderWithExpectedSize(body.size());
-        for (int i = 0; i < body.size(); i++) {
-            paramsByName.put(body.name(i), body.value(i));
-        }
-        return paramsByName.build();
     }
 }

@@ -4,6 +4,7 @@ import net.yudichev.jiotty.common.async.ListenerBackedTaskExceptionHandlerRegist
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.lang.Closeable;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.HttpStatuses;
 import net.yudichev.jiotty.common.rest.OkHttpStubs.PendingCall;
@@ -54,7 +55,6 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.INTERNAL_SERVER_ERROR
 import static net.yudichev.jiotty.common.rest.HttpStatuses.NOT_FOUND_404;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.OK_200;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
-import static net.yudichev.jiotty.common.rest.OkHttpClientAssertions.assertGivesUpAfter;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubDeferredCalls;
@@ -100,6 +100,8 @@ class GoogleCalendarServiceTest {
     private static final Instant TO = Instant.parse("2026-06-22T00:00:00Z");
     private final ProgrammableClock clock = new ProgrammableClock();
     private final SchedulingExecutor executor = clock.createSingleThreadedSchedulingExecutor("test");
+    @Mock
+    private HttpClientFactory httpClientFactory;
     @Mock
     private OkHttpClient httpClient;
     private FakeOAuth2TokenManager tokenManager;
@@ -710,10 +712,10 @@ class GoogleCalendarServiceTest {
     }
 
     @Test
-    void createHttpClient_givesUpOnEachExchangeAfterTheTimeout() {
-        OkHttpClient client = createUnstubbedService(TIMEOUT).createHttpClient();
+    void createHttpClient_createsTheClientOfTheGoogleCalendarServiceWithTheTimeout() {
+        when(httpClientFactory.newClient(GoogleCalendarService.HTTP_SERVICE, TIMEOUT)).thenReturn(httpClient);
 
-        assertGivesUpAfter(client, TIMEOUT);
+        assertThat(createUnstubbedService(TIMEOUT).createHttpClient()).isSameAs(httpClient);
     }
 
     /// A zero timeout would turn every timeout off, and a call that hangs would then hold up every later sync.
@@ -768,7 +770,8 @@ class GoogleCalendarServiceTest {
                                          codeVerifier,
                                          timeout,
                                          SUBJECT,
-                                         new ListenerBackedTaskExceptionHandlerRegistry()) {
+                                         new ListenerBackedTaskExceptionHandlerRegistry(),
+                                         httpClientFactory) {
             @Override
             OkHttpClient createHttpClient() {
                 return stubbedHttpClient == null ? super.createHttpClient() : stubbedHttpClient;

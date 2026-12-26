@@ -2,6 +2,8 @@ package net.yudichev.jiotty.connector.icloud.status;
 
 import net.yudichev.jiotty.common.async.ProgrammableClock;
 import net.yudichev.jiotty.common.async.backoff.RetryableOperationExecutor;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.rest.OkHttpStubs.PendingCall;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.connector.icloud.status.AppleSystemStatusSource.IcloudCalendarStatus;
@@ -24,6 +26,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -55,6 +58,7 @@ class AppleSystemStatusSourceImplTest {
     private static final Instant EVENT_START = Instant.parse("2026-11-10T22:49:00Z");
     private static final Instant DURING_EVENT = EVENT_START.plus(Duration.ofMinutes(30));
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    private static final HttpClientFactory HTTP_CLIENT_FACTORY = new HttpClientFactoryImpl(Optional.empty());
     /// How many attempts [RepeatingRetryExecutor] makes at an operation that keeps failing.
     private static final int ATTEMPT_LIMIT = 4;
     /// A service whose events have no bearing on reading an iCloud calendar.
@@ -266,12 +270,12 @@ class AppleSystemStatusSourceImplTest {
 
     @Test
     void theClientGivesUpAfterTheTimeout() {
-        assertGivesUpAfter(new AppleSystemStatusSourceImpl(clock, TIMEOUT, retryExecutor).createHttpClient(), TIMEOUT);
+        assertGivesUpAfter(new AppleSystemStatusSourceImpl(clock, TIMEOUT, retryExecutor, HTTP_CLIENT_FACTORY).createHttpClient(), TIMEOUT);
     }
 
     @Test
     void theClientLimitsTheSizeOfAResponseBody() {
-        OkHttpClient client = new AppleSystemStatusSourceImpl(clock, TIMEOUT, retryExecutor).createHttpClient();
+        OkHttpClient client = new AppleSystemStatusSourceImpl(clock, TIMEOUT, retryExecutor, HTTP_CLIENT_FACTORY).createHttpClient();
 
         assertThat(client.interceptors()).hasAtLeastOneElementOfType(BodySizeLimitInterceptor.class);
     }
@@ -279,12 +283,12 @@ class AppleSystemStatusSourceImplTest {
     @ParameterizedTest
     @ValueSource(longs = {0, -1})
     void aTimeoutThatIsNotPositive_isRejected(long timeoutSeconds) {
-        assertThatThrownBy(() -> new AppleSystemStatusSourceImpl(clock, Duration.ofSeconds(timeoutSeconds), retryExecutor))
+        assertThatThrownBy(() -> new AppleSystemStatusSourceImpl(clock, Duration.ofSeconds(timeoutSeconds), retryExecutor, HTTP_CLIENT_FACTORY))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     private AppleSystemStatusSourceImpl newSource(ProgrammableClock sourceClock) {
-        return new AppleSystemStatusSourceImpl(sourceClock, TIMEOUT, retryExecutor) {
+        return new AppleSystemStatusSourceImpl(sourceClock, TIMEOUT, retryExecutor, HTTP_CLIENT_FACTORY) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;

@@ -1,9 +1,11 @@
 package net.yudichev.jiotty.common.rest;
 
+import com.google.common.collect.ImmutableMap;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.ConnectionPool;
 import okhttp3.Dispatcher;
+import okhttp3.FormBody;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -19,6 +21,7 @@ import org.jspecify.annotations.Nullable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -69,6 +72,8 @@ public final class OkHttpStubs {
             Request request = invocation.getArgument(0);
             Call call = mock(Call.class);
             lenient().when(call.request()).thenReturn(request);
+            // A retry of a failed call enqueues the clone of the call.
+            lenient().when(call.clone()).thenReturn(call);
             lenient().doAnswer(enqueueInvocation -> {
                 enqueueHandler.onEnqueue(call, request, enqueueInvocation.getArgument(0));
                 return null;
@@ -89,6 +94,16 @@ public final class OkHttpStubs {
             asUnchecked(() -> checkNotNull(request.body()).writeTo(buffer));
             return buffer.readUtf8();
         }
+    }
+
+    /// @return the values of the form that `request` carries as its body, by field name
+    public static Map<String, String> formValuesByFieldName(Request request) {
+        var form = (FormBody) checkNotNull(request.body());
+        var valuesByFieldNameBuilder = ImmutableMap.<String, String>builderWithExpectedSize(form.size());
+        for (int i = 0; i < form.size(); i++) {
+            valuesByFieldNameBuilder.put(form.name(i), form.value(i));
+        }
+        return valuesByFieldNameBuilder.build();
     }
 
     /// A JSON response to `request` with the given status and body.

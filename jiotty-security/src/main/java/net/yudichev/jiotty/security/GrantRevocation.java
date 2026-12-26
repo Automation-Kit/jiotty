@@ -4,6 +4,7 @@ import com.google.common.annotations.VisibleForTesting;
 import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.backoff.BackOff;
+import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
 import net.yudichev.jiotty.security.StoredGrantRevoker.Result;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -31,6 +32,7 @@ import static net.yudichev.jiotty.common.rest.HttpStatuses.isClientError;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isServerError;
 import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.CREDENTIAL_DEAD_ERRORS;
 import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.REFRESH_TOKEN;
+import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.ROUTINE_STATUSES;
 import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.refreshTokenGrant;
 
 /// Ends a grant at its authorisation server, given the grant's refresh token, retrying a transient failure until the retry budget is spent; an answer is read
@@ -115,15 +117,16 @@ final class GrantRevocation {
     }
 
     private Request request(String refreshToken) {
+        var requestBuilder = new Request.Builder().tag(RoutineHttpStatuses.class, ROUTINE_STATUSES);
         return switch (method) {
-            case Method.Rfc7009 rfc7009 -> new Request.Builder().url(rfc7009.revocationUrl())
-                                                                .post(new FormBody.Builder().add(TOKEN_PARAM, refreshToken)
-                                                                                            .add(TOKEN_TYPE_HINT_PARAM, REFRESH_TOKEN)
-                                                                                            .build())
-                                                                .build();
-            case Method.Rotation rotation -> new Request.Builder().url(rotation.tokenUrl())
-                                                                  .post(refreshTokenGrant(refreshToken, rotation.clientId(), rotation.clientSecret()))
-                                                                  .build();
+            case Method.Rfc7009 rfc7009 -> requestBuilder.url(rfc7009.revocationUrl())
+                                                         .post(new FormBody.Builder().add(TOKEN_PARAM, refreshToken)
+                                                                                     .add(TOKEN_TYPE_HINT_PARAM, REFRESH_TOKEN)
+                                                                                     .build())
+                                                         .build();
+            case Method.Rotation rotation -> requestBuilder.url(rotation.tokenUrl())
+                                                           .post(refreshTokenGrant(refreshToken, rotation.clientId(), rotation.clientSecret()))
+                                                           .build();
         };
     }
 

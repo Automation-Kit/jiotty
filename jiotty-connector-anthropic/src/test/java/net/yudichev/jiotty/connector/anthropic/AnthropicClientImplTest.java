@@ -4,6 +4,7 @@ import net.yudichev.jiotty.common.async.backoff.RecordingRetryableOperationExecu
 import net.yudichev.jiotty.common.misc.RecordingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.ThrowingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -18,6 +19,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
@@ -87,13 +89,12 @@ class AnthropicClientImplTest {
         assertThat(response.usage().inputTokens()).isEqualTo(3L);
     }
 
-    /// The service's own error envelope is the most useful thing about a rejected call, so the exception must carry the envelope, beside the status code. The
-    /// call must fail, and must never come back as an empty-looking success.
+    /// The message of an error can quote the request, and the request contains what the user wrote.
     @Test
-    void failsWithTheServiceErrorBodyOnANonSuccessStatus() {
+    void failsWithTheStatusAndTheErrorTypeAloneOnANonSuccessStatus() {
         stubbedStatus = BAD_REQUEST_400;
         stubbedBody = """
-                      {"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens is too large"}}""";
+                      {"type": "error", "error": {"type": "invalid_request_error", "message": "unsupported text: q"}}""";
 
         assertThat(createClient(healthHandler).sendMessage(request()))
                 .failsWithin(Duration.ofSeconds(5))
@@ -101,7 +102,8 @@ class AnthropicClientImplTest {
                 .havingCause()
                 .isInstanceOfSatisfying(HttpResponseException.class, cause -> {
                     assertThat(cause.statusCode()).isEqualTo(BAD_REQUEST_400);
-                    assertThat(cause).hasMessageContaining("max_tokens is too large");
+                    assertThat(cause.body()).isEqualTo("invalid_request_error");
+                    assertThat(cause).hasMessageNotContaining("unsupported text");
                 });
     }
 
@@ -161,7 +163,7 @@ class AnthropicClientImplTest {
     }
 
     private AnthropicClientImpl createClient(UpstreamHealthHandler handler) {
-        client = new AnthropicClientImpl(API_KEY, BASE_URL, Duration.ofSeconds(5), handler, retryExecutor) {
+        client = new AnthropicClientImpl(API_KEY, BASE_URL, Duration.ofSeconds(5), handler, retryExecutor, new HttpClientFactoryImpl(Optional.empty())) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;

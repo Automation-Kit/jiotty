@@ -6,6 +6,7 @@ import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -28,12 +29,12 @@ class StoredGrantRevokerModuleTest {
                                                     Function<StoredGrantRevokerModule.Builder, StoredGrantRevokerModule.Builder> configurer) {
         Annotation annotation = uniqueAnnotation();
         ExposedKeyModule<StoredGrantRevoker> module = configurer.apply(StoredGrantRevokerModule.builder()
-                                                                                               .setApiName(literally("api"))
+                                                                                               .setApiName(literally("Api"))
                                                                                                .setScope(literally("scope"))
                                                                                                .withAnnotation(forAnnotation(annotation)))
                                                                 .build();
 
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(StoredGrantRevoker.class, annotation));
         assertThat(injector.getInstance(module.getExposedKey())).isInstanceOf(StoredGrantRevokerImpl.class);

@@ -7,6 +7,7 @@ import com.google.inject.TypeLiteral;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
@@ -35,7 +36,7 @@ class OAuth2TokenManagerModuleTest {
         OAuth2TokenManagerModule.Builder builder = OAuth2TokenManagerModule.builder()
                                                                            .setClientId(literally("cid"))
                                                                            .withClientSecret(literally("cs"))
-                                                                           .setApiName(literally("api"))
+                                                                           .setApiName(literally("Api"))
                                                                            .setTokenUrl(literally("http://token"))
                                                                            .withRevocationUrl(literally("http://revoke"))
                                                                            .setScope(literally("scope"));
@@ -46,6 +47,7 @@ class OAuth2TokenManagerModuleTest {
         var module = builder.build();
         Guice.createInjector(TimeModule.builder().build(),
                              ExecutorModule.builder().build(),
+                             HttpClientFactoryModule.builder().build(),
                              new AbstractModule() {
                                  @Override
                                  protected void configure() {
@@ -61,13 +63,14 @@ class OAuth2TokenManagerModuleTest {
         Annotation annotation = uniqueAnnotation();
         ExposedKeyModule<OAuth2TokenManager> module = OAuth2TokenManagerModule.builder()
                                                                               .setClientId(literally("cid"))
-                                                                              .setApiName(literally("api"))
+                                                                              .setApiName(literally("Api"))
                                                                               .setTokenUrl(literally("http://token"))
                                                                               .setScope(literally("scope"))
                                                                               .withAnnotation(forAnnotation(annotation))
                                                                               .build();
         var injector = Guice.createInjector(TimeModule.builder().build(),
                                             ExecutorModule.builder().build(),
+                                            HttpClientFactoryModule.builder().build(),
                                             new AbstractModule() {
                                                 @Override
                                                 protected void configure() {
@@ -94,20 +97,23 @@ class OAuth2TokenManagerModuleTest {
     void storedTokenSurvivesRegardlessOfTheSubjectId() {
         var varStore = new InMemoryVarStore();
         var token = OauthAccessToken.of("stored-at", "stored-rt", Instant.now().plusSeconds(1800));
-        varStore.saveValueEncrypted("apiOauth2Token_cid_scope", token);
+        varStore.saveValueEncrypted("ApiOauth2Token_cid_scope", token);
 
         // Two managers for the same API differing only by subject id must both find the token the other stored.
         for (String subjectId : new String[]{"", "user-1", "user-2"}) {
             ExposedKeyModule<OAuth2TokenManager> module = OAuth2TokenManagerModule.builder()
                                                                                   .setClientId(literally("cid"))
-                                                                                  .setApiName(literally("api"))
+                                                                                  .setApiName(literally("Api"))
                                                                                   .setTokenUrl(literally("http://token"))
                                                                                   .setScope(literally("scope"))
                                                                                   .withLogSubjectId(literally(subjectId))
                                                                                   .withVarStore(literally(varStore))
                                                                                   .withAnnotation(forAnnotation(uniqueAnnotation()))
                                                                                   .build();
-            var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+            var injector = Guice.createInjector(TimeModule.builder().build(),
+                                                ExecutorModule.builder().build(),
+                                                HttpClientFactoryModule.builder().build(),
+                                                module);
             List<LifecycleComponent> components = injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})
                                                           .stream()
                                                           .map(binding -> injector.getInstance(binding.getKey()))
@@ -140,14 +146,14 @@ class OAuth2TokenManagerModuleTest {
     void loginPendingStartWithNoStoredToken_publishesTransientAwaitingLoginState() {
         ExposedKeyModule<OAuth2TokenManager> module = OAuth2TokenManagerModule.builder()
                                                                               .setClientId(literally("cid"))
-                                                                              .setApiName(literally("api"))
+                                                                              .setApiName(literally("Api"))
                                                                               .setTokenUrl(literally("http://token"))
                                                                               .setScope(literally("scope"))
                                                                               .withVarStore(literally(new InMemoryVarStore()))
                                                                               .withLoginPending(literally(true))
                                                                               .withAnnotation(forAnnotation(uniqueAnnotation()))
                                                                               .build();
-        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        var injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), HttpClientFactoryModule.builder().build(), module);
         List<LifecycleComponent> components = injector.findBindingsByType(new TypeLiteral<LifecycleComponent>() {})
                                                       .stream()
                                                       .map(binding -> injector.getInstance(binding.getKey()))
@@ -171,12 +177,13 @@ class OAuth2TokenManagerModuleTest {
     void configuresPublicClientWithoutSecret() {
         var module = OAuth2TokenManagerModule.builder()
                                              .setClientId(literally("cid"))
-                                             .setApiName(literally("api"))
+                                             .setApiName(literally("Api"))
                                              .setTokenUrl(literally("http://token"))
                                              .setScope(literally("scope"))
                                              .build();
         Guice.createInjector(TimeModule.builder().build(),
                              ExecutorModule.builder().build(),
+                             HttpClientFactoryModule.builder().build(),
                              new AbstractModule() {
                                  @Override
                                  protected void configure() {

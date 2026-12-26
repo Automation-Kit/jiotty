@@ -8,6 +8,7 @@ import com.google.inject.name.Names;
 import net.yudichev.jiotty.appliance.Appliance;
 import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import org.junit.jupiter.api.Test;
 
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
@@ -30,7 +31,8 @@ class TpLinkSmartPlugModuleTest {
         assertThat(module.getExposedKey()).isEqualTo(Key.get(Appliance.class, annotation));
 
         Injector injector = Guice.createInjector(module,
-                                                 ExecutorModule.builder().build());
+                                                 ExecutorModule.builder().build(),
+                                                 HttpClientFactoryModule.builder().build());
 
         injector.getBinding(module.getExposedKey());
     }

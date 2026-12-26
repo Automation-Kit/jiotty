@@ -13,7 +13,6 @@ import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
-import static net.yudichev.jiotty.connector.slide.Bindings.SlideId;
 
 public final class SlideApplianceModule extends ApplianceModule {
     private final BindingSpec<Long> slideIdSpec;
@@ -38,7 +37,7 @@ public final class SlideApplianceModule extends ApplianceModule {
     @Override
     protected Key<? extends Appliance> configureDependencies() {
         slideIdSpec.bind(Long.class)
-                   .annotatedWith(SlideId.class)
+                   .annotatedWith(SlideAsAppliance.SlideId.class)
                    .installedBy(this::installLifecycleComponentModule);
         slideServiceSpec.bind(SlideService.class)
                         .annotatedWith(SlideAsAppliance.Dependency.class)

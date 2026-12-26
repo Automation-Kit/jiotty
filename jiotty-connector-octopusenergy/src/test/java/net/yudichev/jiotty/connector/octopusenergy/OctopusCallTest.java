@@ -8,7 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class OctopusCallTest {
     @Test
-    void tagValues_areDistinct() {
-        assertThat(Arrays.stream(OctopusCall.values()).map(OctopusCall::tagValue)).doesNotHaveDuplicates();
+    void metricTagValues_areDistinct() {
+        assertThat(Arrays.stream(OctopusCall.values()).map(OctopusCall::metricTagValue)).doesNotHaveDuplicates();
     }
 }

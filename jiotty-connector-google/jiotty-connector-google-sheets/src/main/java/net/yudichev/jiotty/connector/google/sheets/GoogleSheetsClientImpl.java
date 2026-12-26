@@ -9,13 +9,12 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static java.util.concurrent.CompletableFuture.supplyAsync;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 
-final class GoogleSheetsClientImpl implements GoogleSheetsClient {
+public final class GoogleSheetsClientImpl implements GoogleSheetsClient {
     private final Sheets sheets;
     private final GoogleSpreadsheetFactory spreadsheetFactory;
 
     @Inject
-    GoogleSheetsClientImpl(@Bindings.Internal Sheets sheets,
-                           GoogleSpreadsheetFactory spreadsheetFactory) {
+    public GoogleSheetsClientImpl(@Bindings.Internal Sheets sheets, GoogleSpreadsheetFactory spreadsheetFactory) {
         this.sheets = checkNotNull(sheets);
         this.spreadsheetFactory = checkNotNull(spreadsheetFactory);
     }

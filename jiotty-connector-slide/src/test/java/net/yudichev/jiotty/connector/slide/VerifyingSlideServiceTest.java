@@ -1,7 +1,6 @@
 package net.yudichev.jiotty.connector.slide;
 
 import net.yudichev.jiotty.common.async.ProgrammableClock;
-import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -25,6 +24,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -37,8 +37,8 @@ class VerifyingSlideServiceTest {
     @BeforeEach
     void setUp() {
         clock = new ProgrammableClock().withMdc();
-        SchedulingExecutor executor = clock.createSingleThreadedSchedulingExecutor("vss");
-        service = new VerifyingSlideService(delegate, () -> executor, 0.11, clock);
+        service = new VerifyingSlideService(delegate, clock, 0.11, clock);
+        service.start();
     }
 
     @Test
@@ -163,5 +163,30 @@ class VerifyingSlideServiceTest {
 
         assertThat(secondFuture).succeedsWithin(Duration.ZERO);
         verify(delegate, times(3)).getSlideInfo(0);
+    }
+
+    @Test
+    void setSlidePositionAfterStop_returnsAFutureThatNeverCompletes() {
+        service.stop();
+
+        CompletableFuture<Void> future = service.setSlidePosition(0, 1.0);
+        clock.tick();
+
+        assertThat(future).isNotDone();
+        verifyNoInteractions(delegate);
+    }
+
+    @Test
+    void stopWhileTheSlideMoves_endsThePollingAndTheFutureNeverCompletes() {
+        when(delegate.getSlideInfo(0)).thenReturn(CompletableFuture.completedFuture(SlideInfo.of(0.0)));
+        when(delegate.setSlidePosition(eq(0L), eq(1.0), any())).thenReturn(completedFuture());
+        CompletableFuture<Void> future = service.setSlidePosition(0, 1.0);
+        clock.tick();
+
+        service.stop();
+        clock.advanceTimeAndTick(POSITION_POLL_PERIOD);
+
+        assertThat(future).isNotDone();
+        verify(delegate).getSlideInfo(0);
     }
 }

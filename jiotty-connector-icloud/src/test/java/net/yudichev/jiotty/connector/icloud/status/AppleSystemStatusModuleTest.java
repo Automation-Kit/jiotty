@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.async.ExecutorModule;
 import net.yudichev.jiotty.common.async.backoff.BackOffConfig;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.LifecycleComponent;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +30,10 @@ class AppleSystemStatusModuleTest {
                                                                                   .withRetryBackOffConfig(literally(retryBackOffConfig))
                                                                                   .withAnnotation(forAnnotation(annotation))
                                                                                   .build();
-        Injector injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        Injector injector = Guice.createInjector(TimeModule.builder().build(),
+                                                 ExecutorModule.builder().build(),
+                                                 HttpClientFactoryModule.builder().build(),
+                                                 module);
 
         assertThat(module.getExposedKey()).isEqualTo(Key.get(AppleSystemStatusSource.class, annotation));
         assertThat(injector.getInstance(module.getExposedKey())).isInstanceOf(AppleSystemStatusSourceImpl.class);
@@ -39,7 +43,10 @@ class AppleSystemStatusModuleTest {
     @Test
     void theDefaultsResolve() {
         ExposedKeyModule<AppleSystemStatusSource> module = AppleSystemStatusModule.builder().build();
-        Injector injector = Guice.createInjector(TimeModule.builder().build(), ExecutorModule.builder().build(), module);
+        Injector injector = Guice.createInjector(TimeModule.builder().build(),
+                                                 ExecutorModule.builder().build(),
+                                                 HttpClientFactoryModule.builder().build(),
+                                                 module);
 
         assertThat(injector.getInstance(module.getExposedKey())).isNotNull();
     }

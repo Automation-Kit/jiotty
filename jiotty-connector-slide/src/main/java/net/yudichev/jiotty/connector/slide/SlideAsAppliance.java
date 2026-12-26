@@ -21,7 +21,6 @@ import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.appliance.PowerCommand.ON;
-import static net.yudichev.jiotty.connector.slide.Bindings.SlideId;
 import static net.yudichev.jiotty.connector.slide.SetCurtainPositionCommand.allSetCurtainPositionCommandMetas;
 
 final class SlideAsAppliance implements Appliance {
@@ -37,9 +36,9 @@ final class SlideAsAppliance implements Appliance {
     private final String name;
 
     @Inject
-    SlideAsAppliance(@Dependency SlideService slideService,
-                     @SlideId long slideId,
-                     @Name String name) {
+    public SlideAsAppliance(@Dependency SlideService slideService,
+                            @SlideId long slideId,
+                            @Name String name) {
         this.slideService = checkNotNull(slideService);
         this.slideId = slideId;
         this.name = checkNotNull(name);
@@ -70,6 +69,12 @@ final class SlideAsAppliance implements Appliance {
     @Target({FIELD, PARAMETER, METHOD})
     @Retention(RUNTIME)
     @interface Dependency {
+    }
+
+    @BindingAnnotation
+    @Target({FIELD, PARAMETER, METHOD})
+    @Retention(RUNTIME)
+    @interface SlideId {
     }
 
     @BindingAnnotation

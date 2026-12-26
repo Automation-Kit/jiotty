@@ -2,6 +2,7 @@ package net.yudichev.jiotty.connector.octopusenergy.priceforecast;
 
 import com.google.common.base.VerifyException;
 import com.google.common.reflect.TypeToken;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.MediaType;
@@ -84,7 +85,8 @@ class PriceForecastSourcesProviderTest {
     @ParameterizedTest
     @ValueSource(strings = {" ", "Example é", "Example\n1.0"})
     void unsendableUserAgent_rejected(String userAgent) {
-        assertThatThrownBy(() -> new PriceForecastSourcesProvider(Optional.of(userAgent))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PriceForecastSourcesProvider(Optional.of(userAgent), new HttpClientFactoryImpl(Optional.empty())))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @ParameterizedTest

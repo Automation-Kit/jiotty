@@ -3,6 +3,7 @@ package net.yudichev.jiotty.connector.miele;
 import com.google.inject.AbstractModule;
 import com.google.inject.Guice;
 import net.yudichev.jiotty.common.async.ExecutorModule;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
 import net.yudichev.jiotty.persistence.varstore.VarStore;
@@ -20,6 +21,7 @@ class MieleModuleTest {
                                 .build();
         Guice.createInjector(TimeModule.builder().build(),
                              ExecutorModule.builder().build(),
+                             HttpClientFactoryModule.builder().build(),
                              new AbstractModule() {
                                  @Override
                                  protected void configure() {

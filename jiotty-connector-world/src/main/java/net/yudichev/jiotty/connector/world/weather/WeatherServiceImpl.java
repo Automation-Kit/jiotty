@@ -12,6 +12,7 @@ import net.yudichev.jiotty.common.lang.Append;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthReporting;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.RestClients;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
 import okhttp3.HttpUrl;
@@ -40,19 +41,22 @@ import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.common.geo.CoordinatePrecision.TWO_DECIMAL_PLACES;
 import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.misc.UpstreamHealthReporting.reportingHealth;
-import static net.yudichev.jiotty.common.rest.RestClients.callSuppressingResponseBody;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
+import static net.yudichev.jiotty.common.rest.RestClients.call;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.common.security.LogRedaction.redacted;
 
-class WeatherServiceImpl extends BaseLifecycleComponent implements WeatherService {
+public class WeatherServiceImpl extends BaseLifecycleComponent implements WeatherService {
     @VisibleForTesting
     static final String KEY_PARAMETER = "key";
     @VisibleForTesting
     static final String LOCATION_PARAMETER = "q";
     @VisibleForTesting
     static final String DAYS_PARAMETER = "days";
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "weatherapi";
+
     private static final Logger logger = LogManager.getLogger(WeatherServiceImpl.class);
+
     private static final String API_BASE = "https://api.weatherapi.com/v1";
     /// [#retryableOperationExecutor] retries every call with backoff, so a [RestClients] retry loop of its own would multiply the attempts.
     private static final int REST_CLIENT_RETRIES = 0;
@@ -65,17 +69,20 @@ class WeatherServiceImpl extends BaseLifecycleComponent implements WeatherServic
     private final RetryableOperationExecutor retryableOperationExecutor;
     private final CurrentDateTimeProvider timeProvider;
     private final AtomicLong requestIdGenerator = new AtomicLong();
+    private final HttpClientFactory httpClientFactory;
     private OkHttpClient client;
 
     @Inject
-    WeatherServiceImpl(CurrentDateTimeProvider timeProvider,
-                       @ApiKey String apiKey,
-                       @Dependency UpstreamHealthHandler healthHandler,
-                       @Dependency RetryableOperationExecutor retryableOperationExecutor) {
+    public WeatherServiceImpl(CurrentDateTimeProvider timeProvider,
+                              @ApiKey String apiKey,
+                              @Dependency UpstreamHealthHandler healthHandler,
+                              @Dependency RetryableOperationExecutor retryableOperationExecutor,
+                              HttpClientFactory httpClientFactory) {
         this.timeProvider = checkNotNull(timeProvider);
         this.apiKey = checkNotNull(apiKey);
         this.healthHandler = checkNotNull(healthHandler);
         this.retryableOperationExecutor = checkNotNull(retryableOperationExecutor);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
     }
 
     @Override
@@ -83,14 +90,14 @@ class WeatherServiceImpl extends BaseLifecycleComponent implements WeatherServic
         client = createHttpClient();
     }
 
-    @VisibleForTesting
-    OkHttpClient createHttpClient() {
-        return newClient();
-    }
-
     @Override
     protected void doStop() {
         closeSafelyIfNotNull(logger, () -> shutdown(client));
+    }
+
+    @VisibleForTesting
+    OkHttpClient createHttpClient() {
+        return httpClientFactory.newClient(HTTP_SERVICE);
     }
 
     @Override
@@ -161,9 +168,11 @@ class WeatherServiceImpl extends BaseLifecycleComponent implements WeatherServic
     ///
     /// @param <T> the type the call's future completes with
     private <T> CompletableFuture<T> callApi(String operationName, Request request, Endpoint endpoint, TypeToken<? extends T> responseType) {
-        return whenStartedAndNotLifecycling(
-                () -> reportingHealth(retryableOperationExecutor, healthHandler, operationName, "weather API call failed",
-                                      () -> callSuppressingResponseBody(client.newCall(request), responseType, REST_CLIENT_RETRIES, endpoint.loggableUrl)));
+        return executeWhileStarted(() -> reportingHealth(retryableOperationExecutor,
+                                                         healthHandler,
+                                                         operationName,
+                                                         "weather API call failed",
+                                                         () -> call(client.newCall(request), responseType, REST_CLIENT_RETRIES, endpoint.loggableUrl)));
     }
 
     private enum Endpoint {

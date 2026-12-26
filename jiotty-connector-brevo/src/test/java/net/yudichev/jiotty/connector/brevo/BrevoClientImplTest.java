@@ -4,6 +4,7 @@ import net.yudichev.jiotty.common.async.backoff.RecordingRetryableOperationExecu
 import net.yudichev.jiotty.common.misc.RecordingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.ThrowingUpstreamHealthHandler;
 import net.yudichev.jiotty.common.misc.UpstreamHealthHandler;
+import net.yudichev.jiotty.common.rest.HttpClientFactoryImpl;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -20,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.CREATED_201;
@@ -262,7 +264,7 @@ class BrevoClientImplTest {
     }
 
     private BrevoClientImpl createClient(UpstreamHealthHandler handler) {
-        client = new BrevoClientImpl(API_KEY, BASE_URL, Duration.ofSeconds(5), handler, retryExecutor) {
+        client = new BrevoClientImpl(API_KEY, BASE_URL, Duration.ofSeconds(5), handler, retryExecutor, new HttpClientFactoryImpl(Optional.empty())) {
             @Override
             OkHttpClient createHttpClient() {
                 return httpClient;

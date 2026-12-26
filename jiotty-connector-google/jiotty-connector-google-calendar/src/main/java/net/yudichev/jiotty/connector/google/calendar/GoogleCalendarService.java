@@ -15,6 +15,7 @@ import net.yudichev.jiotty.common.async.TaskFailureReporter;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.observer.ObservableValue;
+import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.rest.HttpStatuses;
 import net.yudichev.jiotty.common.security.AuthState;
@@ -51,7 +52,6 @@ import static net.yudichev.jiotty.common.lang.Closeable.closeSafelyIfNotNull;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.FORBIDDEN_403;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.GONE_410;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.UNAUTHORIZED_401;
-import static net.yudichev.jiotty.common.rest.RestClients.newClient;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdownNow;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.createResponseFailure;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.errorReason;
@@ -59,6 +59,8 @@ import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.re
 
 @SuppressWarnings({"FieldAccessNotGuarded", "NonFinalGuard"}) // @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see
 public class GoogleCalendarService extends BaseLifecycleComponent implements CalendarService {
+    @VisibleForTesting
+    static final String HTTP_SERVICE = "google_calendar";
     /// What [#syncCalendarList] does, completing its failure messages.
     @VisibleForTesting
     static final String CALENDAR_LIST_SYNC = "sync the Google calendar list";
@@ -83,6 +85,7 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
     private final Optional<String> codeVerifier;
     private final Duration timeout;
     private final String logSubjectId;
+    private final HttpClientFactory httpClientFactory;
     private final ObservableValue<AuthState> authState;
     /// The current calendar set, kept up to date by incremental `calendarList` sync (see [#syncCalendarList]). An unchanged calendar keeps its existing
     /// [GoogleCalendar] instance across refreshes, so the consumer's identity-based change detection only fires on real changes.
@@ -109,7 +112,8 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
                                  @CodeVerifier Optional<String> codeVerifier,
                                  @Timeout Duration timeout,
                                  @LogSubjectId String logSubjectId,
-                                 TaskFailureReporter taskFailureReporter) {
+                                 TaskFailureReporter taskFailureReporter,
+                                 HttpClientFactory httpClientFactory) {
         checkNotNull(taskFailureReporter);
         // Subscribers attach from the caller's thread, before start included, while the executor publishes.
         authState = ObservableValue.concurrent(new AuthState.TransientFailure("Initialising"),
@@ -122,6 +126,7 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
         checkArgument(timeout.isPositive(), "timeout must be positive, but was %s", timeout);
         this.timeout = timeout;
         this.logSubjectId = checkNotNull(logSubjectId);
+        this.httpClientFactory = checkNotNull(httpClientFactory);
     }
 
     @Override
@@ -152,7 +157,7 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
     /// The client every Calendar API call goes through. Overridden in tests to supply a mock returning canned API responses.
     @VisibleForTesting
     OkHttpClient createHttpClient() {
-        return newClient(timeout);
+        return httpClientFactory.newClient(HTTP_SERVICE, timeout);
     }
 
     @Override
