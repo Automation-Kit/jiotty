@@ -11,6 +11,7 @@ import com.google.inject.BindingAnnotation;
 import jakarta.inject.Inject;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.rest.HttpClientFactory;
+import net.yudichev.jiotty.connector.slide.SlideServiceModule.DeviceHost;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -52,6 +53,7 @@ public final class LocalSlideService extends BaseLifecycleComponent implements S
     private static final TypeToken<SlideInfo> INFO_TYPE = TypeToken.of(SlideInfo.class);
     private static final TypeToken<LocalSlideResponse> RESPONSE_TYPE = TypeToken.of(LocalSlideResponse.class);
 
+    private final String deviceHost;
     private final Request getInfoRequest;
     private final HttpUrl setPosUrl;
     private final String deviceCode;
@@ -60,7 +62,8 @@ public final class LocalSlideService extends BaseLifecycleComponent implements S
 
     @Inject
     public LocalSlideService(@DeviceHost String deviceHost, @DeviceCode String deviceCode, HttpClientFactory httpClientFactory) {
-        String baseUrl = "http://" + checkNotNull(deviceHost);
+        this.deviceHost = checkNotNull(deviceHost);
+        String baseUrl = "http://" + deviceHost;
         getInfoRequest = new Request.Builder().url(baseUrl + GET_INFO_PATH).get().build();
         setPosUrl = HttpUrl.get(baseUrl + SET_POS_PATH);
         this.deviceCode = checkNotNull(deviceCode);
@@ -82,17 +85,17 @@ public final class LocalSlideService extends BaseLifecycleComponent implements S
     }
 
     @Override
-    public CompletableFuture<SlideInfo> getSlideInfo(long slideId, Executor executor) {
+    public CompletableFuture<SlideInfo> getSlideInfo(Executor executor) {
         return executeWhileStarted(() -> {
-            logger.debug("[{}] Getting slide info", slideId);
+            logger.debug("[{}] Getting slide info", deviceHost);
             return call(client.newCall(getInfoRequest), INFO_TYPE).thenApplyAsync(identity(), executor);
         });
     }
 
     @Override
-    public CompletableFuture<Void> setSlidePosition(long slideId, double position, Executor executor) {
+    public CompletableFuture<Void> setSlidePosition(double position, Executor executor) {
         return executeWhileStarted(() -> {
-            logger.debug("[{}] Setting position to {}", slideId, position);
+            logger.debug("[{}] Setting position to {}", deviceHost, position);
             Request request = new Request.Builder()
                     .url(setPosUrl)
                     .post(RequestBody.create(object().put("pos", position).toString(), JSON))
@@ -107,12 +110,6 @@ public final class LocalSlideService extends BaseLifecycleComponent implements S
                 throw new RuntimeException("Failed to set slide position: " + message);
             }
         });
-    }
-
-    @BindingAnnotation
-    @Target({FIELD, PARAMETER, METHOD})
-    @Retention(RUNTIME)
-    @interface DeviceHost {
     }
 
     @BindingAnnotation

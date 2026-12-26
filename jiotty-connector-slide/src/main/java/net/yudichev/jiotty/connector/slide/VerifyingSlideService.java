@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.async.SchedulingExecutor;
 import net.yudichev.jiotty.common.inject.BaseLifecycleComponent;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
+import net.yudichev.jiotty.connector.slide.SlideServiceModule.DeviceHost;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -16,8 +17,6 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -41,18 +40,22 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
     static final Duration POSITION_VERIFY_TIMEOUT = Duration.ofSeconds(30);
 
     private final SlideService delegate;
+    private final String deviceHost;
     private final ExecutorFactory executorFactory;
     private final double positionTolerance;
     private final CurrentDateTimeProvider currentDateTimeProvider;
-    private final Map<Long, TargetPosition> targetPositionBySlideId = new HashMap<>();
+    /// `null` until the first move.
+    private @Nullable TargetPosition latestTargetPosition;
     private SchedulingExecutor executor;
 
     @Inject
     public VerifyingSlideService(@Delegate SlideService delegate,
+                                 @DeviceHost String deviceHost,
                                  ExecutorFactory executorFactory,
                                  @Tolerance double positionTolerance,
                                  CurrentDateTimeProvider currentDateTimeProvider) {
         this.delegate = checkNotNull(delegate);
+        this.deviceHost = checkNotNull(deviceHost);
         this.executorFactory = checkNotNull(executorFactory);
         this.positionTolerance = positionTolerance;
         this.currentDateTimeProvider = checkNotNull(currentDateTimeProvider);
@@ -69,27 +72,28 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
     }
 
     @Override
-    public CompletableFuture<SlideInfo> getSlideInfo(long slideId, Executor executor) {
-        return delegate.getSlideInfo(slideId, executor);
+    public CompletableFuture<SlideInfo> getSlideInfo(Executor executor) {
+        return delegate.getSlideInfo(executor);
     }
 
     @Override
-    public CompletableFuture<Void> setSlidePosition(long slideId, double position, Executor executor) {
+    public CompletableFuture<Void> setSlidePosition(double position, Executor executor) {
         return submitWhileStarted(operation -> this.executor.submit(operation::get).thenCompose(identity()),
-                                  () -> move(slideId, position, executor));
+                                  () -> move(position, executor));
     }
 
     // executor: the one the caller passed to setSlidePosition, which the delegate's move command completes on
-    private CompletableFuture<Void> move(long slideId, double position, Executor executor) {
-        var targetPosition = new TargetPosition(slideId, position);
-        TargetPosition previousPosition = targetPositionBySlideId.put(slideId, targetPosition);
+    private CompletableFuture<Void> move(double position, Executor executor) {
+        var targetPosition = new TargetPosition(position);
+        TargetPosition previousPosition = latestTargetPosition;
+        latestTargetPosition = targetPosition;
         boolean wasStillMoving = previousPosition != null && previousPosition.supersede(position);
         CompletableFuture<Void> command;
         if (wasStillMoving) {
-            logger.debug("[{}] was moving, force new position {}", slideId, position);
-            command = delegate.setSlidePosition(slideId, position, executor);
+            logger.debug("[{}] was moving, force new position {}", deviceHost, position);
+            command = delegate.setSlidePosition(position, executor);
         } else {
-            command = delegate.getSlideInfo(slideId)
+            command = delegate.getSlideInfo()
                               .thenComposeAsync(slideInfo -> {
                                   if (targetPosition.isSuperseded()) {
                                       return completedFuture();
@@ -97,8 +101,8 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
                                   double currentPosition = slideInfo.position();
                                   boolean withinTolerance = withinTolerance(currentPosition, position);
                                   logger.debug("[{}] current position {}, target position {}, within tolerance of {}: {}",
-                                               slideId, currentPosition, position, positionTolerance, withinTolerance);
-                                  return withinTolerance ? completedFuture() : delegate.setSlidePosition(slideId, position, executor);
+                                               deviceHost, currentPosition, position, positionTolerance, withinTolerance);
+                                  return withinTolerance ? completedFuture() : delegate.setSlidePosition(position, executor);
                               }, this.executor);
         }
         return targetPosition.awaitAfter(command);
@@ -121,18 +125,16 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
     }
 
     private final class TargetPosition {
-        private final long slideId;
         private final double targetPosition;
         private final Instant deadline;
         private final CompletableFuture<Void> result = new CompletableFuture<>();
         /// The scheduled position poll, `null` until the first poll is scheduled.
         private @Nullable Closeable schedule;
 
-        private TargetPosition(long slideId, double targetPosition) {
-            this.slideId = slideId;
+        private TargetPosition(double targetPosition) {
             this.targetPosition = targetPosition;
             deadline = currentDateTimeProvider.currentInstant().plus(POSITION_VERIFY_TIMEOUT);
-            logger.debug("[{}] deadline to reach position {} is {}", slideId, targetPosition, deadline);
+            logger.debug("[{}] deadline to reach position {} is {}", deviceHost, targetPosition, deadline);
         }
 
         /// Polls the slide's position once `command` succeeds.
@@ -141,7 +143,7 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
         /// - `command` fails;
         /// - a poll of the slide's position fails;
         /// - a poll later than [VerifyingSlideService#POSITION_VERIFY_TIMEOUT] after this target's creation finds the slide outside the tolerance;
-        /// - a newer target for the same slide [supersedes][#supersede(double)] this target.
+        /// - a newer target [supersedes][#supersede(double)] this target.
         CompletableFuture<Void> awaitAfter(CompletableFuture<Void> command) {
             command.whenComplete((_, e) -> executor.tryExecute("slide command completed", () -> ifNotStopped(() -> {
                 if (e == null) {
@@ -159,23 +161,23 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
         boolean supersede(double newTargetPosition) {
             closeIfNotNull(schedule);
             return result.completeExceptionally(new CancellationException(
-                    "Slide " + slideId + ": move to " + targetPosition + " superseded by a move to " + newTargetPosition));
+                    "Slide " + deviceHost + ": move to " + targetPosition + " superseded by a move to " + newTargetPosition));
         }
 
         boolean isSuperseded() {
-            return targetPositionBySlideId.get(slideId) != this;
+            return latestTargetPosition != this;
         }
 
         private void schedulePoll() {
             if (isSuperseded()) {
                 return;
             }
-            logger.debug("[{}] will poll for position in {}", slideId, POSITION_POLL_PERIOD);
+            logger.debug("[{}] will poll for position in {}", deviceHost, POSITION_POLL_PERIOD);
             schedule = executor.schedule(POSITION_POLL_PERIOD, this::pollPosition);
         }
 
         private void pollPosition() {
-            delegate.getSlideInfo(slideId)
+            delegate.getSlideInfo()
                     .whenComplete((slideInfo, e) -> executor.tryExecute("slide position polled", () -> ifNotStopped(() -> {
                         if (isSuperseded()) {
                             return;
@@ -183,19 +185,19 @@ final class VerifyingSlideService extends BaseLifecycleComponent implements Slid
                         if (e == null) {
                             onPositionPolled(slideInfo.position());
                         } else {
-                            result.completeExceptionally(new RuntimeException("Failed to verify position of slide " + slideId + ": status poll failed", e));
+                            result.completeExceptionally(new RuntimeException("Failed to verify position of slide " + deviceHost + ": status poll failed", e));
                         }
                     })));
         }
 
         private void onPositionPolled(double currentPosition) {
-            logger.debug("[{}] current pos {}, target pos {}", slideId, currentPosition, targetPosition);
+            logger.debug("[{}] current pos {}, target pos {}", deviceHost, currentPosition, targetPosition);
             if (withinTolerance(currentPosition, targetPosition)) {
-                logger.debug("[{}] reached satisfiable position", slideId);
+                logger.debug("[{}] reached satisfiable position", deviceHost);
                 result.complete(null);
             } else if (currentDateTimeProvider.currentInstant().isAfter(deadline)) {
                 result.completeExceptionally(new RuntimeException(
-                        "Timed out verifying position of slide " + slideId + " after " + POSITION_VERIFY_TIMEOUT + "+, target position " +
+                        "Timed out verifying position of slide " + deviceHost + " after " + POSITION_VERIFY_TIMEOUT + "+, target position " +
                         targetPosition + ", current position " + currentPosition));
             } else {
                 schedulePoll();

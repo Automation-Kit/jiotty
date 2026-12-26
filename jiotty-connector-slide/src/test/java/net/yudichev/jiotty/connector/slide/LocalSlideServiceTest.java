@@ -84,7 +84,7 @@ class LocalSlideServiceTest {
     void getSlideInfo_readsThePositionFromTheConfiguredHost() {
         List<Request> requests = stubCalls(client, request -> response(request, OK_200, Json.stringify(SlideInfo.of(0.5))));
 
-        CompletableFuture<SlideInfo> slideInfo = service.getSlideInfo(1, directExecutor());
+        CompletableFuture<SlideInfo> slideInfo = service.getSlideInfo(directExecutor());
 
         assertThat(slideInfo).succeedsWithin(Duration.ZERO).isEqualTo(SlideInfo.of(0.5));
         assertThat(requests).singleElement().extracting(request -> request.url().toString()).isEqualTo("http://" + DEVICE_HOST + GET_INFO_PATH);
@@ -95,7 +95,7 @@ class LocalSlideServiceTest {
         List<Request> requests = stubCalls(client, request -> response(request, OK_200, setPositionResponse("success")));
         var submittedTasks = new ArrayList<Runnable>();
 
-        CompletableFuture<Void> result = service.setSlidePosition(1, 0.25, submittedTasks::add);
+        CompletableFuture<Void> result = service.setSlidePosition(0.25, submittedTasks::add);
 
         assertThat(result).isNotDone();
         assertThat(submittedTasks).singleElement().satisfies(Runnable::run);
@@ -110,7 +110,7 @@ class LocalSlideServiceTest {
     void setSlidePosition_theDeviceRespondsWithAFailure_fails() {
         stubCalls(client, request -> response(request, OK_200, setPositionResponse("motor blocked")));
 
-        CompletableFuture<Void> result = service.setSlidePosition(1, 0.25, directExecutor());
+        CompletableFuture<Void> result = service.setSlidePosition(0.25, directExecutor());
 
         assertThat(result).failsWithin(Duration.ZERO)
                           .withThrowableThat()
@@ -123,8 +123,8 @@ class LocalSlideServiceTest {
         service.stop();
         this.service = null;
 
-        assertThat(service.getSlideInfo(1, directExecutor())).isNotDone();
-        assertThat(service.setSlidePosition(1, 0.25, directExecutor())).isNotDone();
+        assertThat(service.getSlideInfo(directExecutor())).isNotDone();
+        assertThat(service.setSlidePosition(0.25, directExecutor())).isNotDone();
     }
 
     private static String setPositionResponse(String response) {

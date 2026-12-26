@@ -1,5 +1,6 @@
 package net.yudichev.jiotty.connector.slide;
 
+import com.google.inject.BindingAnnotation;
 import com.google.inject.Key;
 import net.yudichev.jiotty.common.inject.BaseExposedKeyModule;
 import net.yudichev.jiotty.common.inject.BaseModuleBuilder;
@@ -8,9 +9,15 @@ import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
 import org.jspecify.annotations.Nullable;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.Target;
 import java.util.Optional;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static java.lang.annotation.ElementType.FIELD;
+import static java.lang.annotation.ElementType.METHOD;
+import static java.lang.annotation.ElementType.PARAMETER;
+import static java.lang.annotation.RetentionPolicy.RUNTIME;
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 
 public final class SlideServiceModule extends BaseExposedKeyModule<SlideService> {
@@ -35,7 +42,7 @@ public final class SlideServiceModule extends BaseExposedKeyModule<SlideService>
     @Override
     protected void configure() {
         hostSpec.bind(String.class)
-                .annotatedWith(LocalSlideService.DeviceHost.class)
+                .annotatedWith(DeviceHost.class)
                 .installedBy(this::installLifecycleComponentModule);
         deviceCodeSpec.bind(String.class)
                       .annotatedWith(LocalSlideService.DeviceCode.class)
@@ -52,6 +59,12 @@ public final class SlideServiceModule extends BaseExposedKeyModule<SlideService>
                 },
                 () -> bind(exposedKey).to(localServiceKey));
         expose(exposedKey);
+    }
+
+    @BindingAnnotation
+    @Target({FIELD, PARAMETER, METHOD})
+    @Retention(RUNTIME)
+    @interface DeviceHost {
     }
 
     public static final class Builder extends BaseModuleBuilder<SlideService, Builder> {

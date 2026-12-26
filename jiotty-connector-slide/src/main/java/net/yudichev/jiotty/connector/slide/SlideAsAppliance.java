@@ -20,7 +20,6 @@ import static java.lang.annotation.ElementType.FIELD;
 import static java.lang.annotation.ElementType.METHOD;
 import static java.lang.annotation.ElementType.PARAMETER;
 import static java.lang.annotation.RetentionPolicy.RUNTIME;
-import static net.yudichev.jiotty.appliance.PowerCommand.ON;
 import static net.yudichev.jiotty.connector.slide.SetCurtainPositionCommand.allSetCurtainPositionCommandMetas;
 
 final class SlideAsAppliance implements Appliance {
@@ -32,27 +31,27 @@ final class SlideAsAppliance implements Appliance {
                                                                                        .build();
 
     private final SlideService slideService;
-    private final long slideId;
     private final String name;
 
     @Inject
-    public SlideAsAppliance(@Dependency SlideService slideService,
-                            @SlideId long slideId,
-                            @Name String name) {
+    public SlideAsAppliance(@Dependency SlideService slideService, @Name String name) {
         this.slideService = checkNotNull(slideService);
-        this.slideId = slideId;
         this.name = checkNotNull(name);
     }
 
     @Override
     public CompletableFuture<?> execute(Command<?> command) {
-        return command.accept((PowerCommand.Visitor<CompletableFuture<?>>) powerCommand -> setPosition(powerCommand == ON ? 1.0 : 0.0))
-                      .orElseGet(() -> command.acceptOrFail((SetCurtainPositionCommand.Visitor<CompletableFuture<?>>) posCommand -> setPosition(posCommand.getPosition())))
-                      .thenRun(() -> logger.info("Slide {}: executed {}", name, command));
+        return command.accept((PowerCommand.Visitor<CompletableFuture<?>>) powerCommand -> slideService.setSlidePosition(positionFor(powerCommand)))
+                      .orElseGet(() -> command.acceptOrFail(
+                              (SetCurtainPositionCommand.Visitor<CompletableFuture<?>>) posCommand -> slideService.setSlidePosition(posCommand.getPosition())))
+                      .thenRun(() -> logger.info("[{}] Executed {}", name, command));
     }
 
-    private CompletableFuture<Void> setPosition(double targetPosition) {
-        return slideService.setSlidePosition(slideId, targetPosition);
+    private static double positionFor(PowerCommand powerCommand) {
+        return switch (powerCommand) {
+            case ON -> 1.0;
+            case OFF -> 0.0;
+        };
     }
 
     @Override
@@ -69,12 +68,6 @@ final class SlideAsAppliance implements Appliance {
     @Target({FIELD, PARAMETER, METHOD})
     @Retention(RUNTIME)
     @interface Dependency {
-    }
-
-    @BindingAnnotation
-    @Target({FIELD, PARAMETER, METHOD})
-    @Retention(RUNTIME)
-    @interface SlideId {
     }
 
     @BindingAnnotation

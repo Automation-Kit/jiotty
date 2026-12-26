@@ -147,6 +147,8 @@ public class ShellyPlugImpl extends BaseLifecycleComponent implements ShellyPlug
 
         private final Consumer<String> errorHandler;
 
+        // Approved concurrency: snap(), stop() and startMeasuringConsumption() run on the caller's thread, while the plug's executor adds samples;
+        // approved by the user.
         private final Lock lock = new ReentrantLock();
         /// `null` means we are stopped
         private @Nullable SampleAggregator sampleAggregator = new SampleAggregator();

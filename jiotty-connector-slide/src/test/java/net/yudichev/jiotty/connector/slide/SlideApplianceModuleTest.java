@@ -9,23 +9,22 @@ import net.yudichev.jiotty.common.async.backoff.BackOffConfig;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.rest.HttpClientFactoryModule;
 import net.yudichev.jiotty.common.time.TimeModule;
-import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.stream.Stream;
 
 import static net.yudichev.jiotty.common.inject.BindingSpec.literally;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@ExtendWith(MockitoExtension.class)
 class SlideApplianceModuleTest {
     @ParameterizedTest
     @MethodSource
     void test(ExposedKeyModule<SlideService> slideServiceModule) {
         ExposedKeyModule<Appliance> applianceModule = SlideApplianceModule.builder()
-                                                                          .setSlideIdSpec(literally(1L))
+                                                                          .setName(literally("Bedroom curtain"))
                                                                           .withRetries(literally(BackOffConfig.builder().build()))
                                                                           .build();
         Injector injector = Guice.createInjector(
@@ -36,7 +35,7 @@ class SlideApplianceModuleTest {
                 applianceModule);
 
         assertThat(applianceModule.getExposedKey()).isEqualTo(Key.get(Appliance.class));
-        injector.getBinding(applianceModule.getExposedKey());
+        assertThat(injector.getInstance(applianceModule.getExposedKey()).name()).isEqualTo("Bedroom curtain");
     }
 
     public static Stream<ExposedKeyModule<SlideService>> test() {
@@ -49,5 +48,12 @@ class SlideApplianceModuleTest {
                                   .withPositionVerification()
                                   .build()
         );
+    }
+
+    @Test
+    void build_withoutAName_fails() {
+        SlideApplianceModule.Builder builder = SlideApplianceModule.builder();
+
+        assertThatThrownBy(builder::build).isInstanceOf(NullPointerException.class).hasMessage("setName is required");
     }
 }

@@ -4,10 +4,10 @@ Cross-cutting workflow rules (build verification, IntelliJ inspections, re-read 
 
 ## Repo-specific
 
-### jiotty-common's core types change only for a high-value reason
+### Read `jiotty-common/AGENTS.md` before planning a change to jiotty-common
 
-**A change to a core type in jiotty-common — `Listeners`, `Closeable`, the executors, `CompletableFutures` and the like — needs a reason worth its cost to
-every module that uses it.** A need of one caller is met in that caller, unless the change fixes a defect in the core type itself.
+**`jiotty-common/AGENTS.md` sets the threshold for adding code to jiotty-common and for changing its core types.** Read that file while designing, in whichever
+repo the need arises, because the file loads by itself only once a file of jiotty-common is opened.
 
 ### The PII log guard runs over these tests
 

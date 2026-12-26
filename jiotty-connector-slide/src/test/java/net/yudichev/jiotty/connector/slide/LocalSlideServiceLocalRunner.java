@@ -11,7 +11,7 @@ final class LocalSlideServiceLocalRunner {
     static void main(String[] args) throws Exception {
         var service = new LocalSlideService(args[0], args[1], new HttpClientFactoryImpl(Optional.empty()));
         service.start();
-        System.out.println(service.getSlideInfo(-1).get(5, SECONDS));
+        System.out.println(service.getSlideInfo().get(5, SECONDS));
         System.exit(0);
     }
 }
