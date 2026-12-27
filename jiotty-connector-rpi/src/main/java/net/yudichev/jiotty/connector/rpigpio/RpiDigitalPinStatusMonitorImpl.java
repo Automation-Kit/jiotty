@@ -39,9 +39,9 @@ final class RpiDigitalPinStatusMonitorImpl extends BaseLifecycleComponent implem
     private DigitalInput input;
 
     @Inject
-    RpiDigitalPinStatusMonitorImpl(Provider<Context> pi4jContextProvider,
-                                   @Pin Integer pin,
-                                   @Dependency PullResistance pullResistance) {
+    public RpiDigitalPinStatusMonitorImpl(Provider<Context> pi4jContextProvider,
+                                          @Pin Integer pin,
+                                          @Dependency PullResistance pullResistance) {
         this.pi4jContextProvider = checkNotNull(pi4jContextProvider);
         this.pin = checkNotNull(pin);
         this.pullResistance = checkNotNull(pullResistance);
@@ -61,14 +61,14 @@ final class RpiDigitalPinStatusMonitorImpl extends BaseLifecycleComponent implem
         Context pi4jContext = pi4jContextProvider.get();
         DigitalInputProvider digitalInputProvider = pi4jContext.provider("gpiod-digital-input");
         input = digitalInputProvider.create(DigitalInput.newConfigBuilder(pi4jContext)
-                                                        .address(pin)
+                                                        .bcm(pin)
                                                         .pull(pullResistance)
                                                         .build());
         input.addListener(event -> {
             logger.info("{}", event);
             onListenerStateChange(event.state());
         });
-        closeable = Closeable.idempotent(() -> input.shutdown(pi4jContext));
+        closeable = Closeable.idempotent(input);
     }
 
     @Override

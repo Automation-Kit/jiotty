@@ -18,8 +18,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.function.Consumer;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -91,11 +90,11 @@ class RpiDigitalPinStatusMonitorImplTest {
     @Test
     void stopRemovesControllerListener() {
         doStart();
-        DigitalStateChangeListener listener = verifyInputAddListener();
+        verifyInputAddListener();
 
         monitor.stop();
 
-        verify(input).shutdown(pi4jContext);
+        verify(input).close();
     }
 
     private DigitalStateChangeListener verifyInputAddListener() {
@@ -110,8 +109,8 @@ class RpiDigitalPinStatusMonitorImplTest {
         when(digitalInputProvider.create(any(DigitalInputConfig.class))).thenReturn(input);
         monitor.start();
         verify(digitalInputProvider).create(ArgumentMatchers.<DigitalInputConfig>assertArg(digitalInputConfig -> {
-            assertThat(digitalInputConfig.address(), is(13));
-            assertThat(digitalInputConfig.pull(), is(PullResistance.PULL_DOWN));
+            assertThat(digitalInputConfig.bcm()).isEqualTo(13);
+            assertThat(digitalInputConfig.pull()).isEqualTo(PullResistance.PULL_DOWN);
         }));
     }
 }
