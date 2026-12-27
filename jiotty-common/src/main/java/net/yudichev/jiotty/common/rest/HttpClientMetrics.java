@@ -54,8 +54,8 @@ import static java.util.function.Function.identity;
 /// - the tags of the request's [HttpRequestMetricTags], if the request carries any.
 ///
 /// The counter's tags are {@value HttpClientFactory#SERVICE_TAG} and {@value HttpClientFactory#OUTCOME_TAG}, the [CallOutcome] of the call. The counter of
-/// every outcome is registered when the client is created. Each series therefore exists at zero before the client's first call, so Prometheus' `increase()`
-/// counts the first call as well as every later call.
+/// every outcome is registered when the client is created. Each series therefore exists at zero before the client's first call. Prometheus' `increase()`
+/// does not count the calls made before Prometheus' first scrape, because the first sample already includes those calls.
 final class HttpClientMetrics {
     @VisibleForTesting
     static final String IO_ERROR_STATUS = "io_error";
