@@ -52,8 +52,8 @@ public final class HttpClientFactoryImpl implements HttpClientFactory {
         // OkHttp takes a zero timeout as no timeout.
         checkArgument(timeout.isPositive(), "timeout must be positive, but was %s", timeout);
         var builder = new OkHttpClient.Builder()
-                .followRedirects(true)
-                .followSslRedirects(true)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .connectTimeout(timeout)
                 .callTimeout(timeout)
                 .readTimeout(timeout)

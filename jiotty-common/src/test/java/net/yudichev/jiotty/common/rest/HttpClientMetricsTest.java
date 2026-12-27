@@ -198,7 +198,8 @@ class HttpClientMetricsTest {
     @Test
     void call_redirected_isOneSampleOfTheFinalResponseAndOfTheTimeOfBothRequests() throws IOException {
         LoopbackHttpServer startedServer = startServer().addHandler("/moved", redirectTo("/target")).addStatusHandler("/target", OK_200);
-        OkHttpClient newClient = createClient(builder -> builder.addNetworkInterceptor(createInterceptorAdvancingClockBy(Duration.ofSeconds(2))));
+        OkHttpClient newClient = createClient(builder -> builder.followRedirects(true)
+                                                                  .addNetworkInterceptor(createInterceptorAdvancingClockBy(Duration.ofSeconds(2))));
 
         execute(newClient, new Request.Builder().url(startedServer.url("/moved")).build());
 
@@ -404,7 +405,7 @@ class HttpClientMetricsTest {
         LoopbackHttpServer startedServer = startServer().addHandler("/moved", redirectTo("/events"))
                                                         .addHandler("/events", this::respondWithAnEndlessBody);
         Interceptor interceptor = createInterceptorAdvancingClockBy(Duration.ofSeconds(2));
-        OkHttpClient newClient = factory.newStreamingClient(SERVICE, builder -> builder.addNetworkInterceptor(interceptor));
+        OkHttpClient newClient = factory.newStreamingClient(SERVICE, builder -> builder.followRedirects(true).addNetworkInterceptor(interceptor));
         client = newClient;
 
         CompletableFuture<byte[]> body = enqueue(newClient.newCall(new Request.Builder().url(startedServer.url("/moved")).build()), () -> {
