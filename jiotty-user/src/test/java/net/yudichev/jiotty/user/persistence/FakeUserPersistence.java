@@ -8,6 +8,7 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.SetMultimap;
 import com.google.common.collect.Sets;
 import net.yudichev.jiotty.common.async.TaskExecutor;
+import net.yudichev.jiotty.common.lang.BaseIdempotentCloseable;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.time.CurrentDateTimeProvider;
@@ -64,9 +65,12 @@ public final class FakeUserPersistence implements UserPersistence {
     private final UserStatePublisher publisher = new UserStatePublisher();
 
     private final List<UserStatePublisher.IdentitySubscription> identitySubscriptions = new ArrayList<>();
+    private final List<UserStateSubscription> userStateSubscriptions = new ArrayList<>();
 
     private int nextUserNumber = 1;
     private @Nullable RuntimeException identitySubscriptionFailure;
+    /// The failure of every later user-state subscription, or `null` while such a subscription succeeds.
+    private @Nullable RuntimeException userStateSubscriptionFailure;
     private @Nullable CompletableFuture<Void> nextIdentityUpdateAnswer;
 
     public FakeUserPersistence(CurrentDateTimeProvider timeProvider) {
@@ -454,7 +458,18 @@ public final class FakeUserPersistence implements UserPersistence {
     /// change is delivered on the thread that made it, as the real implementation's are.
     @Override
     public Closeable subscribe(UserStateListener listener) {
-        return publisher.subscribe(lockedExecutor, listener, this::listAllProfilesIgnoringDeletionLocked);
+        synchronized (lock) {
+            RuntimeException userStateSubscriptionFailure = this.userStateSubscriptionFailure;
+            var subscription = new UserStateSubscription(listener);
+            subscription.publisherSubscription = publisher.subscribe(lockedExecutor, subscription, () -> {
+                if (userStateSubscriptionFailure != null) {
+                    throw userStateSubscriptionFailure;
+                }
+                return listAllProfilesIgnoringDeletionLocked();
+            });
+            userStateSubscriptions.add(subscription);
+            return subscription;
+        }
     }
 
     private List<UserProfileWithDeletion> listAllProfilesIgnoringDeletionLocked() {
@@ -514,6 +529,30 @@ public final class FakeUserPersistence implements UserPersistence {
     public int openIdentitySubscriptionCount() {
         synchronized (lock) {
             return (int) identitySubscriptions.stream().filter(subscription -> !subscription.isClosed()).count();
+        }
+    }
+
+    /// Ends with `failure` every user-state subscription that is neither closed nor failed. Every later user-state subscription also fails with `failure`, as a
+    /// subscription to [UserPersistenceImpl] does when [UserPersistenceImpl] cannot read the image. Each listener receives `failure` on the calling thread.
+    public void failUserStateSubscriptionsWith(RuntimeException failure) {
+        synchronized (lock) {
+            userStateSubscriptionFailure = checkNotNull(failure, "failure");
+            // A copy, because a listener may subscribe again as it receives the failure.
+            List.copyOf(userStateSubscriptions).forEach(subscription -> subscription.fail(failure));
+        }
+    }
+
+    /// Lets later user-state subscriptions succeed again. A subscription that has already failed receives nothing further.
+    public void stopFailingUserStateSubscriptions() {
+        synchronized (lock) {
+            userStateSubscriptionFailure = null;
+        }
+    }
+
+    /// @return the number of user-state subscriptions that are not closed. A failed subscription counts until the subscriber closes the subscription.
+    public int openUserStateSubscriptionCount() {
+        synchronized (lock) {
+            return (int) userStateSubscriptions.stream().filter(subscription -> !subscription.isClosed()).count();
         }
     }
 
@@ -579,6 +618,52 @@ public final class FakeUserPersistence implements UserPersistence {
 
     private Instant currentInstant() {
         return timeProvider.currentInstant();
+    }
+
+    /// A listener's subscription to the user states, which passes every delivery to that listener.
+    private static final class UserStateSubscription extends BaseIdempotentCloseable implements UserStateListener {
+        private final UserStateListener delegate;
+        private Closeable publisherSubscription = Closeable.noop();
+        /// Whether the subscribed listener has received the failure that ended this subscription.
+        private boolean failed;
+
+        private UserStateSubscription(UserStateListener delegate) {
+            this.delegate = checkNotNull(delegate, "delegate");
+        }
+
+        @Override
+        protected void doClose() {
+            publisherSubscription.close();
+        }
+
+        /// Ends this subscription with `failure`, unless it is closed or has already failed.
+        public void fail(Throwable failure) {
+            if (!failed && !isClosed()) {
+                publisherSubscription.close();
+                onSubscriptionFailed(failure);
+            }
+        }
+
+        @Override
+        public void onImage(List<UserProfileWithDeletion> users) {
+            delegate.onImage(users);
+        }
+
+        @Override
+        public void onChanged(UserProfileWithDeletion user) {
+            delegate.onChanged(user);
+        }
+
+        @Override
+        public CompletableFuture<?> onRemoved(String userId) {
+            return delegate.onRemoved(userId);
+        }
+
+        @Override
+        public void onSubscriptionFailed(Throwable failure) {
+            failed = true;
+            delegate.onSubscriptionFailed(failure);
+        }
     }
 
     private static final class StoredUser {

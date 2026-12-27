@@ -18,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -82,8 +81,8 @@ class UserStatePublisherTest {
         subscribe(stateListener, List.of());
         publisher.publishChanged(ACTIVE_USER, List.of(), List.of());
 
-        assertThat(stateListener.failures).singleElement().extracting(Throwable::getMessage).isEqualTo("image boom");
-        assertThat(stateListener.receivedChanges).isEmpty();
+        assertThat(stateListener.failures()).singleElement().extracting(Throwable::getMessage).isEqualTo("image boom");
+        assertThat(stateListener.receivedChanges()).isEmpty();
     }
 
     @Test
@@ -93,8 +92,8 @@ class UserStatePublisherTest {
         publisher.subscribe(directExecutor(), stateListener, () -> {throw new RuntimeException("read boom");});
         publisher.publishChanged(ACTIVE_USER, List.of(), List.of());
 
-        assertThat(stateListener.failures).singleElement().extracting(Throwable::getMessage).isEqualTo("read boom");
-        assertThat(stateListener.receivedChanges).isEmpty();
+        assertThat(stateListener.failures()).singleElement().extracting(Throwable::getMessage).isEqualTo("read boom");
+        assertThat(stateListener.receivedChanges()).isEmpty();
     }
 
     /// A listener that throws on a change may have missed the change, so the publisher invokes the listener's [UserStateListener#onSubscriptionFailed] and
@@ -113,8 +112,8 @@ class UserStatePublisherTest {
         publisher.publishChanged(ACTIVE_USER, List.of(), List.of());
         publisher.publishChanged(SOFT_DELETED_USER, List.of(), List.of());
 
-        assertThat(stateListener.failures).singleElement().extracting(Throwable::getMessage).isEqualTo("change boom");
-        assertThat(stateListener.receivedChanges).containsExactly(ACTIVE_USER);
+        assertThat(stateListener.failures()).singleElement().extracting(Throwable::getMessage).isEqualTo("change boom");
+        assertThat(stateListener.receivedChanges()).containsExactly(ACTIVE_USER);
     }
 
     /// The delivery runs after its write has committed, so a listener that throws again on being told its subscription ended reaches neither the write nor
@@ -210,8 +209,8 @@ class UserStatePublisherTest {
         assertThat(publisher.publishRemoved(PROFILE.id())).isCompletedExceptionally();
         publisher.publishChanged(ACTIVE_USER, List.of(), List.of());
 
-        assertThat(stateListener.failures).singleElement().extracting(Throwable::getMessage).isEqualTo("removal boom");
-        assertThat(stateListener.receivedChanges).isEmpty();
+        assertThat(stateListener.failures()).singleElement().extracting(Throwable::getMessage).isEqualTo("removal boom");
+        assertThat(stateListener.receivedChanges()).isEmpty();
     }
 
     @Test
@@ -404,22 +403,6 @@ class UserStatePublisherTest {
 
     private static UserRecord createRecordWithDays(LocalDate... days) {
         return new UserRecord(PROFILE.id(), ImmutableSetMultimap.<String, LocalDate>builder().putAll("CHARGE_STARTED", days).build(), false, Map.of());
-    }
-
-    /// Records the changes and the subscription failure a state listener receives, synchronously.
-    private static class FailureRecordingStateListener extends RecordingUserStateListener {
-        final List<UserProfileWithDeletion> receivedChanges = new ArrayList<>();
-        final List<Throwable> failures = new ArrayList<>();
-
-        @Override
-        public void onChanged(UserProfileWithDeletion user) {
-            receivedChanges.add(user);
-        }
-
-        @Override
-        public void onSubscriptionFailed(Throwable failure) {
-            failures.add(failure);
-        }
     }
 
     /// Runs every task in place, and drops every task given to [#tryExecute], as an executor that has shut down does.
