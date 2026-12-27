@@ -199,7 +199,7 @@ class HttpClientMetricsTest {
     void call_redirected_isOneSampleOfTheFinalResponseAndOfTheTimeOfBothRequests() throws IOException {
         LoopbackHttpServer startedServer = startServer().addHandler("/moved", redirectTo("/target")).addStatusHandler("/target", OK_200);
         OkHttpClient newClient = createClient(builder -> builder.followRedirects(true)
-                                                                  .addNetworkInterceptor(createInterceptorAdvancingClockBy(Duration.ofSeconds(2))));
+                                                                .addNetworkInterceptor(createInterceptorAdvancingClockBy(Duration.ofSeconds(2))));
 
         execute(newClient, new Request.Builder().url(startedServer.url("/moved")).build());
 

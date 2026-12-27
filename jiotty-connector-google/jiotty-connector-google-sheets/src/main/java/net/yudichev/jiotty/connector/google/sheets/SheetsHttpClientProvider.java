@@ -21,6 +21,7 @@ final class SheetsHttpClientProvider implements Provider<OkHttpClient> {
 
     @Override
     public OkHttpClient get() {
-        return httpClientFactory.newClient(HTTP_SERVICE);
+        // Google Sheets PDF export responds with a 307 redirect to googleusercontent.com.
+        return httpClientFactory.newClient(HTTP_SERVICE, builder -> builder.followRedirects(true));
     }
 }
