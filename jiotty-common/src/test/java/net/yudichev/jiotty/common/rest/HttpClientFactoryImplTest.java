@@ -56,20 +56,20 @@ class HttpClientFactoryImplTest {
     }
 
     @Test
-    void newClient_followsRedirects() {
+    void newClient_followsNoRedirects() {
         OkHttpClient newClient = meteredFactory.newClient("test");
         client = newClient;
 
-        assertThat(newClient.followRedirects()).isTrue();
-        assertThat(newClient.followSslRedirects()).isTrue();
+        assertThat(newClient.followRedirects()).isFalse();
+        assertThat(newClient.followSslRedirects()).isFalse();
     }
 
     @Test
     void newClient_withCustomiser_appliesTheCustomiserAfterTheDefaults() {
-        OkHttpClient newClient = meteredFactory.newClient("test", builder -> builder.followRedirects(false));
+        OkHttpClient newClient = meteredFactory.newClient("test", builder -> builder.followRedirects(true));
         client = newClient;
 
-        assertThat(newClient.followRedirects()).isFalse();
+        assertThat(newClient.followRedirects()).isTrue();
         assertGivesUpAfter(newClient, DEFAULT_HTTP_TIMEOUT);
     }
 
@@ -107,10 +107,10 @@ class HttpClientFactoryImplTest {
 
     @Test
     void newStreamingClient_appliesTheDefaultsAndTheCustomiser() {
-        OkHttpClient newClient = meteredFactory.newStreamingClient("test", builder -> builder.followSslRedirects(false));
+        OkHttpClient newClient = meteredFactory.newStreamingClient("test", builder -> builder.followSslRedirects(true));
         client = newClient;
 
-        assertThat(newClient.followSslRedirects()).isFalse();
+        assertThat(newClient.followSslRedirects()).isTrue();
         assertGivesUpAfter(newClient, DEFAULT_HTTP_TIMEOUT);
     }
 

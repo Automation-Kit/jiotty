@@ -17,8 +17,8 @@ import java.util.function.Consumer;
 /// whole body or has closed the body. The caller must therefore close every response. A call that is cancelled before the call is recorded counts as a call
 /// that failed with an [IOException]. The exception is a call that is cancelled once the shutdown of the client has begun, which is not recorded at all.
 ///
-/// By default, a client follows redirects. The default connect, read, write and call timeouts are each 60 seconds. [#newClient(String, Duration)] sets
-/// another timeout. A customiser can change any of these settings.
+/// By default, a client follows no redirect, so that credential headers and request bodies are not forwarded to another host. The default connect, read, write
+/// and call timeouts are each 60 seconds. [#newClient(String, Duration)] sets another timeout. A customiser can change any of these settings.
 public interface HttpClientFactory {
     String REQUEST_TIMER_NAME = "http_client_request_seconds";
     String CALL_COUNTER_NAME = "http_client_calls_total";
