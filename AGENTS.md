@@ -1,6 +1,6 @@
 # AGENTS Instructions
 
-Cross-cutting workflow rules (build verification, IntelliJ inspections, re-read disciplines, agent-instruction propagation) are in `../workspace/AGENTS.md`.
+Cross-cutting workflow rules (build verification, IntelliJ inspections, re-read disciplines) are in `../workspace/AGENTS.md`.
 
 ## Repo-specific
 
