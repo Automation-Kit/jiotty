@@ -8,6 +8,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.io.StringWriter;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -95,6 +97,10 @@ class AppendTest {
                 arguments("double", 2.5, "2.5"),
                 arguments("iterable", List.of(1, 2), "[1, 2]"),
                 arguments("map", ImmutableMap.of(1, "a"), "{1=a}"),
+                // self-referential Iterables must render through toString rather than recursing
+                arguments("sqlException", new SQLException("db down"), new SQLException("db down").toString()),
+                arguments("singleElementPath", Path.of("file.txt"), "file.txt"),
+                arguments("multiElementPath", Path.of("dir", "file.txt"), Path.of("dir", "file.txt").toString()),
                 // no dedicated overload of its own, so it renders through toString
                 arguments("otherType", (byte) 7, "7"));
     }

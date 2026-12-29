@@ -3,6 +3,7 @@ package net.yudichev.jiotty.common.lang;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Map;
 
 @SuppressWarnings("OverloadedMethodsWithSameNumberOfParameters")
@@ -100,7 +101,8 @@ public final class Append {
     }
 
     /// Appends `object` by dispatching on its runtime type, for values whose type is not known at compile time — a generic field, a collection element, a map
-    /// value. A nested [StringFormattable], [Iterable] or [Map] is appended by its own overload, straight into `to`.
+    /// value. A nested [StringFormattable], [Iterable] or [Map] is appended by its own overload, straight into `to`. [Throwable] and [Path] are appended via
+    /// `toString()` rather than iterated, since types such as `SQLException` and single-element `Path` iterate over themselves.
     ///
     /// @param object the value to append; `null` appends the text `null`
     public static void to(Appendable to, @Nullable Object object) {
@@ -114,6 +116,8 @@ public final class Append {
             case Long l -> to(to, (long) l);
             case Float f -> to(to, (float) f);
             case Double d -> to(to, (double) d);
+            case Throwable t -> appendToString(to, t);
+            case Path p -> appendToString(to, p);
             case Iterable<?> iterable -> to(to, iterable);
             case Map<?, ?> map -> to(to, map);
             default -> appendToString(to, object);
