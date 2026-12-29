@@ -27,7 +27,7 @@ public sealed interface Deadline {
     enum Stall {
         /// Its request body was still arriving: the client's own slowness, which any caller can cause.
         RECEIVING_BODY(false),
-        /// Its body had arrived, or it has none, and the server had not answered.
+        /// Its body had arrived, or it has no body, and the server had not answered.
         HANDLING(true);
 
         private final boolean serverStalled;

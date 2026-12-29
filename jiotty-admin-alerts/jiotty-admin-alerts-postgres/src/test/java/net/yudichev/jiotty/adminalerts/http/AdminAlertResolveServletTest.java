@@ -215,7 +215,7 @@ class AdminAlertResolveServletTest {
         assertThat(readResolvedBy(alertId)).isEmpty();
     }
 
-    /// A note is kept as the operator wrote it; a blank one, an absent one, or no body at all resolves with none.
+    /// A note is kept as the operator wrote it; a blank one, an absent one, or no body at all resolves with no note.
     @ParameterizedTest
     @CsvSource(nullValues = "-", value = {"'{\"note\":\"chased up\"}', chased up", "'{\"note\":\"   \"}', -", "'{}', -", "'', -"})
     void resolve_keepsOnlyANoteWithContent(String body, @Nullable String expectedNote) {

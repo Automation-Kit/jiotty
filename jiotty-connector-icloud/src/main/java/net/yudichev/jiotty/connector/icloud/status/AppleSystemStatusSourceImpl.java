@@ -154,7 +154,7 @@ public class AppleSystemStatusSourceImpl extends BaseLifecycleComponent implemen
     private record StatusFile(@Nullable List<Service> services) {
     }
 
-    /// @param serviceName the service's name, or `null` when the entry has none
+    /// @param serviceName the service's name, or `null` when the entry has no service name
     /// @param events      the events that Apple reports for the service, or `null` when the entry has no such list
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record Service(@Nullable String serviceName, @Nullable List<Event> events) {

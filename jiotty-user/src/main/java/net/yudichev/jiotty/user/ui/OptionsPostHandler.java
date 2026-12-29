@@ -241,7 +241,7 @@ public final class OptionsPostHandler extends BaseLifecycleComponent implements 
     /// One form submission's fields.
     ///
     /// @param name  the key of the option submitted; `null` when the form names none
-    /// @param value the value submitted; `null` when the form carries none, which clears the option
+    /// @param value the value submitted; `null` when the form carries no value, which clears the option
     private record OptionSubmission(@Nullable String name, @Nullable String value) {
         static final OptionSubmission EMPTY = new OptionSubmission(null, null);
     }

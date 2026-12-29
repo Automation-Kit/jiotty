@@ -394,7 +394,7 @@ final class CalDavClient {
 
     /// @param text     the property's own text, such as a display name or a calendar's iCalendar data
     /// @param children the names of its child elements, such as the types a `resourcetype` lists
-    /// @param href     the first `href` inside it, such as the one a `calendar-home-set` holds, or empty where it holds none
+    /// @param href     the first `href` inside it, such as the one a `calendar-home-set` holds, or empty where it holds no `href`
     @VisibleForTesting
     record DavProperty(String text, Set<QName> children, Optional<String> href) implements StringFormattable {
         DavProperty {

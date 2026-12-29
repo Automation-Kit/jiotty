@@ -568,7 +568,7 @@ class SingleThreadedSchedulingExecutorTest {
     private static final class PausingPool extends ScheduledThreadPoolExecutor {
         final CountDownLatch scheduled = new CountDownLatch(1);
         final CountDownLatch resumeScheduling = new CountDownLatch(1);
-        /// The thread whose scheduling is held; `null` holds none.
+        /// The thread whose scheduling is held; `null` holds no thread.
         private volatile @Nullable Thread pausedThread;
 
         PausingPool() {

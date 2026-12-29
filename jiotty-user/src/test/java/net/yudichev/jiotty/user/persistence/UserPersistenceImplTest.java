@@ -671,7 +671,7 @@ class UserPersistenceImplTest {
                 .hasRootCauseInstanceOf(IllegalStateException.class);
     }
 
-    /// A soft-deleted user keeps the identities they had when their deletion was requested, and a user with no row has none to update.
+    /// A soft-deleted user keeps the identities they had when their deletion was requested, and a user with no row has no identities to update.
     @Test
     void refusesToUpdateTheIdentitiesOfASoftDeletedOrMissingUser() throws Exception {
         startUserPersistence(dataSourceFactory, List.of());

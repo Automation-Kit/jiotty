@@ -665,7 +665,7 @@ class ApplicationTest {
             assertThat(panicReasons).isEmpty();
         }
 
-        /// Ownership is bound to the starting thread: an executor a component creates on another thread, such as inside a task, has none.
+        /// Ownership is bound to the starting thread: an executor a component creates on another thread, such as inside a task, has no ownership.
         @Test
         void anExecutorCreatedOnAnotherThreadDuringTheStartHasNoOwner() {
             var foreignExecutor = new MutableReference<SingleThreadedSchedulingExecutor>();

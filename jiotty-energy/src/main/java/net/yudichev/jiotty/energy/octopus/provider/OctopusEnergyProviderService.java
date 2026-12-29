@@ -304,7 +304,7 @@ final class OctopusEnergyProviderService extends BasePanicPassingGraphBasedServe
             if (!since.isBefore(tailStart)) {
                 return accountService.getLatestCostedReading(mpan, since, until);
             }
-            // A priced reading in the tail is later than any before it, so the rest of the range is read only when the tail holds none.
+            // A priced reading in the tail is later than any before it, so the rest of the range is read only when the tail holds no priced reading.
             return accountService.getLatestCostedReading(mpan, tailStart, until)
                                  .thenComposeAsync(tailReading -> tailReading.isPresent()
                                                                   ? completedFuture(tailReading)

@@ -108,7 +108,7 @@ public final class OptionRegistryImpl extends BaseLifecycleComponent implements 
         /// The option's value as last loaded or saved, `null` where the option held none.
         private @Nullable T persistedValue;
 
-        /// @param loadedValue the option's value after loading, `null` where the option holds none
+        /// @param loadedValue the option's value after loading, `null` where the option holds no value
         PersistingChangeListener(@Nullable T loadedValue) {
             persistedValue = loadedValue;
         }

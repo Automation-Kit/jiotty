@@ -76,8 +76,8 @@ public interface FirebaseAuthConnector {
 
     /// Firebase-backed user profile fields exposed by Firebase Auth.
     ///
-    /// @param email         the account's email address, absent when the account has none
-    /// @param displayName   the account's display name, absent when the account has none
+    /// @param email         the account's email address, absent when the account has no email address
+    /// @param displayName   the account's display name, absent when the account has no display name
     /// @param emailVerified whether the account's email address has been verified, current as of this token verification
     record FirebaseUserProfile(Optional<String> email,
                                Optional<String> displayName,

@@ -55,7 +55,7 @@ final class PiiLogGuard extends AbstractAppender {
         super("piiLogGuard", null, null, true, Property.EMPTY_ARRAY);
     }
 
-    /// Returns the kind of personal data `text` carries, or empty when it carries none.
+    /// Returns the kind of personal data `text` carries, or empty when it carries no personal data.
     static Optional<String> scan(CharSequence text) {
         for (PiiDetector detector : DETECTORS) {
             if (detector.presenceCheck().test(text)) {

@@ -46,7 +46,7 @@ public abstract class LocationOption extends BaseOption<LatLon> {
                                                value());
     }
 
-    /// The location `json` holds, or `null` when it holds none. Every way of failing is the same refusal, and none of them says which coordinate was wrong —
+    /// The location `json` holds, or `null` when it holds no location. Every way of failing is the same refusal, and none of them says which coordinate was wrong —
     /// that reaches the app and the log alike, and neither should hold someone's location.
     private static @Nullable LatLon parse(String json) {
         // Read through boxed fields: LatLon's are primitive, so a payload missing a coordinate, or sending it as null, would arrive as 0.0 and save as a

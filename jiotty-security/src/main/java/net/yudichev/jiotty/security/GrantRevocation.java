@@ -182,7 +182,7 @@ final class GrantRevocation {
         }
     }
 
-    /// @return the refresh token a rotation's token response `body` carries, or `null` when it carries none
+    /// @return the refresh token a rotation's token response `body` carries, or `null` when it carries no refresh token
     private @Nullable String nextRefreshToken(String body) {
         try {
             return Json.parse(body, OauthAccessTokenResponse.class).refreshToken().orElse(null);
