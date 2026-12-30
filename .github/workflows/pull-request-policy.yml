@@ -1,0 +1,78 @@
+name: Pull request policy
+
+# Closes a pull request from a fork unless the pull request references an open issue that is labelled "help wanted" or "good first issue", or that is assigned
+# to the pull request's author. Pull requests from bots, and from the repository's owners, members and collaborators, are exempt. CONTRIBUTING.md states the
+# policy to contributors.
+on:
+  pull_request_target:
+    # The check runs when a pull request is opened, so the maintainer can reopen a pull request that the check closed.
+    types: [ opened ]
+
+permissions: { }
+
+jobs:
+  require-open-issue:
+    # pull_request_target runs with this repository's token, so a step that runs code from the fork would let that code read the token. The job reads the pull
+    # request and the issues through the API.
+    if: >-
+      github.event.pull_request.head.repo.full_name != github.repository
+      && github.event.pull_request.user.type != 'Bot'
+      && !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Close unless an issue is open to outside work
+        # Naming bash runs the script with -eo pipefail, so a jq or grep error in the pipeline that collects the issue numbers fails the step.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          # COMMENT is a folded scalar, because GitHub shows each newline in a pull request comment as a line break. Folding turns one blank line into one
+          # newline, so two blank lines separate the paragraphs.
+          COMMENT: >
+            Thank you for the pull request. This pull request has been closed automatically, because the pull request references no issue that is open to
+            outside work.
+
+
+            Most issues in jiotty are the maintainer's own backlog, and work on such an issue has usually started by the time the issue is public. A pull
+            request from outside the project needs an open issue that is labelled `help wanted` or `good first issue`, or that is assigned to you.
+
+
+            To work on another issue, comment on that issue first. Once the maintainer labels the issue or assigns the issue to you, open a new pull request
+            with `Closes #<issue>` in the pull request's description. The details are in
+            [CONTRIBUTING.md](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/CONTRIBUTING.md).
+        run: |
+          # The pull request's author writes the title and the body, so jq reads the title and the body from the event payload file. A workflow expression in
+          # this script is pasted into the script text, where a crafted title could run shell commands. An environment variable holds at most 128 KiB, and a
+          # body of 65,536 multibyte characters can be longer.
+          # grep matches #123, Automation-Kit/jiotty#123 and https://github.com/Automation-Kit/jiotty/issues/123, with the repository name in any letter case.
+          # grep exits 1 when nothing matches, which leaves the list empty; any other status fails the step.
+          # awk keeps the first 10 distinct numbers in order of mention, so one pull request causes at most 10 API calls. awk reads the whole of grep's output,
+          # so grep is never killed by SIGPIPE, which pipefail would turn into a failed step.
+          refs="$(jq -r '.pull_request.title, (.pull_request.body // "")' "${GITHUB_EVENT_PATH}" \
+            | { grep -oP "(?<![\w/.-])#\K[0-9]+|\b(?i:\Q${REPO}\E)#\K[0-9]+|github\.com/(?i:\Q${REPO}\E)/issues/\K[0-9]+" || test $? -eq 1; } \
+            | awk '!seen[$0]++ && ++count <= 10')"
+          error_file="${RUNNER_TEMP}/gh-api-error.txt"
+          for ref in ${refs}; do
+            if ! issue="$(gh api "repos/${REPO}/issues/${ref}" 2>"${error_file}")"; then
+              # A number that names no issue in this repository is skipped. Any other API failure fails the step, which leaves the pull request open.
+              if grep -qE 'HTTP (404|410)' "${error_file}"; then
+                continue
+              fi
+              cat "${error_file}" >&2
+              exit 1
+            fi
+            if jq -e --arg author "${AUTHOR}" '
+                .state == "open"
+                and .pull_request == null
+                and (any(.labels[]; .name == "help wanted" or .name == "good first issue")
+                  or any(.assignees[]; .login == $author))' <<<"${issue}" >/dev/null; then
+              echo "#${ref} is open to outside work."
+              exit 0
+            fi
+          done
+          gh pr close "${NUMBER}" --repo "${REPO}" --comment "${COMMENT}"
