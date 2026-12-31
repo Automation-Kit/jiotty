@@ -24,7 +24,6 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -44,8 +43,9 @@ import static net.yudichev.jiotty.common.rest.OkHttpStubs.response;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
 import static net.yudichev.jiotty.security.GrantRevocation.INVALID_TOKEN_ERROR;
 import static net.yudichev.jiotty.security.GrantRevocation.TOKEN_PARAM;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.CREDENTIAL_DEAD_ERRORS;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.TOKEN_RETRY_INITIAL_INTERVAL;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CREDENTIAL_DEAD_ERRORS;
+import static net.yudichev.jiotty.security.OAuth2Tokens.RETRY_INITIAL_INTERVAL;
+import static net.yudichev.jiotty.security.OauthErrorBodies.errorBody;
 import static net.yudichev.jiotty.security.StoredGrantRevokerImpl.RETRY_MAX_ELAPSED_TIME;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
@@ -117,8 +117,7 @@ class GrantRevocationTest {
     @ParameterizedTest
     @MethodSource
     void aGrantAlreadyGone_ends(int status, String error) {
-        answer(status, """
-                       {"error": "%s"}""".formatted(error));
+        answer(status, errorBody(error));
 
         CompletableFuture<Result> revocation = revoke(rfc7009());
         clock.tick();
@@ -138,17 +137,15 @@ class GrantRevocationTest {
         answer(status, body);
 
         CompletableFuture<Result> revocation = revoke(rfc7009());
-        clock.advanceTimeAndTick(TOKEN_RETRY_INITIAL_INTERVAL.multipliedBy(2));
+        clock.advanceTimeAndTick(RETRY_INITIAL_INTERVAL.multipliedBy(2));
 
         assertThat(revocation).isCompletedWithValue(Result.REFUSED);
         assertThat(requestLog).hasSize(1);
     }
 
     static Stream<Arguments> anyOtherClientError_isRefusedWithoutRetrying() {
-        return Stream.of(arguments(BAD_REQUEST_400, """
-                                                    {"error": "invalid_client"}"""),
-                         arguments(FORBIDDEN_403, """
-                                                  {"error": "invalid_grant_type"}"""),
+        return Stream.of(arguments(BAD_REQUEST_400, errorBody("invalid_client")),
+                         arguments(FORBIDDEN_403, errorBody("invalid_grant_type")),
                          arguments(BAD_REQUEST_400, "not json"));
     }
 
@@ -162,7 +159,7 @@ class GrantRevocationTest {
         clock.tick();
         assertThat(revocation).isNotDone();
 
-        clock.advanceTimeAndTick(TOKEN_RETRY_INITIAL_INTERVAL.multipliedBy(2));
+        clock.advanceTimeAndTick(RETRY_INITIAL_INTERVAL.multipliedBy(2));
 
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
         assertThat(requestLog).hasSize(2);
@@ -177,7 +174,8 @@ class GrantRevocationTest {
         answer(SERVICE_UNAVAILABLE_503, "");
 
         CompletableFuture<Result> revocation = revoke(rfc7009());
-        // Doubling the budget leaves room for the randomised, growing retry intervals to cross it.
+        // The revocation gives up at the first failed request after the retry budget has passed. The retry intervals are random, so advancing by twice the
+        // budget makes certain that this request is sent.
         clock.advanceTimeAndTick(RETRY_MAX_ELAPSED_TIME.multipliedBy(2));
 
         assertThat(revocation).isCompletedWithValue(Result.UNREACHABLE);
@@ -193,7 +191,7 @@ class GrantRevocationTest {
         clock.tick();
 
         assertThat(revocation).isCompletedWithValue(Result.ENDED);
-        assertThat(requestLog).extracting(request -> formValuesByFieldName(request).get(OAuth2TokenManagerImpl.REFRESH_TOKEN))
+        assertThat(requestLog).extracting(request -> formValuesByFieldName(request).get(OAuth2Tokens.REFRESH_TOKEN))
                               .containsExactly(REFRESH_TOKEN_VALUE, ROTATED_REFRESH_TOKEN);
     }
 
@@ -239,8 +237,7 @@ class GrantRevocationTest {
     }
 
     static Stream<String> aRefusalQuotingTheToken_logsNoToken() {
-        return Stream.of("""
-                         {"error": "invalid_client", "error_description": "token %s rejected"}""".formatted(REFRESH_TOKEN_VALUE),
+        return Stream.of(errorBody("invalid_client", "token " + REFRESH_TOKEN_VALUE + " rejected"),
                          REFRESH_TOKEN_VALUE + " rejected");
     }
 
@@ -264,7 +261,7 @@ class GrantRevocationTest {
                                    httpClient,
                                    executor,
                                    outcomeDispatcher,
-                                   () -> OAuth2TokenManagerImpl.retryBackOff(clock, RETRY_MAX_ELAPSED_TIME))
+                                   () -> OAuth2Tokens.createRetryBackOff(clock, RETRY_MAX_ELAPSED_TIME))
                 .revoke(REFRESH_TOKEN_VALUE);
     }
 
@@ -282,7 +279,7 @@ class GrantRevocationTest {
     }
 
     private static GrantRevocation.Method rotation() {
-        return new GrantRevocation.Method.Rotation(TOKEN_URL, "client-id", Optional.empty());
+        return new GrantRevocation.Method.Rotation(TOKEN_URL, "client-id", null);
     }
 
     private static void assertNoTokenIn(LogCapture log) {

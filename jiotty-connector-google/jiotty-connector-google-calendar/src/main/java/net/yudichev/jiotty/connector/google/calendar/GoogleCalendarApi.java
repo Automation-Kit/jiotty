@@ -39,6 +39,8 @@ final class GoogleCalendarApi {
     @VisibleForTesting
     static final String SHOW_DELETED_PARAM = "showDeleted";
     @VisibleForTesting
+    static final String SHOW_HIDDEN_PARAM = "showHidden";
+    @VisibleForTesting
     static final String SYNC_TOKEN_PARAM = "syncToken";
     @VisibleForTesting
     static final String TIME_MIN_PARAM = "timeMin";
@@ -76,14 +78,16 @@ final class GoogleCalendarApi {
         calendarListLoggableUrl = createLoggableUrl("Google calendar list");
     }
 
-    /// Fetches the calendar list — all of it, or what changed since `syncToken` — handing each page to `pageConsumer`.
+    /// Fetches the user's calendars, or the calendars that changed since `syncToken`, and passes each page to `pageConsumer`. Calendars that the user has
+    /// hidden are included.
     ///
     /// @param syncToken the token of the sync to continue from, or empty for a full listing
     /// @return the last page, which carries the token for the next incremental sync
     public CompletableFuture<CalendarList> listCalendars(String accessToken, Optional<String> syncToken, Consumer<? super CalendarList> pageConsumer) {
         HttpUrl.Builder urlBuilder = BASE_URL.newBuilder()
                                              .addPathSegments("users/me/calendarList")
-                                             .addQueryParameter(SHOW_DELETED_PARAM, "true");
+                                             .addQueryParameter(SHOW_DELETED_PARAM, "true")
+                                             .addQueryParameter(SHOW_HIDDEN_PARAM, "true");
         syncToken.ifPresent(token -> urlBuilder.addQueryParameter(SYNC_TOKEN_PARAM, token));
         return forEachPage(accessToken,
                            urlBuilder.build(),

@@ -1,8 +1,7 @@
 package net.yudichev.jiotty.security;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.CaseFormat;
-import com.google.common.collect.ImmutableSet;
+import com.google.common.hash.Hashing;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
@@ -12,7 +11,6 @@ import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.Either;
 import net.yudichev.jiotty.common.lang.Json;
 import net.yudichev.jiotty.common.lang.backoff.BackOff;
-import net.yudichev.jiotty.common.lang.backoff.ExponentialBackOff;
 import net.yudichev.jiotty.common.observer.ObservableValue;
 import net.yudichev.jiotty.common.rest.HttpClientFactory;
 import net.yudichev.jiotty.common.rest.RoutineHttpStatuses;
@@ -32,25 +30,19 @@ import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
-import java.net.URLDecoder;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
-import java.util.regex.Pattern;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Throwables.getRootCause;
-import static java.lang.Math.toIntExact;
-import static java.nio.charset.StandardCharsets.US_ASCII;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.concurrent.CompletableFuture.completedFuture;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
-import static net.yudichev.jiotty.common.rest.HttpStatuses.BAD_REQUEST_400;
 import static net.yudichev.jiotty.common.rest.RestClients.shutdown;
 import static net.yudichev.jiotty.security.Bindings.ApiName;
 import static net.yudichev.jiotty.security.Bindings.ClientID;
@@ -60,31 +52,17 @@ import static net.yudichev.jiotty.security.Bindings.LoginPending;
 import static net.yudichev.jiotty.security.Bindings.RevocationUrl;
 import static net.yudichev.jiotty.security.Bindings.Scope;
 import static net.yudichev.jiotty.security.Bindings.TokenUrl;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CLIENT_ID_PARAM;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CLIENT_SECRET_PARAM;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CREDENTIAL_DEAD_ERRORS;
+import static net.yudichev.jiotty.security.OAuth2Tokens.GRANT_TYPE_PARAM;
+import static net.yudichev.jiotty.security.OAuth2Tokens.ROUTINE_STATUSES;
 
 @SuppressWarnings({"FieldAccessNotGuarded", "NonFinalGuard"}) // @GuardedBy("executor") marks executor confinement, which IntelliJ's lock analysis cannot see
 public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OAuth2TokenManager {
-    /// Token-endpoint error codes that report the grant itself as invalid. No refresh can succeed after one of them, and the user has to authorise again.
-    /// The set holds these codes:
-    /// - `invalid_grant` (RFC 6749 §5.2), for an expired, revoked or already-consumed grant, which is what a password change produces;
-    /// - the OpenID Connect §3.1.2.6 codes that mean the end user must interact.
-    ///
-    /// The codes that name a client or deployment fault are absent from the set: `invalid_client`, `unauthorized_client`, `invalid_scope`,
-    /// `unsupported_grant_type` and `invalid_request`. A stored credential may be perfectly good when such a fault occurs. Dropping the credential would
-    /// make every user of a misconfigured client re-authenticate.
-    static final ImmutableSet<String> CREDENTIAL_DEAD_ERRORS =
-            ImmutableSet.of("invalid_grant", "login_required", "consent_required", "interaction_required", "account_selection_required");
-    // Backoff schedule for retrying a failed token request before escalating to PermanentFailure.
-    @VisibleForTesting
-    static final Duration TOKEN_RETRY_INITIAL_INTERVAL = Duration.ofSeconds(5);
+    /// How long a failed token request is retried before the state becomes [AuthState.PermanentFailure].
     @VisibleForTesting
     static final Duration TOKEN_RETRY_MAX_ELAPSED_TIME = Duration.ofMinutes(10);
-    /// RFC 6749's name for a refresh token, used as a grant type, a request parameter and an RFC 7009 token type hint.
-    static final String REFRESH_TOKEN = "refresh_token";
-    /// The routine statuses of the token and revocation requests. An authorisation server responds with a 400 when one user's grant has expired or been
-    /// revoked.
-    static final RoutineHttpStatuses ROUTINE_STATUSES = RoutineHttpStatuses.of(BAD_REQUEST_400);
-    private static final Duration TOKEN_RETRY_MAX_INTERVAL = Duration.ofMinutes(1);
-    private static final Pattern API_NAME_PATTERN = Pattern.compile("[A-Z][A-Za-z0-9]*");
 
     protected final Logger logger = LogManager.getLogger(getClass());
 
@@ -106,12 +84,13 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     /// [#executor], so the field can hold the single-threaded implementation.
     @GuardedBy("executor")
     private final ObservableValue<AuthState> authState = ObservableValue.simple(new AuthState.TransientFailure("Initialising"));
-    private final String varStoreKey;
+    private final String tokenKey;
+    private final String ownerHashKey;
     private final String tokenUrl;
     /// The authorisation server's revocation endpoint, or `null` when none is configured, in which case [#revoke()] only deletes the stored token.
     private final @Nullable String revocationUrl;
-    /// Whether a call of [#onNewAuthCode] follows this manager's start. A start with no stored token is then the beginning of a login, and the manager is
-    /// not dormant (see [#obtainAccessToken]).
+    /// Whether a call of [#onNewAuthCode] follows this manager's start. The start is then the beginning of a login (see [#obtainAccessToken]). A stored token
+    /// belongs to the previous login, and stays stored and unused until the exchange replaces it.
     private final boolean loginPending;
     private final HttpClientFactory httpClientFactory;
 
@@ -160,13 +139,14 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         this.executorProvider = checkNotNull(executorProvider);
         this.currentDateTimeProvider = checkNotNull(currentDateTimeProvider);
         this.varStore = checkNotNull(varStore);
-        this.apiName = checkApiName(apiName);
+        this.apiName = OAuth2Tokens.checkApiName(apiName);
         this.scope = checkNotNull(scope);
         this.tokenUrl = checkNotNull(tokenUrl);
         this.revocationUrl = checkNotNull(revocationUrl).orElse(null);
         this.loginPending = loginPending;
         this.httpClientFactory = checkNotNull(httpClientFactory);
-        varStoreKey = varStoreKey(apiName, clientId, scope);
+        tokenKey = OAuth2Tokens.tokenKey(apiName, clientId, scope);
+        ownerHashKey = OAuth2Tokens.ownerHashKey(apiName, tokenKey);
     }
 
     @Override
@@ -183,18 +163,22 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
                                                   outcome -> executor.tryExecute("revocationOutcome", () -> ifNotStopped(outcome)),
                                                   this::createRetryBackOff);
         }
-        varStore.readValueEncrypted(OauthAccessToken.class, varStoreKey)
-                .ifPresentOrElse(accessToken -> {
-                                     if (isExpired(accessToken)) {
-                                         executor.execute("refreshStoredToken", () -> refreshAccessToken(accessToken.refreshToken()));
-                                     } else {
-                                         executor.execute("useStoredToken", () -> {
-                                             setCurrentToken(accessToken);
-                                             scheduleTokenRefresh(accessToken);
-                                         });
-                                     }
-                                 },
-                                 this::obtainAccessToken);
+        if (loginPending) {
+            obtainAccessToken();
+        } else {
+            varStore.readValueEncrypted(OauthAccessToken.class, tokenKey)
+                    .ifPresentOrElse(accessToken -> {
+                                         if (isExpired(accessToken)) {
+                                             executor.execute("refreshStoredToken", () -> refreshAccessToken(accessToken.refreshToken()));
+                                         } else {
+                                             executor.execute("useStoredToken", () -> {
+                                                 setCurrentToken(accessToken);
+                                                 scheduleTokenRefresh(accessToken);
+                                             });
+                                         }
+                                     },
+                                     this::obtainAccessToken);
+        }
     }
 
     @Override
@@ -205,54 +189,7 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         Closeable.closeSafelyIfNotNull(logger, () -> shutdown(httpClient));
     }
 
-    /// Checks that `apiName` is in upper camel case and contains only ASCII letters and digits, as [#httpClientServiceName] requires.
-    ///
-    /// @return the given API name
-    /// @throws IllegalArgumentException if `apiName` does not meet these conditions
-    static String checkApiName(String apiName) {
-        checkArgument(API_NAME_PATTERN.matcher(apiName).matches(),
-                      "the API name must be in upper camel case and contain only ASCII letters and digits, but is '%s'",
-                      apiName);
-        return apiName;
-    }
-
-    /// The var-store key a manager for this API, client and scope keeps its token under, which [StoredGrantRevokerImpl] reads the token back from.
-    static String varStoreKey(String apiName, String clientId, String scope) {
-        return varStoreKeyPrefix(apiName) + clientId + varStoreKeySuffix(scope);
-    }
-
-    /// The start of the var-store key of every token kept for this API, whatever its client and scope.
-    static String varStoreKeyPrefix(String apiName) {
-        return apiName + "Oauth2Token_";
-    }
-
-    /// The end of the var-store key of every token kept for this scope, whatever its API and client.
-    static String varStoreKeySuffix(String scope) {
-        return "_" + scope;
-    }
-
-    /// The form of a refresh-token grant request (RFC 6749 §6), carrying `clientSecret` when the client is a confidential one.
-    static RequestBody refreshTokenGrant(String refreshToken, String clientId, Optional<String> clientSecret) {
-        var formBuilder = new FormBody.Builder()
-                .add("grant_type", REFRESH_TOKEN)
-                .add(REFRESH_TOKEN, refreshToken)
-                .add("client_id", clientId);
-        clientSecret.ifPresent(secret -> formBuilder.add("client_secret", secret));
-        return formBuilder.build();
-    }
-
-    /// The backoff for retrying a failed request to the authorisation server, giving up once `maxElapsedTime` has passed.
-    static BackOff retryBackOff(CurrentDateTimeProvider currentDateTimeProvider, Duration maxElapsedTime) {
-        // The backoff reads elapsed time through the injected clock (so tests drive it deterministically via ProgrammableClock), not the wall clock.
-        return new ExponentialBackOff.Builder()
-                .setInitialIntervalMillis(toIntExact(TOKEN_RETRY_INITIAL_INTERVAL.toMillis()))
-                .setMaxIntervalMillis(toIntExact(TOKEN_RETRY_MAX_INTERVAL.toMillis()))
-                .setMaxElapsedTimeMillis(toIntExact(maxElapsedTime.toMillis()))
-                .setNanoClock(currentDateTimeProvider)
-                .build();
-    }
-
-    /// Handles a start with no usable stored token:
+    /// Handles a start with no usable stored token, or with a login pending:
     /// - With no login pending, the manager stays dormant until a call of [#onNewAuthCode] supplies an auth code. The manager publishes
     ///   [AuthState.PermanentFailure], which means that the user has to re-authorise.
     /// - With a login pending, a call of [#onNewAuthCode] follows the start. The exchange then settles the state to [AuthState.Success] or a failure,
@@ -262,7 +199,7 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     /// Subclasses that obtain a token by themselves override this.
     protected void obtainAccessToken() {
         if (loginPending) {
-            logger.info("[{}] No valid access token, login pending", apiName);
+            logger.info("[{}] Login pending", apiName);
             publishAuthState(new AuthState.TransientFailure("awaiting login"));
         } else {
             logger.info("[{}] No valid access token, awaiting login authCode ", apiName);
@@ -273,14 +210,7 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     /// Creates the HTTP client that sends the token and revocation requests. Overridden in tests to inject a deterministic fake.
     @VisibleForTesting
     OkHttpClient createHttpClient() {
-        return httpClientFactory.newClient(httpClientServiceName(apiName));
-    }
-
-    /// @param apiName an API name that [#checkApiName] accepts
-    /// @return the [HttpClientFactory] service name of the OAuth 2 HTTP clients for the API `apiName`: `apiName` in snake case followed by `_oauth2`, such as
-    ///         `google_calendar_oauth2` for `GoogleCalendar`
-    static String httpClientServiceName(String apiName) {
-        return CaseFormat.UPPER_CAMEL.to(CaseFormat.LOWER_UNDERSCORE, apiName) + "_oauth2";
+        return httpClientFactory.newClient(OAuth2Tokens.httpClientServiceName(apiName));
     }
 
     @Override
@@ -314,29 +244,15 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         executor.execute("publishAuthState", () -> authState.accept(newAuthState));
     }
 
-    /// @param query must consist of one or more `name=value` pairs, separated by `&`
-    /// @return a map with one entry per distinct parameter name in `query`, in the order in which the names first appear:
-    /// - the key is the URL-decoded name of the parameter;
-    /// - the value is the URL-decoded value of the last parameter with that name.
-    public static Map<String, String> splitQuery(String query) {
-        var queryValuesByKey = new LinkedHashMap<String, String>();
-        for (String pair : query.split("&")) {
-            int idx = pair.indexOf('=');
-            queryValuesByKey.put(URLDecoder.decode(pair.substring(0, idx), US_ASCII),
-                                 URLDecoder.decode(pair.substring(idx + 1), US_ASCII));
-        }
-        return queryValuesByKey;
-    }
-
     @Override
     public void onNewAuthCode(String authCode, String redirectUri, Optional<String> codeVerifier) {
         logger.info("[{}] auth code received, PKCE code verifier present: {}", apiName, codeVerifier.isPresent());
         var formBuilder = new FormBody.Builder()
-                .add("grant_type", "authorization_code")
+                .add(GRANT_TYPE_PARAM, "authorization_code")
                 .add("code", authCode)
                 .add("redirect_uri", redirectUri)
-                .add("client_id", clientId);
-        clientSecret.ifPresent(secret -> formBuilder.add("client_secret", secret));
+                .add(CLIENT_ID_PARAM, clientId);
+        clientSecret.ifPresent(secret -> formBuilder.add(CLIENT_SECRET_PARAM, secret));
         codeVerifier.ifPresent(verifier -> formBuilder.add("code_verifier", verifier));
         RequestBody formBody = formBuilder.build();
         if (!executor.tryExecute("exchangeAuthCode", () -> requestToken(formBody, null))) {
@@ -360,6 +276,22 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     }
 
     @Override
+    public void identifyResourceOwner(String accessToken, String resourceOwnerId) {
+        checkNotNull(accessToken);
+        checkNotNull(resourceOwnerId);
+        // A blank id would give unrelated accounts equal hashes.
+        checkArgument(!resourceOwnerId.isBlank(), "resourceOwnerId must not be blank");
+        whenStartedAndNotLifecycling(() -> executor.execute("identifyResourceOwner", () -> {
+            if (currentToken != null && currentToken.accessToken().equals(accessToken)) {
+                String ownerHash = Hashing.sha256().hashString(resourceOwnerId, UTF_8).toString();
+                if (varStore.readValue(String.class, ownerHashKey).filter(ownerHash::equals).isEmpty()) {
+                    varStore.saveValue(ownerHashKey, ownerHash);
+                }
+            }
+        }));
+    }
+
+    @Override
     public CompletableFuture<Void> revoke() {
         return executeWhileStarted(() -> executor.submit(this::dropCredentialForRevocation)
                                                  .thenCompose(dropped -> requestRevocation(dropped.storedRefreshToken())
@@ -374,7 +306,7 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         inFlightRefreshToken = tokenRequestInFlight ? refreshTokenInFlight : null;
         String storedRefreshToken;
         try {
-            storedRefreshToken = varStore.readValueEncrypted(OauthAccessToken.class, varStoreKey).map(OauthAccessToken::refreshToken).orElse(null);
+            storedRefreshToken = varStore.readValueEncrypted(OauthAccessToken.class, tokenKey).map(OauthAccessToken::refreshToken).orElse(null);
         } finally {
             invalidateCredential("revoked");
         }
@@ -382,7 +314,7 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         return new DroppedCredential(storedRefreshToken, refreshTokenInFlight);
     }
 
-    /// Asks the authorisation server to revoke the grant behind `refreshToken`, retrying a transient failure until the retry budget is spent.
+    /// Sends the authorisation server a request to end the grant behind `refreshToken`, retrying a transient failure until the retry budget is spent.
     ///
     /// @param refreshToken the refresh token to revoke, or `null` when there is none, in which case nothing is sent
     /// @return completes once the grant has ended; fails when the authorisation server refused or could not be reached
@@ -390,18 +322,22 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         return refreshToken == null || grantRevocation == null
                ? completedFuture(null)
                : grantRevocation.revoke(refreshToken).thenAccept(result -> {
-                   if (result != StoredGrantRevoker.Result.ENDED) {
+                   boolean ended = switch (result) {
+                       case ENDED -> true;
+                       case LEFT_SHARED, REFUSED, UNREACHABLE -> false;
+                   };
+                   if (!ended) {
                        throw new RuntimeException(apiName + ": the authorisation server did not end the grant: " + result);
                    }
                });
     }
 
     private BackOff createRetryBackOff() {
-        return retryBackOff(currentDateTimeProvider, TOKEN_RETRY_MAX_ELAPSED_TIME);
+        return OAuth2Tokens.createRetryBackOff(currentDateTimeProvider, TOKEN_RETRY_MAX_ELAPSED_TIME);
     }
 
     private void refreshAccessToken(String refreshToken) {
-        requestToken(refreshTokenGrant(refreshToken, clientId, clientSecret), refreshToken);
+        requestToken(OAuth2Tokens.buildRefreshTokenGrant(refreshToken, clientId, clientSecret.orElse(null)), refreshToken);
     }
 
     /// Sends a token request and handles its answer on [#executor]. Runs on [#executor].
@@ -457,7 +393,7 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     /// Handles a completed token request on [#executor]:
     /// - a successful response goes to [#handleSuccessResponse];
     /// - an OAuth error goes to [#handleErrorResponse];
-    /// - a transport error, or an exception thrown while processing the response, goes to [#retryTokenRequestOrGiveUp].
+    /// - a transport error goes to [#retryTokenRequestOrGiveUp].
     ///
     /// @param responseEither the parsed token response, or `null` when the request failed in transport (then `throwable` is set)
     /// @param throwable      the transport failure, or `null` when the request produced a `responseEither`
@@ -477,26 +413,66 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
             }
             return;
         }
-        Throwable failure = throwable;
-        if (failure == null) {
-            try {
-                assert responseEither != null;
-                responseEither.accept(successResponse -> handleSuccessResponse(requestTime, successResponse, fallbackRefreshToken),
-                                      errorResponse -> handleErrorResponse(formBody, fallbackRefreshToken, errorResponse));
-                return;
-            } catch (RuntimeException e) {
-                failure = e;
-            }
+        if (throwable == null) {
+            assert responseEither != null;
+            responseEither.accept(successResponse -> handleSuccessResponse(requestTime, formBody, fallbackRefreshToken, successResponse),
+                                  errorResponse -> handleErrorResponse(formBody, fallbackRefreshToken, errorResponse));
+        } else {
+            logger.info("[{}] failed to obtain token", apiName, throwable);
+            retryTokenRequestOrGiveUp(formBody, fallbackRefreshToken, humanReadableMessage(throwable));
         }
-        logger.info("[{}] failed to obtain token", apiName, failure);
-        retryTokenRequestOrGiveUp(formBody, fallbackRefreshToken, humanReadableMessage(failure));
     }
 
-    private void handleSuccessResponse(Instant requestTime, OauthAccessTokenResponse response, @Nullable String fallbackRefreshToken) {
+    /// Handles an [OauthAccessTokenResponse] on [#executor]. A response from which no token can be made goes to [#retryTokenRequestOrGiveUp]. If the token
+    /// cannot be stored, the request is not sent again, because the authorisation server may already have consumed the credential that the request carried.
+    ///
+    /// @param fallbackRefreshToken the refresh token that the request carried, or `null` when the request was an initial authorisation-code exchange
+    private void handleSuccessResponse(Instant requestTime,
+                                       RequestBody formBody,
+                                       @Nullable String fallbackRefreshToken,
+                                       OauthAccessTokenResponse response) {
         logger.info("[{}] token received", apiName);
-        validateTokenType(response);
-        OauthAccessToken token = responseToToken(requestTime, response, fallbackRefreshToken);
-        varStore.saveValueEncrypted(varStoreKey, token);
+        OauthAccessToken token;
+        try {
+            validateTokenType(response);
+            token = responseToToken(requestTime, response, fallbackRefreshToken);
+        } catch (RuntimeException e) {
+            logger.info("[{}] unusable token response", apiName, e);
+            retryTokenRequestOrGiveUp(formBody, fallbackRefreshToken, humanReadableMessage(e));
+            return;
+        }
+        if (fallbackRefreshToken == null) {
+            storeTokenOfNewLogin(token);
+            useToken(token);
+        } else {
+            // If the save fails, the manager keeps working with the new token, and the next refresh saves again. The authorisation server may already have
+            // revoked the stored token.
+            useToken(token);
+            varStore.saveValueEncrypted(tokenKey, token);
+        }
+    }
+
+    /// Stores the token of a new login in place of the token of the previous login. If the store fails, the token and the hash of the previous login stay
+    /// stored, and the state becomes [AuthState.PermanentFailure]. Using a token that is not stored would let [#identifyResourceOwner] store the hash of the
+    /// new account beside the token of the previous account.
+    private void storeTokenOfNewLogin(OauthAccessToken token) {
+        boolean stored = false;
+        try {
+            varStore.update(transaction -> {
+                transaction.saveValueEncrypted(tokenKey, token);
+                // Another account may have granted the new token, so the new token must never be stored beside the hash of the previous account.
+                transaction.clearValue(ownerHashKey);
+            });
+            stored = true;
+        } finally {
+            if (!stored) {
+                stopRequestingToken();
+                publishAuthState(new AuthState.PermanentFailure("the new login could not be stored"));
+            }
+        }
+    }
+
+    private void useToken(OauthAccessToken token) {
         setCurrentToken(token);
         retryingTokenRequest = false;
         scheduleTokenRefresh(token);
@@ -535,7 +511,8 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     }
 
     /// Handles an [OauthErrorResponse] on [#executor]:
-    /// - a [#CREDENTIAL_DEAD_ERRORS] code means the credential itself is dead, and the credential is dropped immediately;
+    /// - a code in [OAuth2Tokens#CREDENTIAL_DEAD_ERRORS] means the credential that the request carried is dead, and that credential is dropped immediately. If
+    ///   an auth code is rejected before this manager has published any token, a token stored by an earlier login may still be valid, and stays stored;
     /// - every other error, such as `temporarily_unavailable` or a client misconfiguration such as `invalid_client`, is treated like a transport failure.
     ///   The request is retried with backoff and escalated to [AuthState.PermanentFailure] once the retry budget is exhausted.
     ///
@@ -546,24 +523,36 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
     private void handleErrorResponse(RequestBody formBody, @Nullable String fallbackRefreshToken, OauthErrorResponse errorResponse) {
         String description = errorResponse.errorDescription().orElse(errorResponse.error());
         logger.info("[{}] token request failed: {} ({})", apiName, errorResponse.error(), description);
-        if (CREDENTIAL_DEAD_ERRORS.contains(errorResponse.error())) {
-            invalidateCredential(description);
-        } else {
+        if (!CREDENTIAL_DEAD_ERRORS.contains(errorResponse.error())) {
             retryTokenRequestOrGiveUp(formBody, fallbackRefreshToken, description);
+        } else if (fallbackRefreshToken == null && currentToken == null) {
+            stopRequestingToken();
+            publishAuthState(new AuthState.PermanentFailure(description));
+        } else {
+            invalidateCredential(description);
         }
     }
 
     /// Marks the credential permanently unusable on [#executor], in these steps:
     /// 1. cancels any pending scheduled retry or refresh, and ends the retry streak;
-    /// 2. drops the token in memory and in the [VarStore], so that no scheduled request resurrects the dead credential and a later re-authentication starts
-    ///    clean;
-    /// 3. escalates to [AuthState.PermanentFailure].
+    /// 2. drops the token in memory, so that no scheduled request resurrects the dead credential;
+    /// 3. escalates to [AuthState.PermanentFailure];
+    /// 4. deletes the token from the [VarStore], so that a later re-authentication starts clean, and deletes the hash that [#identifyResourceOwner] stored.
+    ///    This step comes last, because a failing store must not hide the [AuthState.PermanentFailure].
     private void invalidateCredential(String reason) {
+        stopRequestingToken();
+        currentToken = null;
+        publishAuthState(new AuthState.PermanentFailure(reason));
+        varStore.update(transaction -> {
+            transaction.clearValue(tokenKey);
+            transaction.clearValue(ownerHashKey);
+        });
+    }
+
+    /// Cancels any pending scheduled retry or refresh, and ends the retry streak.
+    private void stopRequestingToken() {
         cancelPendingTokenRequest();
         retryingTokenRequest = false;
-        currentToken = null;
-        varStore.clearValue(varStoreKey);
-        publishAuthState(new AuthState.PermanentFailure(reason));
     }
 
     private OauthAccessToken responseToToken(Instant currentTime, OauthAccessTokenResponse response, @Nullable String fallbackRefreshToken) {

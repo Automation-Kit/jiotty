@@ -42,6 +42,7 @@ import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.OR
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.ORDER_BY_START_TIME;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.PAGE_TOKEN_PARAM;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.SHOW_DELETED_PARAM;
+import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.SHOW_HIDDEN_PARAM;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.SINGLE_EVENTS_PARAM;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.SYNC_TOKEN_PARAM;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarApi.TIME_MAX_PARAM;
@@ -86,12 +87,14 @@ class GoogleCalendarApiTest {
                 first -> {
                     assertThat(first.url().encodedPath()).isEqualTo("/calendar/v3/users/me/calendarList");
                     assertThat(first.url().queryParameter(SHOW_DELETED_PARAM)).isEqualTo("true");
+                    assertThat(first.url().queryParameter(SHOW_HIDDEN_PARAM)).isEqualTo("true");
                     assertThat(first.url().queryParameter(SYNC_TOKEN_PARAM)).isNull();
                     assertThat(first.header(AUTHORIZATION)).isEqualTo(BEARER_PREFIX + ACCESS_TOKEN);
                 },
                 second -> {
                     assertThat(second.url().queryParameter(PAGE_TOKEN_PARAM)).isEqualTo("page-2");
                     assertThat(second.url().queryParameter(SHOW_DELETED_PARAM)).isEqualTo("true");
+                    assertThat(second.url().queryParameter(SHOW_HIDDEN_PARAM)).isEqualTo("true");
                 });
     }
 

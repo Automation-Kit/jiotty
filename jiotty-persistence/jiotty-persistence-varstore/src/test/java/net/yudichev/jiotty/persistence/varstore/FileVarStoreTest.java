@@ -15,13 +15,19 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static java.nio.file.Files.writeString;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.asUnchecked;
+import static net.yudichev.jiotty.common.security.EnvelopeEncryption.ENVELOPE_PREFIX;
+import static net.yudichev.jiotty.persistence.varstore.VarStoreUpdateAssertions.assertAConcurrentSaveWaitsForTheUpdate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -189,12 +195,92 @@ class FileVarStoreTest {
     }
 
     @Test
-    void readValueEncryptedThrowsWhenEncryptionNotConfigured(@TempDir Path tempDir) {
+    void encryptedMethodsThrowWhenEncryptionNotConfigured(@TempDir Path tempDir) {
         VarStore varStore = new FileVarStore(tempDir.resolve("data.json"), true, Optional.empty());
 
+        assertThatThrownBy(() -> varStore.saveValueEncrypted("any", "value"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("not configured with encryption");
         assertThatThrownBy(() -> varStore.readValueEncrypted(String.class, "any"))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("not configured with encryption");
         verifyNoInteractions(encryption);
+    }
+
+    static Stream<Arguments> updateMakesEveryChange() {
+        return Stream.of(arguments(named("the unscoped store", (UnaryOperator<VarStore>) store -> store), "token"),
+                         arguments(named("a user's view", (UnaryOperator<VarStore>) store -> store.forUser("alice")), "alice.token"));
+    }
+
+    /// @param tokenKey the key under which the file holds the value that the update saves under `token`
+    @ParameterizedTest
+    @MethodSource
+    void updateMakesEveryChange(UnaryOperator<VarStore> scope, String tokenKey, @TempDir Path tempDir) {
+        when(encryption.encrypt(VarStoreAad.of("", tokenKey), "\"secret\"")).thenReturn("ENC1$cipher");
+        when(encryption.decrypt(VarStoreAad.of("", tokenKey), "ENC1$cipher")).thenReturn("\"secret\"");
+        VarStore store = scope.apply(new FileVarStore(tempDir.resolve("data.json"), false, Optional.of(encryption)));
+        store.saveValue("owner", "alice");
+
+        store.update(writer -> {
+            writer.saveValue("colour", "red");
+            writer.saveValueEncrypted("token", "secret");
+            writer.clearValue("owner");
+        });
+
+        assertThat(store.readValue(String.class, "colour")).contains("red");
+        assertThat(store.readValueEncrypted(String.class, "token")).contains("secret");
+        assertThat(store.readValue(String.class, "owner")).isEmpty();
+    }
+
+    static Stream<Arguments> updateThatFails_changesNothing() {
+        return Stream.of(arguments(named("the changes throw", (Consumer<VarStoreWriter>) _ -> {
+                             throw new IllegalStateException("rejected");
+                         })),
+                         arguments(named("encryption is not configured",
+                                         (Consumer<VarStoreWriter>) writer -> writer.saveValueEncrypted("token", "secret"))));
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void updateThatFails_changesNothing(Consumer<VarStoreWriter> failingChange, @TempDir Path tempDir) {
+        VarStore varStore = new FileVarStore(tempDir.resolve("data.json"), true, Optional.empty());
+        varStore.saveValue("owner", "alice");
+
+        assertThatThrownBy(() -> varStore.update(writer -> {
+            writer.saveValue("colour", "red");
+            writer.clearValue("owner");
+            failingChange.accept(writer);
+        })).isInstanceOf(IllegalStateException.class);
+
+        assertThat(varStore.keysStartingWith("")).containsExactly("owner");
+    }
+
+    @Test
+    void aConcurrentSaveWaitsForAnUpdate(@TempDir Path tempDir) {
+        when(encryption.encrypt(any(), any())).thenAnswer(invocation -> ENVELOPE_PREFIX + invocation.getArgument(1));
+        when(encryption.decrypt(any(), any())).thenAnswer(invocation -> invocation.<String>getArgument(1).substring(ENVELOPE_PREFIX.length()));
+
+        assertAConcurrentSaveWaitsForTheUpdate(new FileVarStore(tempDir.resolve("data.json"), true, Optional.of(encryption)));
+    }
+
+    @Test
+    void clearValueRemovesTheValueAlone(@TempDir Path tempDir) {
+        VarStore varStore = new FileVarStore(tempDir.resolve("data.json"), true, Optional.empty());
+        varStore.saveValue("owner", "alice");
+        varStore.saveValue("colour", "red");
+
+        varStore.clearValue("owner");
+
+        assertThat(varStore.keysStartingWith("")).containsExactly("colour");
+    }
+
+    @Test
+    void updateOfAnUnscopedKeyWithADotIsRefusedByAMultiUserStore(@TempDir Path tempDir) {
+        VarStore varStore = new FileVarStore(tempDir.resolve("data.json"), false, Optional.empty());
+        varStore.forUser("alice").saveValue("colour", "red");
+
+        assertThatThrownBy(() -> varStore.update(writer -> writer.clearValue("alice.colour"))).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(varStore.forUser("alice").readValue(String.class, "colour")).contains("red");
     }
 }

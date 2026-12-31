@@ -54,7 +54,7 @@ class LocalLoginOAuth2TokenManagerTest {
 
     @BeforeEach
     void setUp() {
-        when(httpClientFactory.newClient(OAuth2TokenManagerImpl.httpClientServiceName(API_NAME))).thenReturn(httpClient);
+        when(httpClientFactory.newClient(OAuth2Tokens.httpClientServiceName(API_NAME))).thenReturn(httpClient);
     }
 
     @AfterEach

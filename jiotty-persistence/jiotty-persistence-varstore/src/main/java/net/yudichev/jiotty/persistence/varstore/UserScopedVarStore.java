@@ -5,6 +5,7 @@ import com.google.common.reflect.TypeToken;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -12,7 +13,7 @@ final class UserScopedVarStore implements VarStore {
     private final PrefixClearableVarStore delegate;
     private final String keyPrefix;
 
-    UserScopedVarStore(PrefixClearableVarStore delegate, String keyPrefix) {
+    public UserScopedVarStore(PrefixClearableVarStore delegate, String keyPrefix) {
         this.delegate = checkNotNull(delegate, "delegate");
         this.keyPrefix = checkNotNull(keyPrefix, "keyPrefix");
     }
@@ -30,6 +31,11 @@ final class UserScopedVarStore implements VarStore {
     @Override
     public void clearValue(String key) {
         delegate.clearValue(keyPrefix + key);
+    }
+
+    @Override
+    public void update(Consumer<? super VarStoreTransaction> updater) {
+        delegate.update(transaction -> updater.accept(new KeyMappingVarStoreTransaction(transaction, key -> keyPrefix + key)));
     }
 
     @Override

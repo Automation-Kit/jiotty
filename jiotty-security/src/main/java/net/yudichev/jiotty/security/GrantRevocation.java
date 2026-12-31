@@ -19,7 +19,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.time.Duration;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -30,10 +29,10 @@ import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.huma
 import static net.yudichev.jiotty.common.rest.HttpStatuses.TOO_MANY_REQUESTS_429;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isClientError;
 import static net.yudichev.jiotty.common.rest.HttpStatuses.isServerError;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.CREDENTIAL_DEAD_ERRORS;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.REFRESH_TOKEN;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.ROUTINE_STATUSES;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.refreshTokenGrant;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CREDENTIAL_DEAD_ERRORS;
+import static net.yudichev.jiotty.security.OAuth2Tokens.REFRESH_TOKEN;
+import static net.yudichev.jiotty.security.OAuth2Tokens.ROUTINE_STATUSES;
+import static net.yudichev.jiotty.security.OAuth2Tokens.buildRefreshTokenGrant;
 
 /// Ends a grant at its authorisation server, given the grant's refresh token, retrying a transient failure until the retry budget is spent; an answer is read
 /// only as far as the outcome needs, so no token reaches a log line.
@@ -125,7 +124,7 @@ final class GrantRevocation {
                                                                                      .build())
                                                          .build();
             case Method.Rotation rotation -> requestBuilder.url(rotation.tokenUrl())
-                                                           .post(refreshTokenGrant(refreshToken, rotation.clientId(), rotation.clientSecret()))
+                                                           .post(buildRefreshTokenGrant(refreshToken, rotation.clientId(), rotation.clientSecret()))
                                                            .build();
         };
     }
@@ -206,11 +205,14 @@ final class GrantRevocation {
 
         /// For an authorisation server with no revocation endpoint and single-use refresh tokens. Refreshes [#ROTATIONS] times and discards each
         /// response, which spends the stored refresh token and leaves the last issued refresh token held by no one.
-        record Rotation(String tokenUrl, String clientId, Optional<String> clientSecret) implements Method {
+        ///
+        /// @param tokenUrl     the token endpoint, at which the refresh token is spent
+        /// @param clientId     the client to which the grant was given
+        /// @param clientSecret the secret of a confidential client, or `null` for a public client, which has no secret
+        record Rotation(String tokenUrl, String clientId, @Nullable String clientSecret) implements Method {
             public Rotation {
                 checkNotNull(tokenUrl);
                 checkNotNull(clientId);
-                checkNotNull(clientSecret);
             }
         }
     }

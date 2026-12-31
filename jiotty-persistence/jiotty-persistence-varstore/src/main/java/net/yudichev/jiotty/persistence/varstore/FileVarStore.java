@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static net.yudichev.jiotty.persistence.varstore.Bindings.SingleUser;
@@ -38,6 +39,11 @@ public final class FileVarStore implements VarStore {
     @Override
     public void clearValue(String key) {
         delegate.clearValue(unscopedKey(key));
+    }
+
+    @Override
+    public void update(Consumer<? super VarStoreTransaction> updater) {
+        delegate.update(transaction -> updater.accept(new KeyMappingVarStoreTransaction(transaction, this::unscopedKey)));
     }
 
     @Override

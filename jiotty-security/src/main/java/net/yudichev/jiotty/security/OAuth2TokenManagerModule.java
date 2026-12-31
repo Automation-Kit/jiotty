@@ -11,6 +11,7 @@ import net.yudichev.jiotty.common.inject.BaseModuleBuilder;
 import net.yudichev.jiotty.common.inject.BindingSpec;
 import net.yudichev.jiotty.common.inject.ExposedKeyModule;
 import net.yudichev.jiotty.common.inject.SpecifiedAnnotation;
+import net.yudichev.jiotty.common.security.AuthState;
 import net.yudichev.jiotty.persistence.varstore.VarStore;
 import org.jspecify.annotations.Nullable;
 
@@ -222,9 +223,10 @@ public final class OAuth2TokenManagerModule extends BaseExposedKeyModule<OAuth2T
             return this;
         }
 
-        /// Declares that a login is in flight at construction time: the owner holds an auth code it supplies via [OAuth2TokenManager#onNewAuthCode] as part
-        /// of its own startup. With this resolving to `true` and no stored token, the manager reports a transient "awaiting login" auth state until the code
-        /// exchange settles, in place of the permanent not-authenticated failure. Defaults to `false`.
+        /// Sets whether the manager is started as part of a login. If `loginPendingSpec` resolves to `true`, an auth code must be supplied through
+        /// [OAuth2TokenManager#onNewAuthCode] once the manager has started. The manager then reports a transient "awaiting login" [AuthState] until the code
+        /// exchange settles. A token stored by an earlier login stays unused, and the exchange replaces that token. If the exchange fails, or if the new
+        /// token cannot be stored, the token of the earlier login stays stored. The setting defaults to `false`.
         public Builder withLoginPending(BindingSpec<Boolean> loginPendingSpec) {
             this.loginPendingSpec = checkNotNull(loginPendingSpec);
             return this;

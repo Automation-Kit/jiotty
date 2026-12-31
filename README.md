@@ -334,9 +334,8 @@ interface — you then get `Command` metadata, `RetryingAppliance` and the appli
 - **JUnit 5 + AssertJ + Mockito** are the house test stack, managed by `jiotty-parent`.
 - **Real backends, in-process**: WireMock for HTTP connectors, embedded PostgreSQL for the persistence modules, and an
   in-JVM Moquette broker for MQTT — no Docker required to run the build.
-- **Test jars**: eleven modules publish `test-jar` artifacts that carry fakes and fixtures, such as
-  `FakeFirebaseAuthConnector`, for your own tests to depend on. Among them are `jiotty-common`, `jiotty-user`,
-  `jiotty-connector-firebase` and `jiotty-connector-mqtt`, and the persistence and admin-alerts modules.
+- **Test jars**: twelve modules publish `test-jar` artifacts that carry fakes and fixtures, such as `FakeFirebaseAuthConnector`, for your own tests to depend
+  on. Among them are `jiotty-common`, `jiotty-user`, `jiotty-connector-firebase` and `jiotty-connector-mqtt`, and the persistence and admin-alerts modules.
 - Several connectors include a `*LocalRunner` in their test sources — small interactive `main`s that drive a real device
   or API from the console. They double as worked examples.
 

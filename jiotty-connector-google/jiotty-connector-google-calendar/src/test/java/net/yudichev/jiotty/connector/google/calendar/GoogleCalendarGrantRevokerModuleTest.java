@@ -19,18 +19,19 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.annotation.Annotation;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static net.yudichev.jiotty.common.inject.GuiceUtil.uniqueAnnotation;
 import static net.yudichev.jiotty.common.inject.SpecifiedAnnotation.forAnnotation;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarModule.BASE_API_NAME;
 import static net.yudichev.jiotty.connector.google.calendar.GoogleCalendarModule.SCOPE;
-import static net.yudichev.jiotty.security.OAuth2TokenManager.storedTokenKey;
+import static net.yudichev.jiotty.security.StoredTokenKeys.tokenKey;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class GoogleCalendarGrantRevokerModuleTest {
     private static final String CLIENT_ID = "123-abc.apps.googleusercontent.com";
-    private static final String UNREADABLE_TOKEN = "not-an-encrypted-token";
+    private static final String UNREADABLE_TOKEN = "not-a-token";
     private final ProgrammableClock clock = new ProgrammableClock();
     private final StartedLifecycleComponents startedComponents = new StartedLifecycleComponents();
 
@@ -64,11 +65,11 @@ class GoogleCalendarGrantRevokerModuleTest {
         }, HttpClientFactoryModule.builder().build(), module);
         startedComponents.startAll(injector);
         var varStore = new InMemoryVarStore();
-        String otherScopeKey = storedTokenKey(BASE_API_NAME, CLIENT_ID, GoogleCalendarScopes.EVENTS_READONLY);
-        varStore.saveValue(storedTokenKey(BASE_API_NAME, CLIENT_ID, SCOPE), UNREADABLE_TOKEN);
-        varStore.saveValue(otherScopeKey, UNREADABLE_TOKEN);
+        String otherScopeKey = tokenKey(BASE_API_NAME, CLIENT_ID, GoogleCalendarScopes.EVENTS_READONLY);
+        varStore.saveValueEncrypted(tokenKey(BASE_API_NAME, CLIENT_ID, SCOPE), UNREADABLE_TOKEN);
+        varStore.saveValueEncrypted(otherScopeKey, UNREADABLE_TOKEN);
 
-        CompletableFuture<StoredGrantRevoker.Result> revocation = injector.getInstance(module.getExposedKey()).revoke(varStore);
+        CompletableFuture<List<StoredGrantRevoker.Result>> revocation = injector.getInstance(module.getExposedKey()).revoke(varStore);
         clock.tick();
 
         assertThat(revocation).isCompletedExceptionally();

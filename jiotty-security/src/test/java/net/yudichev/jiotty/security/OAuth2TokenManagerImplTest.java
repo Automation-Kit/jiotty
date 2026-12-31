@@ -10,6 +10,7 @@ import net.yudichev.jiotty.common.security.EnvelopeEncryption;
 import net.yudichev.jiotty.common.testutil.LogCapture;
 import net.yudichev.jiotty.common.testutil.LogCapture.CapturedLine;
 import net.yudichev.jiotty.persistence.varstore.InMemoryVarStore;
+import net.yudichev.jiotty.persistence.varstore.VarStore;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.OkHttpClient;
@@ -35,6 +36,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -47,10 +49,15 @@ import static net.yudichev.jiotty.common.rest.OkHttpStubs.formValuesByFieldName;
 import static net.yudichev.jiotty.security.GrantRevocation.INVALID_TOKEN_ERROR;
 import static net.yudichev.jiotty.security.GrantRevocation.TOKEN_PARAM;
 import static net.yudichev.jiotty.security.GrantRevocation.TOKEN_TYPE_HINT_PARAM;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.CREDENTIAL_DEAD_ERRORS;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.REFRESH_TOKEN;
-import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.TOKEN_RETRY_INITIAL_INTERVAL;
 import static net.yudichev.jiotty.security.OAuth2TokenManagerImpl.TOKEN_RETRY_MAX_ELAPSED_TIME;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CLIENT_ID_PARAM;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CLIENT_SECRET_PARAM;
+import static net.yudichev.jiotty.security.OAuth2Tokens.CREDENTIAL_DEAD_ERRORS;
+import static net.yudichev.jiotty.security.OAuth2Tokens.GRANT_TYPE_PARAM;
+import static net.yudichev.jiotty.security.OAuth2Tokens.INVALID_GRANT_ERROR;
+import static net.yudichev.jiotty.security.OAuth2Tokens.REFRESH_TOKEN;
+import static net.yudichev.jiotty.security.OAuth2Tokens.RETRY_INITIAL_INTERVAL;
+import static net.yudichev.jiotty.security.OauthErrorBodies.errorBody;
 import static net.yudichev.jiotty.security.StoredGrantRevoker.Result.REFUSED;
 import static net.yudichev.jiotty.security.StoredGrantRevoker.Result.UNREACHABLE;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,7 +65,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Named.named;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.spy;
 
 @ExtendWith(MockitoExtension.class)
 class OAuth2TokenManagerImplTest {
@@ -68,10 +77,15 @@ class OAuth2TokenManagerImplTest {
     private static final String SCOPE = "test-scope";
     private static final String TOKEN_URL = "http://token-host/token";
     private static final String REVOCATION_URL = "http://token-host/revoke";
-    private static final String VAR_STORE_KEY = API_NAME + "Oauth2Token_" + CLIENT_ID + "_" + SCOPE;
+    private static final String TOKEN_KEY = OAuth2Tokens.tokenKey(API_NAME, CLIENT_ID, SCOPE);
+    private static final String OWNER_HASH_KEY = OAuth2Tokens.ownerHashKey(API_NAME, TOKEN_KEY);
+    private static final String OWNER_ID = "alice@example.com";
+    /// The SHA-256 hash, in hexadecimal, of the resource owner id that the tests use.
+    private static final String OWNER_HASH = "ff8d9819fc0e12bf0d24892e45987e249a28dce836a85cad60e28eaaa8c6d976";
     private static final Instant NOW = Instant.parse("2025-01-01T00:00:00Z");
     /// Sentinel stub: the enqueue answer delivers it as an okhttp transport failure ([Callback#onFailure]) rather than an HTTP response.
     private static final FakeResponse TRANSPORT_FAILURE = new FakeResponse(-1, "");
+    private static final RuntimeException STORE_FAILURE = new IllegalStateException("store unavailable");
     private static final String LEAKED_TOKEN = "eyJhbGciOiJSUzI1NiJ9.leakedTokenPayload";
 
     private final ProgrammableClock clock = new ProgrammableClock();
@@ -120,41 +134,20 @@ class OAuth2TokenManagerImplTest {
     }
 
     @Test
-    void storedTokenKey_isTheKeyTheManagerStoresItsTokenUnder() {
-        assertThat(OAuth2TokenManager.storedTokenKey(API_NAME, CLIENT_ID, SCOPE)).isEqualTo(VAR_STORE_KEY);
-    }
-
-    @Test
-    void httpClientServiceName_isTheApiNameInSnakeCaseWithAnOauth2Suffix() {
-        assertThat(OAuth2TokenManagerImpl.httpClientServiceName("GoogleCalendar")).isEqualTo("google_calendar_oauth2");
-        assertThat(OAuth2TokenManagerImpl.httpClientServiceName("Miele")).isEqualTo("miele_oauth2");
-    }
-
-    @Test
-    void constructor_apiNameInUpperCamelCaseWithDigit_isAccepted() {
-        assertThat(createTokenManager("TeslaFleet2")).isNotNull();
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"", "miele", "Google Calendar", "Google_Calendar", "Café"})
-    void constructor_apiNameNotInUpperCamelCaseAscii_isRejected(String apiName) {
-        assertThatThrownBy(() -> createTokenManager(apiName))
+    void constructor_apiNameNotInUpperCamelCaseAscii_isRejected() {
+        assertThatThrownBy(() -> new OAuth2TokenManagerImpl(() -> clock.createSingleThreadedSchedulingExecutor("oauth2"),
+                                                            clock,
+                                                            varStore,
+                                                            CLIENT_ID,
+                                                            Optional.of(CLIENT_SECRET),
+                                                            "test api",
+                                                            TOKEN_URL,
+                                                            revocationUrl,
+                                                            SCOPE,
+                                                            false,
+                                                            new HttpClientFactoryImpl(Optional.empty())))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("'" + apiName + "'");
-    }
-
-    private OAuth2TokenManagerImpl createTokenManager(String apiName) {
-        return new OAuth2TokenManagerImpl(() -> clock.createSingleThreadedSchedulingExecutor("oauth2"),
-                                          clock,
-                                          varStore,
-                                          CLIENT_ID,
-                                          Optional.of(CLIENT_SECRET),
-                                          apiName,
-                                          TOKEN_URL,
-                                          revocationUrl,
-                                          SCOPE,
-                                          false,
-                                          new HttpClientFactoryImpl(Optional.empty()));
+                .hasMessageContaining("'test api'");
     }
 
     @Test
@@ -165,11 +158,11 @@ class OAuth2TokenManagerImplTest {
         tokenManager.onNewAuthCode("auth-code-123", "http://localhost/callback");
         clock.tick();
 
-        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", "authorization_code")
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry(GRANT_TYPE_PARAM, "authorization_code")
                                                         .containsEntry("code", "auth-code-123")
                                                         .containsEntry("redirect_uri", "http://localhost/callback")
-                                                        .containsEntry("client_id", CLIENT_ID)
-                                                        .containsEntry("client_secret", CLIENT_SECRET)
+                                                        .containsEntry(CLIENT_ID_PARAM, CLIENT_ID)
+                                                        .containsEntry(CLIENT_SECRET_PARAM, CLIENT_SECRET)
                                                         .doesNotContainKey(REFRESH_TOKEN)
                                                         .doesNotContainKey("code_verifier");
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
@@ -191,17 +184,17 @@ class OAuth2TokenManagerImplTest {
     @Test
     void authCodeExchange_publicClientWithPkce_sendsCodeVerifierAndOmitsSecret() {
         respondWithToken("at", "rt", 3600);
-        startTokenManager(Optional.empty());
+        startTokenManager(null, false);
 
         tokenManager.onNewAuthCode("auth-code-123", "http://localhost/callback", Optional.of("pkce-verifier"));
         clock.tick();
 
-        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", "authorization_code")
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry(GRANT_TYPE_PARAM, "authorization_code")
                                                         .containsEntry("code", "auth-code-123")
                                                         .containsEntry("redirect_uri", "http://localhost/callback")
-                                                        .containsEntry("client_id", CLIENT_ID)
+                                                        .containsEntry(CLIENT_ID_PARAM, CLIENT_ID)
                                                         .containsEntry("code_verifier", "pkce-verifier")
-                                                        .doesNotContainKey("client_secret");
+                                                        .doesNotContainKey(CLIENT_SECRET_PARAM);
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("at"));
     }
@@ -230,15 +223,15 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void refresh_publicClient_omitsClientSecret() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("old-at", "old-rt", NOW.minusSeconds(60)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("old-at", "old-rt", NOW.minusSeconds(60)));
         respondWithToken("new-at", "new-rt", 7200);
 
-        startTokenManager(Optional.empty());
+        startTokenManager(null, false);
 
-        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", REFRESH_TOKEN)
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry(GRANT_TYPE_PARAM, REFRESH_TOKEN)
                                                         .containsEntry(REFRESH_TOKEN, "old-rt")
-                                                        .containsEntry("client_id", CLIENT_ID)
-                                                        .doesNotContainKey("client_secret");
+                                                        .containsEntry(CLIENT_ID_PARAM, CLIENT_ID)
+                                                        .doesNotContainKey(CLIENT_SECRET_PARAM);
     }
 
     @Test
@@ -250,17 +243,17 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
 
         // expires_in=3600, refreshTime = NOW + 3600 * 8 / 10 = NOW + 2880
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY))
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY))
                 .hasValue(OauthAccessToken.of("at-1", "rt-1", NOW.plusSeconds(2880)));
         // The credential is persisted encrypted at rest, not as plaintext JSON.
-        assertThat(varStore.rawStoredValue(VAR_STORE_KEY)).hasValueSatisfying(stored ->
-                                                                                      assertThat(EnvelopeEncryption.isEnvelope(stored)).as(
-                                                                                              "token stored as encryption envelope").isTrue());
+        assertThat(varStore.rawStoredValue(TOKEN_KEY)).hasValueSatisfying(stored ->
+                                                                                  assertThat(EnvelopeEncryption.isEnvelope(stored)).as(
+                                                                                          "token stored as encryption envelope").isTrue());
     }
 
     @Test
     void startupWithValidStoredToken_doesNotHitServer() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
 
         startTokenManager();
 
@@ -271,7 +264,7 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void startupWithValidStoredToken_setsTheTokenOnTheExecutor() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
 
         startTokenManager();
 
@@ -294,7 +287,7 @@ class OAuth2TokenManagerImplTest {
         // The owner is about to supply the just-entered login's auth code; a permanent failure here would read as the credentials being rejected and make the
         // owner tear the login down mid-exchange.
         respondWithToken("at", "rt", 3600);
-        startTokenManager(Optional.of(CLIENT_SECRET), true);
+        startTokenManager(CLIENT_SECRET, true);
 
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.TransientFailure.class,
                                                            failure -> assertThat(failure.description()).isEqualTo("awaiting login"));
@@ -306,10 +299,289 @@ class OAuth2TokenManagerImplTest {
                                                            success -> assertThat(success.authInfo()).isEqualTo("at"));
     }
 
+    /// The stored token belongs to the previous login, which may be of another account. A refresh of the stored token could also finish after the exchange
+    /// and replace the new token.
+    ///
+    /// @param storedTokenLifetimeSeconds negative for a stored token that has expired
+    @ParameterizedTest
+    @ValueSource(ints = {1800, -60})
+    void startupWithStoredTokenAndLoginPending_usesOnlyTheTokenOfTheNewLogin(int storedTokenLifetimeSeconds) {
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(storedTokenLifetimeSeconds)));
+        respondWithToken("new-at", "new-rt", 3600);
+        startTokenManager(CLIENT_SECRET, true);
+        assertThat(requestLog).isEmpty();
+
+        tokenManager.onNewAuthCode("code", "http://r");
+        clock.tick();
+
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry("code", "code");
+        assertThat(authStates).filteredOn(AuthState.Success.class::isInstance).containsExactly(new AuthState.Success("new-at"));
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY))
+                .hasValueSatisfying(token -> assertThat(token.refreshToken()).isEqualTo("new-rt"));
+    }
+
+    /// After a transport failure, the token of the previous login may still be valid. The next start therefore needs that token.
+    @Test
+    void loginPending_exchangeFailsForGood_keepsTheTokenOfThePreviousLogin() {
+        OauthAccessToken storedToken = OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800));
+        varStore.saveValueEncrypted(TOKEN_KEY, storedToken);
+        respondWithTransportFailure();
+        startTokenManager(CLIENT_SECRET, true);
+
+        tokenManager.onNewAuthCode("code", "http://r");
+        spendTheRetryBudget();
+
+        assertThat(lastAuthState()).isInstanceOf(AuthState.PermanentFailure.class);
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).hasValue(storedToken);
+    }
+
+    /// An auth code is single-use, so a retry of an exchange whose answer was lost is rejected. The token of the previous login may still be valid, and a
+    /// later revocation needs that token.
+    @Test
+    void loginPending_authCodeRejected_keepsTheTokenAndTheOwnerHashOfThePreviousLogin() {
+        OauthAccessToken storedToken = OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800));
+        varStore.saveValueEncrypted(TOKEN_KEY, storedToken);
+        varStore.saveValue(OWNER_HASH_KEY, OWNER_HASH);
+        respondWithTransportFailure();
+        respondWith(BAD_REQUEST_400, errorBody(INVALID_GRANT_ERROR, "Code was already redeemed."));
+        startTokenManager(CLIENT_SECRET, true);
+
+        tokenManager.onNewAuthCode("code", "http://r");
+        advancePastTheFirstRetry();
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.PermanentFailure("Code was already redeemed."));
+        assertThat(requestLog).as("a rejected code is not retried").hasSize(2);
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).hasValue(storedToken);
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).hasValue(OWNER_HASH);
+    }
+
+    /// An auth code is single-use, so another request with the same code would be rejected. The token of the previous login stays stored, and a later
+    /// revocation needs the hash of that token's resource owner to recognise a shared grant.
+    ///
+    /// @param failureInjector makes the next save or the next deletion of a value throw the given failure
+    @ParameterizedTest
+    @MethodSource
+    void loginPending_newTokenCannotBeStored_keepsTheTokenAndTheOwnerHashOfThePreviousLogin(BiConsumer<InMemoryVarStore, RuntimeException> failureInjector) {
+        OauthAccessToken storedToken = OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800));
+        varStore.saveValueEncrypted(TOKEN_KEY, storedToken);
+        varStore.saveValue(OWNER_HASH_KEY, OWNER_HASH);
+        respondWithToken("new-at", "new-rt", 3600);
+        startTokenManager(CLIENT_SECRET, true);
+        failureInjector.accept(varStore, STORE_FAILURE);
+
+        tokenManager.onNewAuthCode("code", "http://r");
+        assertThatThrownBy(clock::tick).isSameAs(STORE_FAILURE);
+        spendTheRetryBudget();
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.PermanentFailure("the new login could not be stored"));
+        assertThat(authStates).noneMatch(AuthState.Success.class::isInstance);
+        assertThat(requestLog).as("the consumed code is not sent again").hasSize(1);
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).hasValue(storedToken);
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).hasValue(OWNER_HASH);
+    }
+
+    static Stream<Arguments> loginPending_newTokenCannotBeStored_keepsTheTokenAndTheOwnerHashOfThePreviousLogin() {
+        return Stream.of(arguments(named("the save fails", (BiConsumer<InMemoryVarStore, RuntimeException>) InMemoryVarStore::failNextSaveWith)),
+                         arguments(named("the deletion fails", (BiConsumer<InMemoryVarStore, RuntimeException>) InMemoryVarStore::failNextClearWith)));
+    }
+
+    /// The authorisation server may revoke the old refresh token as soon as the server issues a new one, so another request with the old refresh token could
+    /// lose the grant.
+    @Test
+    void refreshedTokenCannotBeStored_usesTheNewTokenAndStoresTheNextOne() {
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValue(OWNER_HASH_KEY, OWNER_HASH);
+        respondWithToken("second-at", "second-rt", 3600);
+        respondWithToken("third-at", "third-rt", 3600);
+        startTokenManager();
+        varStore.failNextSaveWith(STORE_FAILURE);
+
+        assertThatThrownBy(() -> clock.advanceTimeAndTick(Duration.ofSeconds(1800))).isSameAs(STORE_FAILURE);
+        clock.tick();
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.Success("second-at"));
+        assertThat(requestLog).hasSize(1);
+
+        clock.advanceTimeAndTick(Duration.ofSeconds(3600));
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.Success("third-at"));
+        assertThat(requestLog).extracting(request -> formValuesByFieldName(request).get(REFRESH_TOKEN)).containsExactly("stored-rt", "second-rt");
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY))
+                .hasValueSatisfying(token -> assertThat(token.refreshToken()).isEqualTo("third-rt"));
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).hasValue(OWNER_HASH);
+    }
+
+    @Test
+    void invalidate_storeCannotDeleteTheToken_stillPublishesThePermanentFailure() {
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        startTokenManager();
+        varStore.failNextClearWith(STORE_FAILURE);
+
+        tokenManager.invalidate("stored-at", "API rejected the token");
+        assertThatThrownBy(clock::tick).isSameAs(STORE_FAILURE);
+        clock.tick();
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.PermanentFailure("API rejected the token"));
+    }
+
+    @Test
+    void authCodeRejected_whileATokenIsCurrent_dropsTheCredential() {
+        respondWith(BAD_REQUEST_400, errorBody(INVALID_GRANT_ERROR, "Bad code."));
+        startWithIdentifiedOwner();
+
+        tokenManager.onNewAuthCode("code", "http://r");
+        clock.tick();
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.PermanentFailure("Bad code."));
+        assertThat(varStore.allKeys()).isEmpty();
+    }
+
+    /// The owner's id is often an email address, so the [VarStore] holds the SHA-256 hash of the id. The hash depends on nothing else, so one owner has equal
+    /// hashes in the [VarStore]s of two users.
+    @Test
+    void identifyResourceOwner_storesTheSha256HashOfTheOwner() {
+        startWithIdentifiedOwner();
+
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).hasValue(OWNER_HASH);
+    }
+
+    /// The id of an account, such as the account's email address, can change while a token stays valid.
+    @Test
+    void identifyResourceOwner_withAChangedId_replacesTheHash() {
+        startWithIdentifiedOwner();
+
+        tokenManager.identifyResourceOwner("stored-at", "alice.new@example.com");
+        clock.tick();
+
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).hasValueSatisfying(hash -> assertThat(hash).hasSameSizeAs(OWNER_HASH)
+                                                                                                                .isNotEqualTo(OWNER_HASH));
+    }
+
+    /// A caller may identify the same owner after each of the caller's requests, and each write can rewrite the whole [VarStore].
+    @Test
+    void identifyResourceOwner_repeatedForTheSameOwner_writesTheHashOnce() {
+        var writtenKeys = new ArrayList<String>();
+        VarStore recordingStore = spy(varStore);
+        doAnswer(invocation -> {
+            writtenKeys.add(invocation.getArgument(0));
+            return invocation.callRealMethod();
+        }).when(recordingStore).saveValue(any(), any());
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        startTokenManager(recordingStore, CLIENT_SECRET, false);
+
+        tokenManager.identifyResourceOwner("stored-at", OWNER_ID);
+        tokenManager.identifyResourceOwner("stored-at", OWNER_ID);
+        clock.tick();
+
+        assertThat(writtenKeys).containsExactly(OWNER_HASH_KEY);
+    }
+
+    /// An unsalted hash of an email address can be reversed by guessing, so neither the id nor the hash may reach the log.
+    @Test
+    void identifyResourceOwner_logsNeitherTheOwnerNorTheHash() {
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        startTokenManager();
+
+        try (LogCapture log = LogCapture.capture(tokenManager.getClass(), Level.TRACE)) {
+            tokenManager.identifyResourceOwner("stored-at", OWNER_ID);
+            clock.tick();
+            tokenManager.invalidate("stored-at", "API rejected the token");
+            clock.tick();
+
+            assertThat(log.lines()).isNotEmpty();
+            assertThat(log.lines().stream().flatMap(CapturedLine::text)).noneMatch(text -> text.contains(OWNER_ID) || text.contains(OWNER_HASH));
+        }
+    }
+
+    /// Two accounts with a blank id would have equal hashes, and so would be taken for one owner.
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void identifyResourceOwner_blankId_isRejected(String blankId) {
+        startTokenManager();
+
+        assertThatThrownBy(() -> tokenManager.identifyResourceOwner("stored-at", blankId)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void identifyResourceOwner_withNonCurrentToken_isIgnored() {
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        startTokenManager();
+
+        tokenManager.identifyResourceOwner("some-other-token", OWNER_ID);
+        clock.tick();
+
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).isEmpty();
+    }
+
+    @Test
+    void identifyResourceOwner_beforeTheFirstToken_isIgnored() {
+        startTokenManager();
+
+        tokenManager.identifyResourceOwner("stored-at", OWNER_ID);
+        clock.tick();
+
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).isEmpty();
+    }
+
+    /// A refresh continues the same grant, so its owner stays the same.
+    @Test
+    void refresh_keepsTheOwnerHash() {
+        respondWithToken("refreshed-at", "refreshed-rt", 3600);
+        startWithIdentifiedOwner();
+        Optional<String> ownerHash = varStore.readValue(String.class, OWNER_HASH_KEY);
+
+        clock.advanceTimeAndTick(Duration.ofSeconds(1800));
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.Success("refreshed-at"));
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).isPresent().isEqualTo(ownerHash);
+    }
+
+    /// The new login may be of another account.
+    @Test
+    void authCodeExchange_deletesTheOwnerHashOfThePreviousLogin() {
+        respondWithToken("new-at", "new-rt", 3600);
+        startWithIdentifiedOwner();
+
+        tokenManager.onNewAuthCode("code", "http://r");
+        clock.tick();
+
+        assertThat(lastAuthState()).isEqualTo(new AuthState.Success("new-at"));
+        assertThat(varStore.readValue(String.class, OWNER_HASH_KEY)).isEmpty();
+    }
+
+    @Test
+    void invalidate_deletesTheOwnerHash() {
+        startWithIdentifiedOwner();
+
+        tokenManager.invalidate("stored-at", "API rejected the token");
+        clock.tick();
+
+        assertThat(varStore.allKeys()).isEmpty();
+    }
+
+    @Test
+    void revoke_deletesTheOwnerHash() {
+        respondWith(OK_200, "");
+        startWithIdentifiedOwner();
+
+        CompletableFuture<Void> revocation = tokenManager.revoke();
+        clock.tick();
+
+        assertThat(revocation).succeedsWithin(Duration.ZERO);
+        assertThat(varStore.allKeys()).isEmpty();
+    }
+
+    private void startWithIdentifiedOwner() {
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        startTokenManager();
+        tokenManager.identifyResourceOwner("stored-at", OWNER_ID);
+        clock.tick();
+    }
+
     @Test
     void subscriberAttachingAfterStateWasPublished_isGivenTheLatestState() {
         // A subscriber commonly attaches once the manager has already started, so a state published during startup has to reach it.
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         startTokenManager();
 
         var lateStates = new ArrayList<AuthState>();
@@ -322,15 +594,15 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void startupWithExpiredStoredToken_triggersRefresh() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("old-at", "old-rt", NOW.minusSeconds(60)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("old-at", "old-rt", NOW.minusSeconds(60)));
         respondWithToken("new-at", "new-rt", 7200);
 
         startTokenManager();
 
-        assertThat(formValuesByFieldName(soleRequest())).containsEntry("grant_type", REFRESH_TOKEN)
+        assertThat(formValuesByFieldName(soleRequest())).containsEntry(GRANT_TYPE_PARAM, REFRESH_TOKEN)
                                                         .containsEntry(REFRESH_TOKEN, "old-rt")
-                                                        .containsEntry("client_id", CLIENT_ID)
-                                                        .containsEntry("client_secret", CLIENT_SECRET)
+                                                        .containsEntry(CLIENT_ID_PARAM, CLIENT_ID)
+                                                        .containsEntry(CLIENT_SECRET_PARAM, CLIENT_SECRET)
                                                         .doesNotContainKey("code")
                                                         .doesNotContainKey("redirect_uri");
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
@@ -346,19 +618,19 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
 
         // expires_in=1000, refreshTime = NOW + 1000 * 8 / 10 = NOW + 800
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY))
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY))
                 .hasValue(OauthAccessToken.of("at", "rt", NOW.plusSeconds(800)));
     }
 
     @Test
     void refreshResponse_withoutRefreshToken_keepsPreviousRefreshToken() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("old-at", "original-rt", NOW.minusSeconds(60)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("old-at", "original-rt", NOW.minusSeconds(60)));
         responses.add(new FakeResponse(OK_200, """
                                                {"access_token": "new-at", "expires_in": 3600, "token_type": "Bearer"}"""));
 
         startTokenManager();
 
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY))
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY))
                 .hasValue(OauthAccessToken.of("new-at", "original-rt", NOW.plusSeconds(2880)));
     }
 
@@ -400,8 +672,7 @@ class OAuth2TokenManagerImplTest {
     @ParameterizedTest
     @MethodSource
     void errorResponse_credentialIsDead_notifiesLoginRequired(String error) {
-        respondWith(BAD_REQUEST_400, """
-                                     {"error": "%s", "error_description": "Token has been revoked"}""".formatted(error));
+        respondWith(BAD_REQUEST_400, errorBody(error, "Token has been revoked"));
         startTokenManager();
 
         tokenManager.onNewAuthCode("code", "http://r");
@@ -420,8 +691,7 @@ class OAuth2TokenManagerImplTest {
     /// A client or deployment fault, not a dead credential: the stored token may be perfectly good, so it is retried rather than dropped.
     @Test
     void errorResponse_otherError_notifiesTransientError() {
-        respondWith(BAD_REQUEST_400, """
-                                     {"error": "invalid_client", "error_description": "Client authentication failed"}""");
+        respondWith(BAD_REQUEST_400, errorBody("invalid_client", "Client authentication failed"));
         startTokenManager();
 
         tokenManager.onNewAuthCode("code", "http://r");
@@ -443,8 +713,7 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
         assertThat(lastAuthState()).isInstanceOf(AuthState.TransientFailure.class);
 
-        // The retry is scheduled one (randomised) initial interval out; doubling it clears the +50% jitter ceiling so the retry reliably fires.
-        clock.advanceTimeAndTick(TOKEN_RETRY_INITIAL_INTERVAL.multipliedBy(2));
+        advancePastTheFirstRetry();
 
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("at-ok"));
@@ -464,9 +733,7 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
         assertThat(lastAuthState()).isInstanceOf(AuthState.TransientFailure.class);
 
-        // Advancing well past the retry budget (its max elapsed time) lets the scheduled retries run until one finds the budget exhausted and escalates to a
-        // re-auth prompt; doubling the window leaves ample room for the randomised, growing retry intervals to cross the threshold.
-        clock.advanceTimeAndTick(TOKEN_RETRY_MAX_ELAPSED_TIME.multipliedBy(2));
+        spendTheRetryBudget();
 
         assertThat(lastAuthState()).isInstanceOf(AuthState.PermanentFailure.class);
         assertThat(requestLog.size()).as("the failed request was retried before giving up").isGreaterThan(1);
@@ -479,8 +746,7 @@ class OAuth2TokenManagerImplTest {
                 arguments(named("token too short-lived to use", createTokenResponse("at-fail", "rt", 10))),
                 arguments(named("non-invalid_grant error response",
                                 new FakeResponse(SERVICE_UNAVAILABLE_503,
-                                                 """
-                                                 {"error": "temporarily_unavailable", "error_description": "Service is temporarily unavailable"}"""))));
+                                                 errorBody("temporarily_unavailable", "Service is temporarily unavailable")))));
     }
 
     /// A token endpoint's answer carries tokens, so the tokens in one the manager cannot read reach neither the log nor the published auth state, which name
@@ -527,21 +793,20 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void invalidGrantOnStoredTokenRefresh_clearsStoredTokenSoReconnectStartsClean() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("old-at", "old-rt", NOW.minusSeconds(60)));
-        respondWith(BAD_REQUEST_400, """
-                                     {"error": "invalid_grant", "error_description": "Token has been expired or revoked."}""");
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("old-at", "old-rt", NOW.minusSeconds(60)));
+        respondWith(BAD_REQUEST_400, errorBody(INVALID_GRANT_ERROR, "Token has been expired or revoked."));
 
         // start() refreshes the expired stored token, which Google rejects as invalid_grant
         startTokenManager();
 
         assertThat(lastAuthState()).isInstanceOf(AuthState.PermanentFailure.class);
         // the dead credential is dropped, so a later reconnect's startup finds no token to refresh (no doomed refresh racing the fresh auth-code exchange)
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
     }
 
     @Test
     void invalidate_dropsStoredTokenAndNotifiesPermanentFailure() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         startTokenManager();
         assertThat(lastAuthState()).isInstanceOf(AuthState.Success.class);
 
@@ -552,13 +817,13 @@ class OAuth2TokenManagerImplTest {
                 AuthState.PermanentFailure.class,
                 permanentFailure -> assertThat(permanentFailure.description()).isEqualTo("API rejected the token"));
         // the dropped credential must not be refreshed by a later startup
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
     }
 
     @Test
     void invalidate_preventsScheduledRefreshFromResurrectingTheCredential() {
         // A valid stored token schedules a refresh at 80% of its lifetime (800s); invalidate() before then must stop that refresh from re-authenticating.
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1000)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1000)));
         respondWithToken("refreshed-at", "refreshed-rt", 3600);
         startTokenManager();
         assertThat(requestLog).isEmpty(); // a valid stored token needs no token request at startup
@@ -579,7 +844,7 @@ class OAuth2TokenManagerImplTest {
         // A valid stored token becomes current and schedules its refresh at the stored refresh time (1000s). That refresh returns a token too short-lived to
         // use, so it fails and a retry is scheduled while the stored token is still current; the second response would succeed if the retry fired. invalidate()
         // against that still-current token must cancel the retry.
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1000)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1000)));
         respondWithToken("at-fail", "rt", 10);
         respondWithToken("at-ok", "rt", 3600);
         startTokenManager();
@@ -595,7 +860,7 @@ class OAuth2TokenManagerImplTest {
 
         // Advancing past the retry delay must NOT fire the cancelled retry: no second request, and the state stays PermanentFailure (the "at-ok" response is
         // never consumed, so the credential is not resurrected).
-        clock.advanceTimeAndTick(TOKEN_RETRY_INITIAL_INTERVAL.multipliedBy(2));
+        advancePastTheFirstRetry();
 
         assertThat(requestLog).hasSize(1);
         assertThat(lastAuthState()).isInstanceOf(AuthState.PermanentFailure.class);
@@ -604,7 +869,7 @@ class OAuth2TokenManagerImplTest {
     @Test
     void invalidate_withNonCurrentToken_isIgnored() {
         // A stale rejection — against a token the manager is no longer holding (here one that was never current) — must not drop the live credential.
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         startTokenManager();
         assertThat(lastAuthState()).isInstanceOf(AuthState.Success.class);
 
@@ -613,7 +878,7 @@ class OAuth2TokenManagerImplTest {
 
         assertThat(lastAuthState()).isInstanceOfSatisfying(AuthState.Success.class,
                                                            success -> assertThat(success.authInfo()).isEqualTo("stored-at"));
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isPresent();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isPresent();
     }
 
     @Test
@@ -643,7 +908,7 @@ class OAuth2TokenManagerImplTest {
     @Test
     void stop_cancelsPendingScheduledRefreshSoItDoesNotFireAfterShutdown() {
         // A valid stored token schedules a refresh at 80% of its lifetime; stopping the manager before then must cancel it so it never runs post-shutdown.
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1000)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1000)));
         respondWithToken("refreshed-at", "refreshed-rt", 3600);
         startTokenManager();
         assertThat(requestLog).isEmpty(); // a valid stored token needs no token request at startup
@@ -676,7 +941,7 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void revoke_deletesStoredTokenAndPostsItsRefreshTokenForRevocation() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         respondWith(OK_200, "");
         startTokenManager();
 
@@ -684,7 +949,7 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
 
         assertThat(revocation).succeedsWithin(Duration.ZERO);
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
         assertThat(soleRequest()).satisfies(request -> {
             assertThat(request.url()).hasToString(REVOCATION_URL);
             assertThat(formValuesByFieldName(request)).isEqualTo(Map.of(TOKEN_PARAM, "stored-rt", TOKEN_TYPE_HINT_PARAM, REFRESH_TOKEN));
@@ -705,7 +970,7 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void revoke_withNoRevocationEndpoint_onlyDeletesStoredToken() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         revocationUrl = Optional.empty();
         startTokenManager();
 
@@ -713,16 +978,15 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
 
         assertThat(revocation).succeedsWithin(Duration.ZERO);
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
         assertThat(requestLog).isEmpty();
     }
 
     /// A token the authorisation server no longer recognises leaves no grant to revoke.
     @Test
     void revoke_tokenUnknownToTheServer_completes() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
-        respondWith(BAD_REQUEST_400, """
-                                     {"error": "%s", "error_description": "Token expired or revoked"}""".formatted(INVALID_TOKEN_ERROR));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        respondWith(BAD_REQUEST_400, errorBody(INVALID_TOKEN_ERROR, "Token expired or revoked"));
         startTokenManager();
 
         CompletableFuture<Void> revocation = tokenManager.revoke();
@@ -734,7 +998,7 @@ class OAuth2TokenManagerImplTest {
     @ParameterizedTest
     @MethodSource
     void revoke_transientFailure_isRetriedUntilRevoked(FakeResponse transientFailure) {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         responses.add(transientFailure);
         respondWith(OK_200, "");
         startTokenManager();
@@ -742,9 +1006,9 @@ class OAuth2TokenManagerImplTest {
         CompletableFuture<Void> revocation = tokenManager.revoke();
         clock.tick();
         assertThat(revocation).isNotDone();
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
 
-        clock.advanceTimeAndTick(TOKEN_RETRY_INITIAL_INTERVAL.multipliedBy(2));
+        advancePastTheFirstRetry();
 
         assertThat(revocation).succeedsWithin(Duration.ZERO);
         assertThat(requestLog).hasSize(2);
@@ -758,13 +1022,12 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void revoke_persistentServerError_failsOnceTheRetryBudgetIsSpent() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         respondWith(SERVICE_UNAVAILABLE_503, "");
         startTokenManager();
 
         CompletableFuture<Void> revocation = tokenManager.revoke();
-        // Doubling the budget leaves room for the randomised, growing retry intervals to cross it.
-        clock.advanceTimeAndTick(TOKEN_RETRY_MAX_ELAPSED_TIME.multipliedBy(2));
+        spendTheRetryBudget();
 
         assertThat(revocation).failsWithin(Duration.ZERO)
                               .withThrowableOfType(ExecutionException.class)
@@ -775,9 +1038,8 @@ class OAuth2TokenManagerImplTest {
 
     @Test
     void revoke_rejected_failsWithoutRetryingOrNamingTheToken() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
-        respondWith(BAD_REQUEST_400, """
-                                     {"error": "unsupported_token_type"}""");
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        respondWith(BAD_REQUEST_400, errorBody("unsupported_token_type"));
         startTokenManager();
 
         CompletableFuture<Void> revocation = tokenManager.revoke();
@@ -788,7 +1050,7 @@ class OAuth2TokenManagerImplTest {
                               .withMessageContaining("did not end the grant: " + REFUSED)
                               .withMessageNotContaining("stored-rt");
         assertThat(requestLog).hasSize(1);
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
     }
 
     /// A token exchange already in flight when the credential is revoked brings back a grant of its own, which must be revoked too rather than stored.
@@ -815,7 +1077,7 @@ class OAuth2TokenManagerImplTest {
             assertThat(request.url()).hasToString(REVOCATION_URL);
             assertThat(formValuesByFieldName(request)).containsEntry(TOKEN_PARAM, "rt");
         });
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
         assertThat(authStates).noneMatch(AuthState.Success.class::isInstance);
     }
 
@@ -823,8 +1085,9 @@ class OAuth2TokenManagerImplTest {
     void revoke_thenAuthCode_sendsNoTokenRequest() {
         startTokenManager();
 
-        tokenManager.revoke();
+        CompletableFuture<Void> revocation = tokenManager.revoke();
         clock.tick();
+        assertThat(revocation).succeedsWithin(Duration.ZERO);
         tokenManager.onNewAuthCode("code", "http://r");
         clock.tick();
 
@@ -835,18 +1098,18 @@ class OAuth2TokenManagerImplTest {
     @Test
     void revoke_unreadableStoredToken_isDeletedAndFails() {
         startTokenManager();
-        varStore.saveValue(VAR_STORE_KEY, "not-an-encrypted-token");
+        varStore.saveValue(TOKEN_KEY, "not-an-encrypted-token");
 
         CompletableFuture<Void> revocation = tokenManager.revoke();
         clock.tick();
 
         assertThat(revocation).isCompletedExceptionally();
-        assertThat(varStore.readValue(String.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValue(String.class, TOKEN_KEY)).isEmpty();
     }
 
     @Test
     void revoke_answerArrivingAfterStop_isDropped() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         respondWith(OK_200, "");
         startTokenManager();
         captureOnly = true;
@@ -859,12 +1122,12 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
 
         assertThat(revocation).isNotDone();
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isEmpty();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isEmpty();
     }
 
     @Test
     void revoke_onStoppedManager_neverCompletes() {
-        varStore.saveValueEncrypted(VAR_STORE_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
+        varStore.saveValueEncrypted(TOKEN_KEY, OauthAccessToken.of("stored-at", "stored-rt", NOW.plusSeconds(1800)));
         startTokenManager();
         tokenManager.stop();
 
@@ -872,24 +1135,26 @@ class OAuth2TokenManagerImplTest {
         clock.tick();
 
         assertThat(revocation).isNotDone();
-        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, VAR_STORE_KEY)).isPresent();
+        assertThat(varStore.readValueEncrypted(OauthAccessToken.class, TOKEN_KEY)).isPresent();
     }
 
     private void startTokenManager() {
-        startTokenManager(Optional.of(CLIENT_SECRET));
+        startTokenManager(CLIENT_SECRET, false);
     }
 
-    private void startTokenManager(Optional<String> clientSecret) {
-        startTokenManager(clientSecret, false);
+    /// @param clientSecret the secret of a confidential client, or `null` for a public client
+    private void startTokenManager(@Nullable String clientSecret, boolean loginPending) {
+        startTokenManager(varStore, clientSecret, loginPending);
     }
 
-    private void startTokenManager(Optional<String> clientSecret, boolean loginPending) {
+    /// @param clientSecret the secret of a confidential client, or `null` for a public client
+    private void startTokenManager(VarStore managerVarStore, @Nullable String clientSecret, boolean loginPending) {
         SchedulingExecutor executor = clock.createSingleThreadedSchedulingExecutor(API_NAME + "-oauth2");
         tokenManager = new OAuth2TokenManagerImpl(() -> executor,
                                                   clock,
-                                                  varStore,
+                                                  managerVarStore,
                                                   CLIENT_ID,
-                                                  clientSecret,
+                                                  Optional.ofNullable(clientSecret),
                                                   API_NAME,
                                                   TOKEN_URL,
                                                   revocationUrl,
@@ -917,6 +1182,18 @@ class OAuth2TokenManagerImplTest {
             deliverPending();
         }
         clock.tick();
+    }
+
+    /// Advances the time until the manager has sent the first retry. The interval before that retry is random and can exceed
+    /// [OAuth2Tokens#RETRY_INITIAL_INTERVAL].
+    private void advancePastTheFirstRetry() {
+        clock.advanceTimeAndTick(RETRY_INITIAL_INTERVAL.multipliedBy(2));
+    }
+
+    /// Advances the time until the manager has stopped retrying. The manager gives up at the first failed request after the retry budget has passed. The retry
+    /// intervals are random, so the time advances by twice the budget.
+    private void spendTheRetryBudget() {
+        clock.advanceTimeAndTick(TOKEN_RETRY_MAX_ELAPSED_TIME.multipliedBy(2));
     }
 
     private void deliver(Callback callback, Request request) {

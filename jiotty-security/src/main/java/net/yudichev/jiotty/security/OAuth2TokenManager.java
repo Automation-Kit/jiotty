@@ -2,17 +2,14 @@ package net.yudichev.jiotty.security;
 
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.security.AuthState;
+import net.yudichev.jiotty.persistence.varstore.VarStore;
 
+import java.util.Collection;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 public interface OAuth2TokenManager {
-    /// The var-store key a manager for this API, client and scope keeps its token under.
-    static String storedTokenKey(String apiName, String clientId, String scope) {
-        return OAuth2TokenManagerImpl.varStoreKey(apiName, clientId, scope);
-    }
-
     /// The client secret, or [Optional#empty()] for a public client that authenticates via PKCE instead.
     Optional<String> clientSecret();
 
@@ -35,6 +32,22 @@ public interface OAuth2TokenManager {
     /// @param rejectedAccessToken the access token that was rejected; the call takes effect only while this token is the current access token
     /// @param reason              a human-readable description of why the credential was rejected
     void invalidate(String rejectedAccessToken, String reason);
+
+    /// Records which account at the target system the current credential gives access to. OAuth calls the holder of that account the *resource owner*: the
+    /// person who logged in and granted the access ([RFC 6749, section 1.1](https://datatracker.ietf.org/doc/html/rfc6749#section-1.1)).
+    ///
+    /// The record shows whether tokens in different [VarStore]s belong to one account. [StoredGrantRevoker#revoke(VarStore, Collection)] uses the record to
+    /// keep the other tokens of that account working, because some authorisation servers end every grant of an account at once. If no resource owner is
+    /// recorded for a token, that method treats the token as the only token of its account.
+    ///
+    /// The call does nothing if `accessToken` is not the current access token.
+    ///
+    /// @param accessToken     the access token with which `resourceOwnerId` was read
+    /// @param resourceOwnerId identifies the account, such as the account's email address. The id must be the same for every credential of that account.
+    /// @throws IllegalArgumentException if `resourceOwnerId` is blank
+    /// @implSpec An implementation must store a hash of `resourceOwnerId` beside the token, and must never store or log the id. Equal ids must have equal
+    ///           hashes in every [VarStore]. The hash must be deleted with the token, and when the token of a new auth code replaces the stored token.
+    void identifyResourceOwner(String accessToken, String resourceOwnerId);
 
     /// Deletes the stored token and asks the authorisation server to revoke the grant behind it, and behind any token a request still in flight brings back,
     /// retrying a transient failure for a bounded time. The token is deleted whatever the authorisation server answers, and the manager accepts no credential

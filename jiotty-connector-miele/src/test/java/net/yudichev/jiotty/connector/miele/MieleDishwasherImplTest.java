@@ -107,6 +107,10 @@ class MieleDishwasherImplTest {
             }
 
             @Override
+            public void identifyResourceOwner(String accessToken, String resourceOwnerId) {
+            }
+
+            @Override
             public CompletableFuture<Void> revoke() {
                 return CompletableFuture.completedFuture(null);
             }

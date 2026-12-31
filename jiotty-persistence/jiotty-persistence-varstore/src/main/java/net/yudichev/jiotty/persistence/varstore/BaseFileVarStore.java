@@ -55,20 +55,22 @@ abstract class BaseFileVarStore implements PrefixClearableVarStore {
 
     @Override
     public void saveValue(String key, Object value) {
-        updateConfig(configNode -> configNode.set(key, OBJECT_MAPPER.valueToTree(value)));
+        updateConfig(configNode -> new ConfigNodeWriter(configNode).saveValue(key, value));
     }
 
     @Override
     public void saveValueEncrypted(String key, Object value) {
-        EnvelopeEncryption enc = requireEncryption();
-        String plaintextJson = getAsUnchecked(() -> OBJECT_MAPPER.writeValueAsString(value));
-        String envelope = enc.encrypt(VarStoreAad.of("", key), plaintextJson);
-        updateConfig(configNode -> configNode.set(key, TextNode.valueOf(envelope)));
+        updateConfig(configNode -> new ConfigNodeWriter(configNode).saveValueEncrypted(key, value));
     }
 
     @Override
     public void clearValue(String key) {
-        updateConfig(configNode -> configNode.remove(key));
+        updateConfig(configNode -> new ConfigNodeWriter(configNode).clearValue(key));
+    }
+
+    @Override
+    public void update(Consumer<? super VarStoreTransaction> updater) {
+        updateConfig(configNode -> VarStoreChanges.collect(updater, this).applyTo(new ConfigNodeWriter(configNode)));
     }
 
     @Override
@@ -171,12 +173,11 @@ abstract class BaseFileVarStore implements PrefixClearableVarStore {
     }
 
     private void updateConfig(Consumer<ObjectNode> updater) {
-        inLock(lock, () -> asUnchecked(() -> {
-            ObjectNode configNode = readConfig();
-
+        inLock(lock, () -> {
+            ObjectNode configNode = getAsUnchecked(this::readConfig);
             updater.accept(configNode);
-            writeConfigLocked(configNode);
-        }));
+            asUnchecked(() -> writeConfigLocked(configNode));
+        });
     }
 
     private void writeConfigLocked(ObjectNode configNode) throws IOException {
@@ -199,5 +200,31 @@ abstract class BaseFileVarStore implements PrefixClearableVarStore {
         }
 
         return configNode;
+    }
+
+    /// A [VarStoreWriter] that makes each change on an [ObjectNode] holding the contents of the store file, and leaves the file itself unchanged.
+    private final class ConfigNodeWriter implements VarStoreWriter {
+        private final ObjectNode configNode;
+
+        public ConfigNodeWriter(ObjectNode configNode) {
+            this.configNode = checkNotNull(configNode);
+        }
+
+        @Override
+        public void saveValue(String key, Object value) {
+            configNode.set(key, OBJECT_MAPPER.valueToTree(value));
+        }
+
+        @Override
+        public void saveValueEncrypted(String key, Object value) {
+            EnvelopeEncryption enc = requireEncryption();
+            String plaintextJson = getAsUnchecked(() -> OBJECT_MAPPER.writeValueAsString(value));
+            configNode.set(key, TextNode.valueOf(enc.encrypt(VarStoreAad.of("", key), plaintextJson)));
+        }
+
+        @Override
+        public void clearValue(String key) {
+            configNode.remove(key);
+        }
     }
 }

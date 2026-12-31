@@ -3,19 +3,23 @@ package net.yudichev.jiotty.persistence.varstore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.reflect.TypeToken;
+import com.google.errorprone.annotations.concurrent.GuardedBy;
 import net.yudichev.jiotty.common.security.EnvelopeEncryption;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Preconditions.checkState;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 
@@ -23,44 +27,70 @@ import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
 public final class InMemoryVarStore implements PrefixClearableVarStore {
     private static final ObjectMapper mapper = VarStoreJson.INDENTED;
 
-    private final Map<String, String> serialisedValuesByKey = new ConcurrentHashMap<>();
-    /// Atomic for the reason the map is concurrent: integration tests share this store across executor threads, and the hook is read and cleared in one step.
-    private final AtomicReference<RuntimeException> nextClearFailure = new AtomicReference<>();
+    // Every field that holds state is final, because a Mockito spy of this store copies the fields. The spy and this store then share the state.
 
-    /// Makes the next [#clearValue] of any key, through this store or a user's view of it, throw `failure` and leave the value stored, as a store that cannot
-    /// reach its database does.
+    /// Integration tests share this store across executor threads.
+    private final Object lock = new Object();
+    /// Every stored value:
+    /// - the key is the full key of the value, with any user prefix;
+    /// - the value is the stored form, which is JSON or an encryption envelope.
+    @GuardedBy("lock")
+    private final Map<String, String> serialisedValuesByKey = new HashMap<>();
+    /// The failure for the next [#clearValue], or `null` if the next [#clearValue] succeeds.
+    private final AtomicReference<@Nullable RuntimeException> nextClearFailure = new AtomicReference<>();
+    /// The failure for the next [#saveValue] or [#saveValueEncrypted], or `null` if the next such call succeeds.
+    private final AtomicReference<@Nullable RuntimeException> nextSaveFailure = new AtomicReference<>();
+
+    /// Makes the next [#clearValue] of any key throw `failure` and leave the value stored. The next [#clearValue] can be a call on this store, on a user's view
+    /// of this store or on the [VarStoreTransaction] of an [#update].
     public void failNextClearWith(RuntimeException failure) {
-        nextClearFailure.set(failure);
+        nextClearFailure.set(checkNotNull(failure));
+    }
+
+    /// Makes the next [#saveValue] or [#saveValueEncrypted] of any key throw `failure` and leave the earlier value stored. That next save can be a call on
+    /// this store, on a user's view of this store or on the [VarStoreTransaction] of an [#update].
+    public void failNextSaveWith(RuntimeException failure) {
+        nextSaveFailure.set(checkNotNull(failure));
     }
 
     @Override
     public void saveValue(String key, Object value) {
-        serialisedValuesByKey.put(key, getAsUnchecked(() -> mapper.writeValueAsString(value)));
+        replaceValues(valuesByKey -> new MapWriter(valuesByKey).saveValue(key, value));
     }
 
     @Override
     public void saveValueEncrypted(String key, Object value) {
-        String plaintext = getAsUnchecked(() -> mapper.writeValueAsString(value));
-        serialisedValuesByKey.put(key, EnvelopeEncryption.ENVELOPE_PREFIX + plaintext);
+        replaceValues(valuesByKey -> new MapWriter(valuesByKey).saveValueEncrypted(key, value));
     }
 
     @Override
     public void clearValue(String key) {
-        RuntimeException failure = nextClearFailure.getAndSet(null);
-        if (failure != null) {
-            throw failure;
-        }
-        serialisedValuesByKey.remove(key);
+        replaceValues(valuesByKey -> new MapWriter(valuesByKey).clearValue(key));
+    }
+
+    @Override
+    public void update(Consumer<? super VarStoreTransaction> updater) {
+        replaceValues(valuesByKey -> VarStoreChanges.collect(updater, this).applyTo(new MapWriter(valuesByKey)));
     }
 
     @Override
     public void clearAll() {
-        serialisedValuesByKey.clear();
+        replaceValues(Map::clear);
     }
 
     @Override
     public void clearAllWithPrefix(String keyPrefix) {
-        serialisedValuesByKey.keySet().removeIf(key -> key.startsWith(keyPrefix));
+        replaceValues(valuesByKey -> valuesByKey.keySet().removeIf(key -> key.startsWith(keyPrefix)));
+    }
+
+    /// Applies `updater` to a copy of the stored values, then replaces the stored values with the copy. If `updater` throws, no stored value changes.
+    private void replaceValues(Consumer<Map<String, String>> updater) {
+        synchronized (lock) {
+            var updatedValuesByKey = new HashMap<>(serialisedValuesByKey);
+            updater.accept(updatedValuesByKey);
+            serialisedValuesByKey.clear();
+            serialisedValuesByKey.putAll(updatedValuesByKey);
+        }
     }
 
     @Override
@@ -71,7 +101,7 @@ public final class InMemoryVarStore implements PrefixClearableVarStore {
     @Override
     public List<ExportedEntry> exportEntriesWithPrefix(String keyPrefix) {
         var entries = new ArrayList<ExportedEntry>();
-        serialisedValuesByKey.forEach((key, stored) -> {
+        snapshot().forEach((key, stored) -> {
             if (key.startsWith(keyPrefix)) {
                 String scopedKey = key.substring(keyPrefix.length());
                 entries.add(EnvelopeEncryption.isEnvelope(stored)
@@ -91,7 +121,7 @@ public final class InMemoryVarStore implements PrefixClearableVarStore {
     public Set<String> keysWithPrefix(String keyPrefix, String prefix) {
         String fullPrefix = keyPrefix + prefix;
         var keys = new HashSet<String>();
-        serialisedValuesByKey.keySet().forEach(key -> {
+        snapshot().keySet().forEach(key -> {
             if (key.startsWith(fullPrefix)) {
                 keys.add(key.substring(keyPrefix.length()));
             }
@@ -99,17 +129,23 @@ public final class InMemoryVarStore implements PrefixClearableVarStore {
         return keys;
     }
 
+    /// @return a copy of the current stored values
+    private Map<String, String> snapshot() {
+        synchronized (lock) {
+            return new HashMap<>(serialisedValuesByKey);
+        }
+    }
+
     @Override
     public <T> Optional<T> readValue(TypeToken<T> type, String key) {
         JavaType javaType = mapper.constructType(type.getType());
-        return Optional.ofNullable(serialisedValuesByKey.get(key))
-                       .map(encodedValue -> getAsUnchecked(() -> mapper.readerFor(javaType).readValue(encodedValue)));
+        return rawStoredValue(key).map(encodedValue -> getAsUnchecked(() -> mapper.readerFor(javaType).readValue(encodedValue)));
     }
 
     @Override
     public <T> Optional<T> readValueEncrypted(TypeToken<T> type, String key) {
         JavaType javaType = mapper.constructType(type.getType());
-        String stored = serialisedValuesByKey.get(key);
+        String stored = rawStoredValue(key).orElse(null);
         if (stored == null) {
             return Optional.empty();
         }
@@ -130,10 +166,51 @@ public final class InMemoryVarStore implements PrefixClearableVarStore {
     }
 
     public Set<String> allKeys() {
-        return Collections.unmodifiableSet(serialisedValuesByKey.keySet());
+        synchronized (lock) {
+            return ImmutableSet.copyOf(serialisedValuesByKey.keySet());
+        }
     }
 
     public Optional<String> rawStoredValue(String key) {
-        return Optional.ofNullable(serialisedValuesByKey.get(key));
+        synchronized (lock) {
+            return Optional.ofNullable(serialisedValuesByKey.get(key));
+        }
+    }
+
+    private final class MapWriter implements VarStoreWriter {
+        private final Map<String, String> valuesByKey;
+
+        MapWriter(Map<String, String> valuesByKey) {
+            this.valuesByKey = checkNotNull(valuesByKey);
+        }
+
+        @Override
+        public void saveValue(String key, Object value) {
+            save(key, "", value);
+        }
+
+        @Override
+        public void saveValueEncrypted(String key, Object value) {
+            save(key, EnvelopeEncryption.ENVELOPE_PREFIX, value);
+        }
+
+        private void save(String key, String storedFormPrefix, Object value) {
+            throwIfPresent(nextSaveFailure);
+            valuesByKey.put(key, storedFormPrefix + getAsUnchecked(() -> mapper.writeValueAsString(value)));
+        }
+
+        @Override
+        public void clearValue(String key) {
+            throwIfPresent(nextClearFailure);
+            valuesByKey.remove(key);
+        }
+
+        /// Clears `nextFailure`, and throws the failure that `nextFailure` held, if any.
+        private static void throwIfPresent(AtomicReference<@Nullable RuntimeException> nextFailure) {
+            RuntimeException failure = nextFailure.getAndSet(null);
+            if (failure != null) {
+                throw failure;
+            }
+        }
     }
 }

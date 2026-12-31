@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
@@ -117,6 +118,11 @@ public final class SqlVarStore extends BaseLifecycleComponent implements VarStor
     @Override
     public void clearValue(String key) {
         whenStartedAndNotLifecycling(() -> operations.clearValue(key));
+    }
+
+    @Override
+    public void update(Consumer<? super VarStoreTransaction> updater) {
+        whenStartedAndNotLifecycling(() -> operations.update(VarStoreChanges.collect(updater, this)));
     }
 
     @Override
@@ -235,6 +241,11 @@ public final class SqlVarStore extends BaseLifecycleComponent implements VarStor
         @Override
         public void clearValue(String key) {
             whenStartedAndNotLifecycling(() -> userOperations.clearValue(key));
+        }
+
+        @Override
+        public void update(Consumer<? super VarStoreTransaction> updater) {
+            whenStartedAndNotLifecycling(() -> userOperations.update(VarStoreChanges.collect(updater, this)));
         }
 
         @Override

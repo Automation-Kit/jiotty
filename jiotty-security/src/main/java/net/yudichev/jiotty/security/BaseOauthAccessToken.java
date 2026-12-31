@@ -14,9 +14,11 @@ import java.time.Instant;
 @JsonDeserialize
 interface BaseOauthAccessToken {
     @Value.Parameter
+    @Value.Redacted
     String accessToken();
 
     @Value.Parameter
+    @Value.Redacted
     String refreshToken();
 
     @Value.Parameter

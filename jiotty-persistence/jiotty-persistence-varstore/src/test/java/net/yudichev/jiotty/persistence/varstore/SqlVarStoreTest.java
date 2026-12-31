@@ -28,11 +28,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static net.yudichev.jiotty.common.lang.HumanReadableExceptionMessage.humanReadableMessage;
 import static net.yudichev.jiotty.common.lang.MoreThrowables.getAsUnchecked;
+import static net.yudichev.jiotty.persistence.varstore.VarStoreUpdateAssertions.assertAConcurrentSaveWaitsForTheUpdate;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Named.named;
@@ -617,6 +619,125 @@ class SqlVarStoreTest {
         flushExecutor();
 
         assertThat(readRawValue("", "since")).isEqualTo("\"2026-08-27T12:00:00Z\"");
+    }
+
+    static Stream<Arguments> updateMakesEveryChange() {
+        return Stream.of(arguments(named("the unscoped store", (UnaryOperator<VarStore>) store -> store), ""),
+                         arguments(named("a user's view", (UnaryOperator<VarStore>) store -> store.forUser("alice")), "alice"));
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void updateMakesEveryChange(UnaryOperator<VarStore> scope, String userId) {
+        configuredEncryption = Optional.of(encryption);
+        when(encryption.encrypt(VarStoreAad.of(userId, "token"), "\"secret\"")).thenReturn("ENC1$cipher");
+        when(encryption.decrypt(VarStoreAad.of(userId, "token"), "ENC1$cipher")).thenReturn("\"secret\"");
+        startVarStore();
+        scope.apply(varStore).saveValue("owner", "alice");
+        flushExecutor();
+
+        scope.apply(varStore).update(writer -> {
+            writer.saveValue("colour", "red");
+            writer.saveValueEncrypted("token", "secret");
+            writer.clearValue("owner");
+        });
+
+        assertHoldsTheUpdatedValues(scope.apply(varStore));
+        varStore.stop();
+        startVarStore();
+        assertHoldsTheUpdatedValues(scope.apply(varStore));
+    }
+
+    private static void assertHoldsTheUpdatedValues(VarStore store) {
+        assertThat(store.readValue(String.class, "colour")).contains("red");
+        assertThat(store.readValueEncrypted(String.class, "token")).contains("secret");
+        assertThat(store.readValue(String.class, "owner")).isEmpty();
+    }
+
+    /// The database accepts the first two writes of the update and rejects the third.
+    @Test
+    void updateRejectedByTheDatabase_writesNoRow() {
+        startVarStore();
+        VarStore alice = varStore.forUser("alice");
+        alice.saveValue("owner", "alice");
+        flushExecutor();
+        postgres.execute("ALTER TABLE " + TABLE_NAME + " ADD CONSTRAINT value_rejected CHECK (value <> '\"" + ROW_VALUE + "\"')");
+
+        alice.update(writer -> {
+            writer.saveValue("colour", "red");
+            writer.clearValue("owner");
+            writer.saveValue("token", ROW_VALUE);
+        });
+
+        assertThat(taskFailure).succeedsWithin(Duration.ofSeconds(10)).satisfies(failure -> assertCarriesSqlStateAlone(failure, "23514"));
+        assertThat(alice.exportEntries()).as("the stored rows").containsExactly(new VarStore.ExportedEntry("owner", false, "\"alice\""));
+
+        alice.saveValue("shape", "square");
+        flushExecutor();
+        assertThat(readRawValue("alice", "shape")).as("a write that follows the rejected update").isEqualTo("\"square\"");
+    }
+
+    static Stream<Arguments> changesThatChangeNoValue_writeNoRow() {
+        Consumer<VarStoreWriter> unchangingChanges = writer -> {
+            writer.saveValue("ts_key", "value");
+            writer.clearValue("absent");
+        };
+        return Stream.of(arguments(named("on the store", (Consumer<VarStore>) unchangingChanges::accept)),
+                         arguments(named("in an update", (Consumer<VarStore>) store -> store.update(unchangingChanges))));
+    }
+
+    /// Saving the value that is already stored, and clearing a key that holds no value, write no row.
+    @ParameterizedTest
+    @MethodSource
+    void changesThatChangeNoValue_writeNoRow(Consumer<VarStore> changes) {
+        startVarStore();
+        varStore.saveValue("ts_key", "value");
+        flushExecutor();
+        var timestamps = readTimestamps();
+
+        changes.accept(varStore);
+        flushExecutor();
+
+        assertThat(readTimestamps()).isEqualTo(timestamps);
+    }
+
+    static Stream<Arguments> updateThatFails_changesNothing() {
+        return Stream.of(arguments(named("the updater throws", (Consumer<VarStoreWriter>) _ -> {
+                                       throw new IllegalStateException("rejected");
+                                   }),
+                                   "rejected"),
+                         arguments(named("encryption is not configured", (Consumer<VarStoreWriter>) writer -> writer.saveValueEncrypted("token", "secret")),
+                                   "not configured with encryption"));
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void updateThatFails_changesNothing(Consumer<VarStoreWriter> failingChange, String expectedMessage) {
+        startVarStore();
+        VarStore alice = varStore.forUser("alice");
+        alice.saveValue("owner", "alice");
+
+        assertThatThrownBy(() -> alice.update(writer -> {
+            writer.saveValue("colour", "red");
+            writer.clearValue("owner");
+            failingChange.accept(writer);
+        })).isInstanceOf(IllegalStateException.class).hasMessageContaining(expectedMessage);
+
+        assertThat(alice.keysStartingWith("")).containsExactly("owner");
+    }
+
+    static Stream<UnaryOperator<VarStore>> aConcurrentSaveWaitsForAnUpdate() {
+        return Stream.of(store -> store, store -> store.forUser("alice"));
+    }
+
+    @ParameterizedTest
+    @MethodSource
+    void aConcurrentSaveWaitsForAnUpdate(UnaryOperator<VarStore> scope) {
+        configuredEncryption = Optional.of(encryption);
+        when(encryption.encrypt(any(), any())).thenReturn("ENC1$cipher");
+        startVarStore();
+
+        assertAConcurrentSaveWaitsForTheUpdate(scope.apply(varStore));
     }
 
     private void startVarStore() {

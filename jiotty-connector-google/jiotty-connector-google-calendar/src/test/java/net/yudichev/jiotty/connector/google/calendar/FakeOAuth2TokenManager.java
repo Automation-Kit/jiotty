@@ -19,6 +19,7 @@ final class FakeOAuth2TokenManager implements OAuth2TokenManager {
     private final CopyOnWriteArrayList<Consumer<? super AuthState>> handlers = new CopyOnWriteArrayList<>();
     private final List<String> invalidations = new ArrayList<>();
     private final List<String> invalidatedAccessTokens = new ArrayList<>();
+    private final List<Identification> identifications = new ArrayList<>();
     private int revocationCount;
     private volatile AuthState state;
 
@@ -67,6 +68,11 @@ final class FakeOAuth2TokenManager implements OAuth2TokenManager {
     }
 
     @Override
+    public void identifyResourceOwner(String accessToken, String resourceOwnerId) {
+        identifications.add(new Identification(accessToken, resourceOwnerId));
+    }
+
+    @Override
     public CompletableFuture<Void> revoke() {
         revocationCount++;
         setState(new AuthState.PermanentFailure("revoked"));
@@ -81,7 +87,20 @@ final class FakeOAuth2TokenManager implements OAuth2TokenManager {
         return invalidatedAccessTokens;
     }
 
+    /// Every call of [#identifyResourceOwner], in order.
+    List<Identification> identifications() {
+        return identifications;
+    }
+
     int revocationCount() {
         return revocationCount;
+    }
+
+    /// The arguments of one call of [#identifyResourceOwner].
+    record Identification(String accessToken, String resourceOwnerId) {
+        Identification {
+            checkNotNull(accessToken);
+            checkNotNull(resourceOwnerId);
+        }
     }
 }

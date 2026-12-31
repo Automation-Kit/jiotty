@@ -16,10 +16,12 @@ import java.io.OutputStream;
 import java.lang.annotation.Retention;
 import java.lang.annotation.Target;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -128,6 +130,20 @@ public class LocalLoginOAuth2TokenManager extends OAuth2TokenManagerImpl {
             httpServer.start();
             return callbackUrl;
         });
+    }
+
+    /// @param query must consist of one or more `name=value` pairs, separated by `&`
+    /// @return a map with one entry per distinct parameter name in `query`:
+    /// - the key is the URL-decoded name of the parameter;
+    /// - the value is the URL-decoded value of the last parameter with that name.
+    private static Map<String, String> splitQuery(String query) {
+        var queryValuesByKey = new HashMap<String, String>();
+        for (String pair : query.split("&")) {
+            int idx = pair.indexOf('=');
+            queryValuesByKey.put(URLDecoder.decode(pair.substring(0, idx), US_ASCII),
+                                 URLDecoder.decode(pair.substring(idx + 1), US_ASCII));
+        }
+        return queryValuesByKey;
     }
 
     @Override

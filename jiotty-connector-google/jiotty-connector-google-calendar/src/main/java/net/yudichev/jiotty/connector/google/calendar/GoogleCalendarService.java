@@ -97,6 +97,9 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
     /// `calendarList` sync token from the last successful sync, or `null` when a full list is needed (first sync, or after the token expired).
     @GuardedBy("executor")
     private @Nullable String calendarListSyncToken;
+    /// The id of the account's primary calendar. The id identifies the Google account. `null` until a listing has included that calendar.
+    @GuardedBy("executor")
+    private @Nullable String primaryCalendarId;
     private SchedulingExecutor executor;
     /// Runs the calendar-list syncs one after another, so each sync reads the [#calendarListSyncToken] and [#calendarsById] the previous one left.
     private SequentialOperationQueue syncQueue;
@@ -203,17 +206,20 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
                                     listing,
                                     "Applying the Google calendar list",
                                     (lastPage, failure) -> failure == null
-                                                           ? completedFuture(applySync(syncToken, entries, lastPage))
+                                                           ? completedFuture(applySync(token, syncToken, entries, lastPage))
                                                            : onSyncFailure(token, syncToken, failure));
     }
 
+    /// @param token     the access token that the listing's requests carried
     /// @param syncToken the token the listing continued from, or `null` for a full listing, which replaces every calendar
-    private CalendarsResult applySync(@Nullable String syncToken, List<CalendarListEntry> entries, CalendarList lastPage) {
+    private CalendarsResult applySync(String token, @Nullable String syncToken, List<CalendarListEntry> entries, CalendarList lastPage) {
         if (syncToken == null) {
             calendarsById.clear();
         }
         for (CalendarListEntry entry : entries) {
-            // A full listing leaves hidden calendars out and an incremental one reports them, so a hidden entry is removed here as a deleted one is.
+            if (Boolean.TRUE.equals(entry.getPrimary())) {
+                primaryCalendarId = entry.getId();
+            }
             if (Boolean.TRUE.equals(entry.getDeleted()) || Boolean.TRUE.equals(entry.getHidden())) {
                 calendarsById.remove(entry.getId());
             } else {
@@ -232,6 +238,10 @@ public class GoogleCalendarService extends BaseLifecycleComponent implements Cal
         String nextSyncToken = lastPage.getNextSyncToken();
         if (nextSyncToken != null) {
             calendarListSyncToken = nextSyncToken;
+        }
+        if (primaryCalendarId != null) {
+            // Repeated on every sync, because `tokenManager` ignores the call when a refresh has replaced `token` since the listing started.
+            tokenManager.identifyResourceOwner(token, primaryCalendarId);
         }
         return new Calendars(ImmutableList.copyOf(calendarsById.values()));
     }

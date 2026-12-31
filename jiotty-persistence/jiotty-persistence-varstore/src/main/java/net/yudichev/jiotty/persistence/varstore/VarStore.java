@@ -8,15 +8,21 @@ import org.jspecify.annotations.Nullable;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 /// A key-value store.
-public interface VarStore {
-    void saveValue(String key, Object value);
-
-    void clearValue(String key);
+public interface VarStore extends VarStoreWriter {
+    /// Runs `updater`, then makes every change that `updater` requested, or no change at all. No other call on this store, or on another view of the same
+    /// values, changes or returns a value between the start of `updater` and the last of the changes. A change can therefore depend on a value that `updater`
+    /// read.
+    ///
+    /// @param updater requests the changes through the given [VarStoreTransaction]. The `updater` must return quickly, must not wait for another thread, and
+    ///                must not call any [VarStore]. The [VarStoreTransaction] must not be used after `updater` returns. If `updater` throws, no change is made.
+    /// @throws IllegalStateException if `updater` saves an encrypted value and the store was not configured with encryption. No change is made then.
+    void update(Consumer<? super VarStoreTransaction> updater);
 
     /// Deletes every value held in this store's current scope: on a user-scoped view obtained from [#forUser], all of that user's values.
     ///
@@ -38,11 +44,6 @@ public interface VarStore {
     Set<String> keysStartingWith(String prefix);
 
     <T> Optional<T> readValue(TypeToken<T> type, String key);
-
-    /// Persists `value` encrypted at rest. Callers must use [#readValueEncrypted] to read values written via this method.
-    ///
-    /// @throws IllegalStateException if the store was not configured with encryption
-    void saveValueEncrypted(String key, Object value);
 
     /// Reads a value written by [#saveValueEncrypted]. The stored value must be an encryption envelope; a value stored under this key in any other form is a
     /// broken invariant and is rejected rather than returned as plaintext.

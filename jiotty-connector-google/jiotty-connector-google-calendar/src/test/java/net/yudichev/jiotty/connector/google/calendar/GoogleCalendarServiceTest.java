@@ -18,6 +18,7 @@ import net.yudichev.jiotty.common.time.calendar.CalendarEvent;
 import net.yudichev.jiotty.common.time.calendar.CalendarService.CalendarsResult;
 import net.yudichev.jiotty.common.time.calendar.CalendarService.CalendarsResult.Calendars;
 import net.yudichev.jiotty.common.time.calendar.CalendarService.CalendarsResult.NotYetAuthenticated;
+import net.yudichev.jiotty.connector.google.calendar.FakeOAuth2TokenManager.Identification;
 import net.yudichev.jiotty.security.OAuth2TokenManager;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -157,7 +158,47 @@ class GoogleCalendarServiceTest {
                 .containsExactly(tuple(HOME_ID, "Home renamed"));
     }
 
-    /// A full listing leaves out the calendars the user hid, so an incremental one reporting a calendar as hidden removes it, keeping the two alike.
+    /// The id of the primary calendar identifies the Google account, and a user can hide that calendar.
+    @ParameterizedTest(name = "hidden: {0}")
+    @ValueSource(booleans = {false, true})
+    void retrieveCalendars_identifiesTheAccountByItsPrimaryCalendar(boolean primaryCalendarHidden) {
+        startService(request -> ok(request, """
+                                            {"items":[
+                                              {"id":"%s","summary":"Work"},
+                                              {"id":"%s","summary":"Home","primary":true,"hidden":%s}
+                                            ],"nextSyncToken":"sync-1"}""".formatted(WORK_ID, HOME_ID, primaryCalendarHidden)));
+
+        assertThat(retrieveCalendars()).extracting(Calendar::name)
+                                       .isEqualTo(primaryCalendarHidden ? List.of("Work") : List.of("Work", "Home"));
+        assertThat(tokenManager.identifications()).containsExactly(new Identification(ACCESS_TOKEN, HOME_ID));
+    }
+
+    /// An incremental listing has no entry for an unchanged primary calendar, and still identifies the account with the access token of that listing.
+    @Test
+    void retrieveCalendars_incrementalSync_identifiesTheAccountAgain() {
+        startService(request -> hasSyncToken(request, "sync-1")
+                                ? ok(request, """
+                                              {"items":[],"nextSyncToken":"sync-2"}""")
+                                : ok(request, """
+                                              {"items":[{"id":"%s","summary":"Home","primary":true}],"nextSyncToken":"sync-1"}""".formatted(HOME_ID)));
+        retrieveCalendars();
+        tokenManager.setState(new AuthState.Success("access-token-2"));
+
+        retrieveCalendars();
+
+        assertThat(tokenManager.identifications()).containsExactly(new Identification(ACCESS_TOKEN, HOME_ID),
+                                                                   new Identification("access-token-2", HOME_ID));
+    }
+
+    @Test
+    void retrieveCalendars_listingWithoutAPrimaryCalendar_identifiesNoAccount() {
+        startService(GoogleCalendarServiceTest::createHomeCalendarListResponse);
+
+        assertThat(retrieveCalendars()).hasSize(1);
+
+        assertThat(tokenManager.identifications()).isEmpty();
+    }
+
     @Test
     void retrieveCalendars_incrementalSync_dropsACalendarTheUserHid() {
         startService(request -> hasSyncToken(request, "sync-1")
