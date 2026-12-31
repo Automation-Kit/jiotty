@@ -14,6 +14,7 @@ import net.yudichev.jiotty.user.persistence.UserPersistence.UserStateListener;
 import net.yudichev.jiotty.user.persistence.UserStatePublisher.IdentitySubscription;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -32,6 +33,7 @@ import static net.yudichev.jiotty.user.persistence.BaseUserChangeContractTest.ID
 import static net.yudichev.jiotty.user.persistence.BaseUserChangeContractTest.OTHER_IDENTITY;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Isolated("two tests assert on every line that UserStatePublisher logs, and a concurrent test could make UserStatePublisher log more lines")
 class UserStatePublisherTest {
     private static final Instant CREATED_AT = Instant.parse("2026-03-01T10:00:00Z");
     private static final UserProfile PROFILE = new UserProfile("u1", "user@example.com", Optional.of("Alex"), UTC, CREATED_AT, CREATED_AT);

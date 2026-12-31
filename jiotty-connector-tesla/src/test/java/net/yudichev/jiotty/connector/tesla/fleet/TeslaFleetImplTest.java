@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -68,7 +69,11 @@ import static org.mockito.Mockito.when;
 /// Covers the credential-rejection hook every Fleet call goes through, and how Tesla's answers to a vehicle command map to a [CommandResult]. Vehicle calls
 /// address a VIN-shaped [#VIN], so the PII log guard fails a test whose call logs or reports the VIN unredacted.
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(TeslaFleetImplTest.FLEET_LOGGER_NAME)
 class TeslaFleetImplTest {
+    /// Every test class that captures this logger with [LogCapture] must hold the [ResourceLock] of this name. A second capture of a logger receives no lines
+    /// while the first capture is open.
+    static final String FLEET_LOGGER_NAME = "net.yudichev.jiotty.connector.tesla.fleet";
     private static final String BASE_URL = "https://fleet.example.com/api/1";
     private static final String LOG_SUBJECT_ID = "user-1";
     private static final String ACCESS_TOKEN = "access-token-1";
@@ -148,7 +153,7 @@ class TeslaFleetImplTest {
     /// An administrator can turn DEBUG on in production, so the VIN must stay out of the DEBUG lines too.
     @Test
     void responseBodyWithAVin_staysOutOfTheLogAndTheFailures() {
-        try (var fleetLog = LogCapture.capture("net.yudichev.jiotty.connector.tesla.fleet", Level.DEBUG);
+        try (var fleetLog = LogCapture.capture(FLEET_LOGGER_NAME, Level.DEBUG);
              var restLog = LogCapture.capture(RestClients.class, Level.DEBUG)) {
             CompletableFuture<List<TeslaVehicleData>> vehicles = teslaFleet.listVehicles();
             respondWith(OK_200, "{\"response\":[{\"id\":\"1\",\"vin\":\"" + VIN + "\",\"display_name\":\"Rocket\"}]}");
@@ -174,7 +179,7 @@ class TeslaFleetImplTest {
     void requestWithoutALogSubject_isLoggedWithItsNumberAlone() {
         teslaFleet.stop();
         startTeslaFleet("");
-        try (var fleetLog = LogCapture.capture("net.yudichev.jiotty.connector.tesla.fleet", Level.DEBUG)) {
+        try (var fleetLog = LogCapture.capture(FLEET_LOGGER_NAME, Level.DEBUG)) {
             teslaFleet.listVehicles();
 
             assertThat(fleetLog.lines()).anySatisfy(line -> assertThat(line.message()).contains("[1] executing GET"));

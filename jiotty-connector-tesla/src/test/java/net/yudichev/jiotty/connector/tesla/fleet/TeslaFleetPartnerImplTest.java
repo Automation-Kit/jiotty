@@ -15,12 +15,12 @@ import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import org.apache.logging.log4j.Level;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -55,6 +55,7 @@ import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubCalls;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.stubDeferredCalls;
 import static net.yudichev.jiotty.common.rest.OkHttpStubs.takeOnlyPendingCall;
 import static net.yudichev.jiotty.connector.tesla.fleet.FleetCallAssertions.assertFailsWithStatus;
+import static net.yudichev.jiotty.connector.tesla.fleet.TeslaFleetImplTest.FLEET_LOGGER_NAME;
 import static net.yudichev.jiotty.connector.tesla.fleet.TeslaFleetPartnerImpl.PARTNER_ACCOUNTS_PATH;
 import static net.yudichev.jiotty.connector.tesla.fleet.TeslaFleetPartnerImpl.PARTNER_PUBLIC_KEY_PATH;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +67,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@ResourceLock(FLEET_LOGGER_NAME)
 class TeslaFleetPartnerImplTest {
     private static final String BASE_URL = "https://fleet.example.com/api/1";
     private static final String CLIENT_ID = "client-id";
@@ -79,7 +81,7 @@ class TeslaFleetPartnerImplTest {
     @Mock
     private OkHttpClient httpClient;
     private List<PendingCall> pendingCalls;
-    private @Nullable TeslaFleetPartnerImpl partner;
+    private TeslaFleetPartnerImpl partner;
 
     @BeforeEach
     void setUp() {
@@ -149,7 +151,7 @@ class TeslaFleetPartnerImplTest {
         stubCalls(tokenHttpClient, request -> response(request, OK_200, tokenResponseJson));
         restartWithTheClientsOf(httpClientFactory, customiserCaptor, tokenHttpClient);
 
-        try (var fleetLog = LogCapture.capture("net.yudichev.jiotty.connector.tesla.fleet", Level.DEBUG);
+        try (var fleetLog = LogCapture.capture(FLEET_LOGGER_NAME, Level.DEBUG);
              var restLog = LogCapture.capture(RestClients.class, Level.DEBUG)) {
             CompletableFuture<PartnerAccount> result = partner.registerPartnerDomain(DOMAIN);
             pendingCalls.forEach(call -> call.fail(new IOException("connection reset")));
@@ -286,7 +288,6 @@ class TeslaFleetPartnerImplTest {
         when(tokenHttpClient.dispatcher()).thenReturn(tokenDispatcher);
 
         partner.stop();
-        partner = null;
 
         assertThat(fleetExecutor.isShutdown()).as("the client of the Fleet endpoint").isTrue();
         verify(fleetDispatcher).cancelAll();
