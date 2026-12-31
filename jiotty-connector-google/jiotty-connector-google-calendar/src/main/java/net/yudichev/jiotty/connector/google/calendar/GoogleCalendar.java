@@ -12,6 +12,7 @@ import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.common.rest.HttpResponseException;
 import net.yudichev.jiotty.common.time.calendar.Calendar;
 import net.yudichev.jiotty.common.time.calendar.CalendarEvent;
+import net.yudichev.jiotty.common.time.calendar.CalendarService;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -65,10 +66,11 @@ final class GoogleCalendar implements Calendar, StringFormattable {
     /// What [#fetchEvents] does, completing its failure messages.
     private final String eventsFetchDescription;
 
-    /// @param ownerExecutor              the owning service's executor, on which each request's outcome is read
-    /// @param accessTokenSupplier        supplies the token every request carries; once the owning service has stopped, must return a future that never
-    ///                                   completes
-    /// @param ownerStartedCheck          whether the owning service is still started, read on `ownerExecutor` as each request's outcome is
+    /// @param ownerExecutor              the executor of the [CalendarService] that listed this calendar, on which each request's outcome is read
+    /// @param accessTokenSupplier        supplies the token that every request carries; once that [CalendarService] has stopped, must return a future that
+    ///                                   never completes
+    /// @param ownerStartedCheck          returns `true` if that [CalendarService] is still started; called on `ownerExecutor` when each request's outcome is
+    ///                                   read
     /// @param credentialRejectionHandler invoked on `ownerExecutor` with the access token Google rejected and the rejection's description
     public GoogleCalendar(GoogleCalendarApi api,
                           TaskExecutor ownerExecutor,

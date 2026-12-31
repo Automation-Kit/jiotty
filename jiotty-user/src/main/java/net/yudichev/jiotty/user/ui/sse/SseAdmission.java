@@ -9,7 +9,7 @@ public interface SseAdmission {
 
     /// Takes a slot for one more stream, or refuses when the budget is spent.
     ///
-    /// @return whether the stream may open; one that may must later give its slot back through [#release()]
+    /// @return `true` if the stream may open, in which case the caller must call [#release()] once the stream has ended
     boolean tryAdmit();
 
     /// Gives back the slot one stream held.

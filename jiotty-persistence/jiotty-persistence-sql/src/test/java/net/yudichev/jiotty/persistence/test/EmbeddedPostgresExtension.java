@@ -139,7 +139,7 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
         });
     }
 
-    /// @return whether a schema version is stored for `domainName`, `false` also when no domain has ever been initialised
+    /// @return `true` if [PersistenceDomainServiceImpl#META_TABLE] holds a version for `domainName`; `false` also when no domain has ever been initialised
     public boolean schemaVersionStored(String domainName) {
         if (!tableExists(PersistenceDomainServiceImpl.META_TABLE)) {
             return false;
@@ -155,7 +155,7 @@ public final class EmbeddedPostgresExtension implements BeforeAllCallback, After
         });
     }
 
-    /// @return whether the `public` schema holds a table named `tableName`
+    /// @return `true` if the `public` schema holds a table named `tableName`
     public boolean tableExists(String tableName) {
         return getAsUnchecked(() -> {
             try (Connection connection = dataSource().getConnection();

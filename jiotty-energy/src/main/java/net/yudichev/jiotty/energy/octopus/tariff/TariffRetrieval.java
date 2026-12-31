@@ -20,7 +20,9 @@ interface TariffRetrieval {
     /// @return the retrieval that `outcome` calls for before the next daily one, and the next refresh time that `outcome` implies
     RetrievalPlan plan(RetrievalOutcome outcome, Instant now);
 
-    /// @param pricesPublished whether the published result is prices
-    /// @return whether a failed retrieval is published at once, rather than at the next daily retrieval if the failures persist
+    /// @param pricesPublished `true` if the result last published for the tariff is prices; `false` if that result is a failure, or if no result has been
+    ///                        published
+    /// @return `true` if the failure of a retrieval must be published at once; `false` if the failure must be published at the next daily retrieval, and only
+    ///         if no prices have been retrieved by then
     boolean publishesFailureAtOnce(boolean pricesPublished);
 }

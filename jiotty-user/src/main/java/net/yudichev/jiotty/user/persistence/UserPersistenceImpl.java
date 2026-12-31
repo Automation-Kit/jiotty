@@ -655,7 +655,7 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
         });
     }
 
-    /// @return whether this call advanced the user's last-active instant to `activeAt`
+    /// @return `true` if this call advanced the user's last-active instant to `activeAt`
     private boolean touchLastActive(Connection connection, String userId, Instant activeAt) throws SQLException {
         Timestamp at = Timestamp.from(activeAt);
         return doUpdate(connection, touchLastActiveSql, -1, stmt -> {
@@ -778,8 +778,8 @@ public class UserPersistenceImpl extends BaseLifecycleComponent implements UserP
     /// Commits a write to `userId`'s record and, when the write changed the record, publishes the record as the write left it. A commit that reports a
     /// failure may still have taken effect, so the record is then read again from the database and published before the failure propagates.
     ///
-    /// @param historyDisabled whether the user's activity history is disabled as the write leaves it
-    /// @param recordChanged   whether the write changed any value that a [UserRecord] holds
+    /// @param historyDisabled `true` if the user's [UserRecord#activityHistoryDisabled()] is `true` after the write
+    /// @param recordChanged   `true` if the write changed any value that a [UserRecord] holds
     private void commitAndPublishRecord(Connection connection, String userId, boolean historyDisabled, boolean recordChanged) throws SQLException {
         UserRecord record = recordChanged ? selectRecord(connection, userId, historyDisabled) : null;
         try {

@@ -111,7 +111,7 @@ final class CredentialRejectionAndServerErrorLoggingInterceptor implements Inter
         }
     }
 
-    /// @param afterAnotherHeader whether another header precedes the header named `name`, in which case a comma separates the two
+    /// @param afterAnotherHeader `true` if another header precedes the header named `name`, in which case a comma separates the two
     private static void appendName(Appendable appendable, String name, boolean afterAnotherHeader) {
         if (afterAnotherHeader) {
             Append.to(appendable, ", ");

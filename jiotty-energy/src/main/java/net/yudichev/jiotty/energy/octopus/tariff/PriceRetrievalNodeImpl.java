@@ -77,7 +77,7 @@ final class PriceRetrievalNodeImpl extends BaseServerNode implements PriceRetrie
 
     /// Stores the retrieval that has ended since the last wave as [#outcome()], and arms the attempt that its plan calls for in place of the armed one.
     ///
-    /// @return whether a retrieval has ended
+    /// @return `true` if a retrieval has ended since the last wave
     private boolean applyPendingOutcome(Instant now) {
         RetrievalOutcome pendingOutcome = this.pendingOutcome;
         if (pendingOutcome == null) {

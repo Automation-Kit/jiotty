@@ -23,6 +23,9 @@ interface BaseToolInputSchema {
         return "object";
     }
 
+    /// @return a map with one entry per argument of the tool:
+    /// - the key is the argument's name;
+    /// - the value is the argument's schema.
     Map<String, ToolProperty> properties();
 
     /// Which arguments the model must supply. The model may omit any argument missing from this list, so the caller has to handle that argument's absence.

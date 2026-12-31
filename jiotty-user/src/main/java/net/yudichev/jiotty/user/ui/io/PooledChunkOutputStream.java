@@ -29,7 +29,7 @@ final class PooledChunkOutputStream extends OutputStream {
     /// The chunk being written; `null` before the first write and after [#release()].
     private RetainableByteBuffer.@Nullable Mutable current;
 
-    /// @param direct whether the chunks are direct buffers, which a socket write takes without a copy
+    /// @param direct `true` for direct chunks, `false` for heap chunks
     public PooledChunkOutputStream(ByteBufferPool pool, boolean direct) {
         this.pool = checkNotNull(pool, "pool");
         this.direct = direct;

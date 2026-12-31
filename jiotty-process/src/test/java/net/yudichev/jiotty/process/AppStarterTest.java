@@ -141,7 +141,7 @@ class AppStarterTest {
 
     /// @param reason          the reason with which the panic was reported
     /// @param cause           the cause with which the panic was reported
-    /// @param loggingShutDown whether logging had been shut down by the time the panic was reported
+    /// @param loggingShutDown `true` if logging had been shut down by the time the panic was reported
     private record ReportedPanic(String reason, Throwable cause, boolean loggingShutDown) {
         ReportedPanic {
             checkNotNull(reason);

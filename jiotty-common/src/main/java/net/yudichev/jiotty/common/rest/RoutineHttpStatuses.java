@@ -30,7 +30,7 @@ public record RoutineHttpStatuses(Set<Integer> statuses) {
         return new RoutineHttpStatuses(ImmutableSet.copyOf(statuses));
     }
 
-    /// @return whether a response with `status` is routine
+    /// @return `true` if a response with `status` is routine
     public boolean contains(int status) {
         return statuses.contains(status);
     }

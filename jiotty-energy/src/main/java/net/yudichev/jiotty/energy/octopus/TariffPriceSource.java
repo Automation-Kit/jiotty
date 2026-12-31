@@ -13,7 +13,7 @@ public sealed interface TariffPriceSource {
     ///
     /// @param service                 the service that publishes the tariff's prices
     /// @param pricing                 [TariffPricing#DYNAMIC] or [TariffPricing#PUBLISHED]
-    /// @param supplierManagedCharging whether Octopus manages the charging of the customer's car on this tariff
+    /// @param supplierManagedCharging `true` if Octopus manages the charging of the customer's car on this tariff
     /// @param productName             the full name of the tariff's product, as Octopus publishes it
     record Priced(OctopusTariffPriceService service, TariffPricing pricing, boolean supplierManagedCharging, String productName) implements TariffPriceSource {
         public Priced {

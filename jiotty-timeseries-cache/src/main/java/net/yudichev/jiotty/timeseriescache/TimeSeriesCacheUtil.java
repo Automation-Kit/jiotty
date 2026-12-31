@@ -8,9 +8,13 @@ import java.util.Map;
 import java.util.Optional;
 
 final class TimeSeriesCacheUtil {
-    /// Walks the slot grid `[from, to]` at `step` and emits, in chronological order, only the slots that carry a present value. Each slot's state is taken from
-    /// `hits` first (the cached rows) then `computedValues` (the freshly-resolved rows); a slot whose [Optional] is empty is a tombstone (definitively empty)
-    /// and a slot absent from both maps was never resolved — both are excluded from the result.
+    /// Looks up each slot of the grid `[from, to]` at `step`, first in `hits` (the cached rows) and then in `computedValues` (the freshly resolved rows). A
+    /// slot has no value if its [Optional] is empty, or if neither map holds the slot because the slot was never resolved.
+    ///
+    /// @param <T> the type of the values
+    /// @return a map with one entry per slot that has a value, in chronological order:
+    /// - the key is the start of the slot;
+    /// - the value is the slot's value.
     public static <T> ImmutableMap<Instant, T> buildOrderedMap(Instant from,
                                                                Instant to,
                                                                Duration step,

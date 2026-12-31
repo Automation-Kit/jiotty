@@ -214,7 +214,7 @@ public final class AsyncExchange {
 
     /// Runs `task` on a container thread, whatever the state of the exchange.
     ///
-    /// @return whether the container accepted the task
+    /// @return `true` if the container accepted the task
     private boolean tryExecute(Runnable task) {
         try {
             container.execute(task);

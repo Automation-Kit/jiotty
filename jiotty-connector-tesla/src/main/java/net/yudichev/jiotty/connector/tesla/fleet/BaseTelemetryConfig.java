@@ -23,6 +23,9 @@ interface BaseTelemetryConfig {
 
     int port();
 
+    /// @return a map with one entry per [TelemetryField] that the vehicle sends:
+    /// - the key is the field's name, such as [TelemetryField.TDetailedChargeState#NAME];
+    /// - the value is the parameters that control how often the vehicle sends the field.
     @JsonProperty("fields")
     Map<String, TelemetryFieldParams> fieldParams();
 

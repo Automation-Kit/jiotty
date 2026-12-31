@@ -69,7 +69,7 @@ public interface VarStore {
     /// An element of [#exportEntries()].
     ///
     /// @param key       the entry's scope-relative key
-    /// @param redacted  whether the value is redacted, which a value stored encrypted at rest always is
+    /// @param redacted  `true` if the value is redacted, which a value stored encrypted at rest always is
     /// @param valueJson the value's JSON; `null` when the value is redacted, because a secret is never decrypted for export
     record ExportedEntry(String key, boolean redacted, @Nullable String valueJson) {
         public ExportedEntry {

@@ -193,7 +193,7 @@ public enum RateSchedule {
     /// @param from      the segment's start, inclusive
     /// @param to        the segment's end, exclusive
     /// @param price     the price in pence per kWh including VAT for a customer who pays by direct debit
-    /// @param openEnded whether the segment was cut from a row with no end date. Octopus can still end such a row, so the price of a slot after now under
+    /// @param openEnded `true` if the segment was cut from a row with no end date. Octopus can still end such a row, so the price of a slot after now under
     ///                  the segment is not final, whatever the segment's own end.
     public record RateSegment(Instant from, Instant to, double price, boolean openEnded) {
         public RateSegment {

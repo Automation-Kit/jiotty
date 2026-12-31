@@ -24,7 +24,9 @@ public final class OptionValueRejectedException extends IllegalArgumentException
         return reason;
     }
 
-    /// The values behind the case — a bound, a limit — as data rather than as formatted text.
+    /// @return a map with one entry per bound that the rejection reports, empty if the rejection reports no bound:
+    /// - the key is the name of the bound, such as [OptionRejection#PARAM_MIN];
+    /// - the value is the bound.
     public Map<String, Object> params() {
         return params;
     }

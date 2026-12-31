@@ -305,8 +305,8 @@ public final class OctopusStreams {
     /// @param <V>                    the cached value type
     /// @param rowsByStart            the rows by their start; their windows must not overlap
     /// @param validToExclusiveGetter the row's end, exclusive; null when the row covers every later slot
-    /// @param openEndedCheck         whether Octopus can still end the row's price before a slot that the row covers: its price for a slot after `now` is
-    ///                               not final
+    /// @param openEndedCheck         returns `true` if Octopus gave the row no end date. Octopus can still end such a row, so the row's price for a slot
+    ///                               after `now` is not final.
     private static <T, V> Map<Instant, Optional<V>> mapSlotsToCoveringWindow(SortedSet<Instant> requestedMissingSlots,
                                                                              NavigableMap<Instant, T> rowsByStart,
                                                                              Function<T, @Nullable Instant> validToExclusiveGetter,
@@ -333,8 +333,11 @@ public final class OctopusStreams {
         return result;
     }
 
-    /// @param <T> the row type: [StandardUnitRate] or [StandingCharge]
-    /// @return the rows for which [#appliesToDirectDebit] holds, by their start; their windows do not overlap
+    /// @param <T>  the row type: [StandardUnitRate] or [StandingCharge]
+    /// @param rows the rows to index; the windows of the rows for which [#appliesToDirectDebit] returns `true` must not overlap
+    /// @return a map with one entry per row for which [#appliesToDirectDebit] returns `true`:
+    /// - the key is the row's start, which `validFromGetter` returns;
+    /// - the value is the row.
     static <T> NavigableMap<Instant, T> indexDirectDebitRowsByStart(List<T> rows,
                                                                     Function<T, Instant> validFromGetter,
                                                                     Function<T, Optional<String>> paymentMethodGetter) {
@@ -359,7 +362,7 @@ public final class OctopusStreams {
     /// A [RateSegment] without its start, which is the key of the map that [#indexByStart] builds.
     ///
     /// @param to        the segment's end, exclusive
-    /// @param openEnded whether the segment was cut from a row with no end date, so that the price of a slot after now under the segment is not final
+    /// @param openEnded `true` if the segment was cut from a row with no end date, so that the price of a slot after now under the segment is not final
     /// @param price     the price of each slot that the segment covers, in the form that the stream caches
     private record IndexedRateSegment(Instant to, boolean openEnded, Optional<UnitPrice> price) {
         private IndexedRateSegment {

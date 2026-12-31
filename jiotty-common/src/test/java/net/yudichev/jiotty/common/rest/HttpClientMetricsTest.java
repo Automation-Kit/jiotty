@@ -455,7 +455,7 @@ class HttpClientMetricsTest {
 
     /// Creates a client whose innermost interceptor cancels each call and then returns a 200 response to the call.
     ///
-    /// @param streaming    whether the client is one that [HttpClientFactory#newStreamingClient] creates
+    /// @param streaming    `true` if [HttpClientFactory#newStreamingClient] creates the client; `false` if [HttpClientFactory#newClient] does
     /// @param cancellation cancels the call that the interceptor passes
     private OkHttpClient createClientCancellingEachCall(boolean streaming, Consumer<? super Call> cancellation) {
         Consumer<OkHttpClient.Builder> customiser = builder -> builder.addInterceptor(chain -> {

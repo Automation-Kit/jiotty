@@ -1475,7 +1475,7 @@ class UserPersistenceImplTest {
     /// @param table        the name of the column's table, without the domain's prefix
     /// @param column       the column's name
     /// @param dataType     the column's type, as `information_schema.columns.data_type` names it
-    /// @param nullable     whether the column accepts `null`
+    /// @param nullable     `true` if the column accepts `null`
     /// @param defaultValue the column's default expression; `null` when the column has no default
     private record ColumnDescription(String table, String column, String dataType, boolean nullable, @Nullable String defaultValue) {}
 

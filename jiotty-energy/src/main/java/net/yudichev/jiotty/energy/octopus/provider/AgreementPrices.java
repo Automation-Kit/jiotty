@@ -74,7 +74,7 @@ final class AgreementPrices {
         ///
         /// @param result          the service's latest result; empty until it delivers one
         /// @param nextRefreshTime the service's latest next refresh time; empty until it delivers one
-        /// @param dynamic         whether the tariff is Agile, whose prices are joined with the region's forecast
+        /// @param dynamic         `true` if the tariff is Agile, whose prices are joined with the region's forecast
         record Priced(Optional<PriceResult> result, Optional<Instant> nextRefreshTime, boolean dynamic) implements TariffPriceState {
             public Priced {
                 checkNotNull(result);

@@ -20,6 +20,9 @@ interface BaseTelemetryFleetStatus {
     @JsonProperty("unpaired_vins")
     List<String> unpairedVins();
 
+    /// @return a map with one entry per vehicle:
+    /// - the key is the vehicle's VIN;
+    /// - the value is the information that Tesla reports about that vehicle.
     @JsonProperty("vehicle_info")
     Map<String, TelemetryFleetStatusVehicleInfo> vehicleInfoByVin();
 }

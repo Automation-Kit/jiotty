@@ -75,7 +75,7 @@ final class PiiLogGuard extends AbstractAppender {
     /// - at least one digit, unlike a 17-letter word
     /// - at least two letters, unlike the digits-then-`E` tail of `4.1544036666607553E-4`
     ///
-    /// @return whether a word of `text` is a VIN
+    /// @return `true` if a word of `text` is a VIN
     /// @implNote one pass over the words of `text`, testing each word boundary once
     private static boolean containsVin(CharSequence text) {
         int wordStart = 0;

@@ -304,7 +304,7 @@ public interface UserPersistence {
     sealed interface IdentityResolution permits IdentityResolution.Active, IdentityResolution.SoftDeleted, IdentityResolution.Absent {
         /// The resolution of an identity linked to `profile`'s user.
         ///
-        /// @param softDeleted whether that user is soft-deleted
+        /// @param softDeleted `true` if that user is soft-deleted
         static IdentityResolution createLinked(UserProfile profile, boolean softDeleted) {
             return softDeleted ? new SoftDeleted(profile) : new Active(profile);
         }

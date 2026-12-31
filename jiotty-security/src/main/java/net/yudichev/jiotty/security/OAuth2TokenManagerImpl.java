@@ -314,6 +314,10 @@ public class OAuth2TokenManagerImpl extends BaseLifecycleComponent implements OA
         executor.execute("publishAuthState", () -> authState.accept(newAuthState));
     }
 
+    /// @param query must consist of one or more `name=value` pairs, separated by `&`
+    /// @return a map with one entry per distinct parameter name in `query`, in the order in which the names first appear:
+    /// - the key is the URL-decoded name of the parameter;
+    /// - the value is the URL-decoded value of the last parameter with that name.
     public static Map<String, String> splitQuery(String query) {
         var queryValuesByKey = new LinkedHashMap<String, String>();
         for (String pair : query.split("&")) {

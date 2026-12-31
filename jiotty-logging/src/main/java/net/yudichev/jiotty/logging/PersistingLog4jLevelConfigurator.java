@@ -97,6 +97,8 @@ public final class PersistingLog4jLevelConfigurator extends BaseLifecycleCompone
                  loggerName, oldLevel, level, level.name().equals(logLevel) ? "" : "(invalid level specified: " + logLevel + ")");
     }
 
+    // `log` is thread-safe, so a call to `log` needs no static lock.
+    @SuppressWarnings("AccessToStaticFieldLockedOnInstance")
     @Override
     public void resetLoggingLevel(String loggerName) {
         LoggerLevels loggerLevels;
@@ -141,6 +143,9 @@ public final class PersistingLog4jLevelConfigurator extends BaseLifecycleCompone
     @JsonSerialize
     @JsonDeserialize
     interface BaseLoggerLevels {
+        /// @return a map with one entry per logger whose level is stored:
+        /// - the key is the logger's name;
+        /// - the value is the name of the logger's level, such as `DEBUG`.
         @Value.Parameter
         Map<String, String> getLevelsByLoggerName();
     }

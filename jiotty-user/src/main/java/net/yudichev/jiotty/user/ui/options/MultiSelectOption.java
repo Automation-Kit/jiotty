@@ -20,8 +20,8 @@ public abstract class MultiSelectOption extends BaseOption<Set<String>> {
         this(executor, meta, allOptions, true);
     }
 
-    /// @param allOptionsComplete whether `allOptions` lists every available choice; `false` while a progressively-loaded choice list is still being assembled,
-    ///                           telling consumers that an id absent from `allOptions` may reappear
+    /// @param allOptionsComplete `true` if `allOptions` lists every available choice; `false` if more choices are still being loaded. An id that is absent
+    ///                           from `allOptions` may then be added later.
     protected MultiSelectOption(TaskExecutor executor, OptionMeta<Set<String>> meta, ImmutableMap<String, String> allOptions, boolean allOptionsComplete) {
         super(executor, meta);
         checkArgument(allOptions.keySet().stream().noneMatch(id -> id.contains(",")), "Option id cannot include a comma");

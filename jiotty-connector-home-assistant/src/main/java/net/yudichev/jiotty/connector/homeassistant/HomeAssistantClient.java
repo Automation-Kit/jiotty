@@ -68,6 +68,11 @@ public interface HomeAssistantClient {
     }
 
     interface History {
+        /// @param from the start of the history to read; empty for one day before the time of the call
+        /// @param to   the end of the history to read; empty for one day after the start
+        /// @return a future of a map with one entry per entity of `entityIds` that has history between `from` and `to`:
+        /// - the key is the entity's id;
+        /// - the value is the entity's history entries, never empty.
         CompletableFuture<Map<String, List<HAHistoryEntry>>> get(List<String> entityIds, Optional<Instant> from, Optional<Instant> to);
     }
 }

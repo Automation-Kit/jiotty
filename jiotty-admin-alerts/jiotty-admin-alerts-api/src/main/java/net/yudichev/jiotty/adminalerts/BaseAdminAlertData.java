@@ -18,6 +18,9 @@ public interface BaseAdminAlertData {
 
     AdminAlertSeverity severity();
 
+    /// @return a map with one entry per label of the alert, empty by default:
+    /// - the key is the label's name;
+    /// - the value is the label's value.
     @Value.Default
     default Map<String, String> labels() {
         return Map.of();

@@ -23,6 +23,9 @@ public interface BaseAdminAlert {
 
     AdminAlertSeverity severity();
 
+    /// @return a map with one entry per label of the alert:
+    /// - the key is the label's name;
+    /// - the value is the label's value.
     Map<String, String> labels();
 
     Instant firstSeenAt();

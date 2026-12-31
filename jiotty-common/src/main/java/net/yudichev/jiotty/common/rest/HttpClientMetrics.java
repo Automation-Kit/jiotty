@@ -75,7 +75,7 @@ final class HttpClientMetrics {
     ///
     /// @param client    the client whose configuration, dispatcher and connection pool the created client has
     /// @param service   the value of the {@value HttpClientFactory#SERVICE_TAG} tag
-    /// @param streaming whether the client's responses are long-lived streams, so that a call is recorded at the final response's headers
+    /// @param streaming `true` if the client's responses are long-lived streams, so that a call is recorded when the headers of the final response arrive
     public OkHttpClient createRecordingClient(OkHttpClient client, String service, boolean streaming) {
         OkHttpClient.Builder builder = client.newBuilder();
         // Added first, so that a call which a later interceptor retries is recorded once, for the call's final response.

@@ -148,6 +148,12 @@ final class TimeSeriesCacheImpl extends BaseLifecycleComponent implements TimeSe
         return whenStartedAndNotLifecycling(() -> executor.submit(() -> doDeleteOlderThan(cutoffExclusive)));
     }
 
+    /// Reads the cached slots of `stream` in `[fromInclusive, toInclusive]`, and deletes each slot whose stored value cannot be decoded.
+    ///
+    /// @param <T> the type of the stream's values
+    /// @return a future of a map with one entry per slot in that range that the cache holds and can decode:
+    /// - the key is the start of the slot;
+    /// - the value is the slot's cached value, or [Optional#empty()] if the cache records that the slot has no value.
     public <T> CompletableFuture<Map<Instant, Optional<T>>> readRange(TimeSeriesStreamImpl<T> stream, Instant fromInclusive, Instant toInclusive) {
         return whenStartedAndNotLifecycling(() -> executor.submit(() -> doReadRange(stream, fromInclusive, toInclusive)));
     }

@@ -148,7 +148,7 @@ class ApplicationTest {
 
     /// Occupies `executor`'s thread, then fills its two queue slots and submits one task more, which the full queue rejects.
     ///
-    /// @return whether the rejection reports the executor's owner as panicked over it
+    /// @return `true` if [QueueFullException#ownerPanicked()] of the rejection is `true`, which means that the [Application] that owns `executor` has panicked
     private boolean fillQueue(SchedulingExecutor executor) {
         occupy(executor);
         executor.execute("queued", () -> {});

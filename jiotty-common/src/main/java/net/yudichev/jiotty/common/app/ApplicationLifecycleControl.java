@@ -24,7 +24,7 @@ public interface ApplicationLifecycleControl {
 
     void initiateRestart();
 
-    /// @return whether the application restart has been [initiated](#initiateRestart())
+    /// @return `true` if an application restart has been [initiated](#initiateRestart()) and the application has not begun to start again since
     boolean restarting();
 
     /// Panics the application as a full queue on one of its own executors does: its executors' queued tasks are discarded and its [PanicHandler] runs, once

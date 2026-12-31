@@ -427,7 +427,7 @@ final class KrakenGraphQlCalls {
 
     /// The `status` of a device.
     ///
-    /// @param isSuspended  whether the account holder has suspended Octopus' smart control of the device; `null` when the status has no `isSuspended`
+    /// @param isSuspended  `true` if the account holder has suspended Octopus' smart control of the device; `null` when the status has no `isSuspended`
     /// @param currentState Octopus' state of the device, such as `SMART_CONTROL_OFF`; `null` when the status has no `currentState`
     private record DeviceStatus(@Nullable Boolean isSuspended, @Nullable String currentState) {
     }
@@ -483,9 +483,9 @@ final class KrakenGraphQlCalls {
 
     /// The position of a page among the pages of readings.
     ///
-    /// @param hasNextPage     whether a page of readings follows this one
+    /// @param hasNextPage     `true` if a page of readings follows this page
     /// @param endCursor       the cursor of the page's last reading; `null` when the page has no `endCursor`
-    /// @param hasPreviousPage whether a page of readings precedes this one
+    /// @param hasPreviousPage `true` if a page of readings precedes this page
     /// @param startCursor     the cursor of the page's first reading; `null` when the page has no `startCursor`
     private record PageInfo(boolean hasNextPage, @Nullable String endCursor, boolean hasPreviousPage, @Nullable String startCursor) {
     }

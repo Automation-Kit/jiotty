@@ -27,7 +27,11 @@ public interface BaseExpoPushMessage {
     @JsonProperty("body")
     String body();
 
-    /// Opaque payload delivered to the client's notification response listener — used for deep-linking.
+    /// Opaque payload that Expo delivers to the client's notification response listener.
+    ///
+    /// @return a map with one entry per field of the payload:
+    /// - the key is the field's name;
+    /// - the value is the field's value.
     @JsonProperty("data")
     Map<String, String> data();
 

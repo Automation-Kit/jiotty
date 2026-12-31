@@ -718,7 +718,7 @@ public final class FakeUserPersistence implements UserPersistence {
 
         /// Sets [#activityHistoryDisabled()] to `disabled`. Disabling the history deletes the recorded days, as [UserPersistenceImpl] does.
         ///
-        /// @return whether [#activityHistoryDisabled()] changed
+        /// @return `true` if [#activityHistoryDisabled()] changed
         public boolean setActivityHistoryDisabled(boolean disabled) {
             if (activityHistoryDisabled == disabled) {
                 return false;
@@ -730,7 +730,7 @@ public final class FakeUserPersistence implements UserPersistence {
             return true;
         }
 
-        /// @return whether this call changed the attachment held under `name`
+        /// @return `true` if this call changed the attachment held under `name`
         public boolean putAttachment(String name, JsonNode value) {
             return !value.equals(attachmentsByName.put(name, value));
         }

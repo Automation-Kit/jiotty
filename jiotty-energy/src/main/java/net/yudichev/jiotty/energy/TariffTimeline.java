@@ -13,7 +13,7 @@ public record TariffTimeline(List<TariffPeriod> periods) {
         periods = ImmutableList.copyOf(periods);
     }
 
-    /// @return whether any of [#periods] has [TariffPricing#DYNAMIC] pricing
+    /// @return `true` if any of [#periods] has [TariffPricing#DYNAMIC] pricing
     public boolean hasDynamicPricing() {
         for (TariffPeriod period : periods) {
             if (period.pricing().isDynamic()) {

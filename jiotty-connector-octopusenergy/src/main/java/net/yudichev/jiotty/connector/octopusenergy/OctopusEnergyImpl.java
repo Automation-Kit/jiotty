@@ -269,7 +269,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         return AddressCheckOutcome.MATCHES;
     }
 
-    /// @return whether `url` has the scheme, host and port of [#PRODUCTS_URL] and a path that starts with the path of [#PRODUCTS_URL]
+    /// @return `true` if `url` has the scheme, host and port of [#PRODUCTS_URL] and a path that starts with the path of [#PRODUCTS_URL]
     private static boolean underProductListing(HttpUrl url) {
         return url.scheme().equals(PRODUCTS_HTTP_URL.scheme())
                && url.host().equals(PRODUCTS_HTTP_URL.host())
@@ -372,7 +372,7 @@ public class OctopusEnergyImpl extends BaseLifecycleComponent implements Octopus
         });
     }
 
-    /// @return whether Octopus answers `status` to an operation that Octopus has moved: a 410 or a redirection
+    /// @return `true` if `status` is a 410 or a redirection, the statuses that Octopus answers to an operation that Octopus has moved
     private static boolean isMovedStatus(int status) {
         return status == GONE_410 || isRedirection(status);
     }

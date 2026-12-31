@@ -33,9 +33,10 @@ final class SseFrame implements ResponseBody {
     private final ObjectWriter writer;
     private final boolean opensStream;
 
-    /// @param key         what this frame supersedes; `null` for a frame nothing supersedes
+    /// @param key         the key that this frame shares with the unsent earlier frames that it supersedes; `null` for a frame that supersedes no frame and
+    ///                    that no frame supersedes
     /// @param data        the event's payload, which must be immutable: a container thread serialises it after the send has returned
-    /// @param opensStream whether this frame is the first a stream carries
+    /// @param opensStream `true` if this frame is the first frame of a stream
     private SseFrame(String eventName, @Nullable String key, Object data, ObjectWriter writer, boolean opensStream) {
         this.eventName = checkNotNull(eventName, "eventName");
         this.key = key;

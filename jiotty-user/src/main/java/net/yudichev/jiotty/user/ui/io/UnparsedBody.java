@@ -19,7 +19,7 @@ public final class UnparsedBody {
     private @Nullable PooledChunkOutputStream chunks;
 
     /// @param chunks   the body's bytes; `null` for a body that was empty or too large
-    /// @param tooLarge whether the body ran past the most that was read
+    /// @param tooLarge `true` if the body was longer than the `maxBytes` passed to [RequestBodies#receive]
     private UnparsedBody(@Nullable PooledChunkOutputStream chunks, boolean tooLarge) {
         this.chunks = chunks;
         this.tooLarge = tooLarge;

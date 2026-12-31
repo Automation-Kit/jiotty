@@ -272,7 +272,9 @@ public final class Application extends BaseIdempotentCloseable implements String
             });
         }
 
-        /// @return whether the loop starts the components again: a restart was requested and no shutdown has been since
+        /// Clears the request that [#requestRestart()] made. If the result is `true`, also marks the components as starting.
+        ///
+        /// @return `true` if a restart was requested and no shutdown has ever been requested
         boolean restartBegins() {
             return inLock(lock, () -> {
                 boolean restart = restartRequested && !shutdownRequested;

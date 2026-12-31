@@ -9,6 +9,8 @@ public interface LoggingLevelConfigurator {
 
     void resetLoggingLevel(String loggerName);
 
-    /// @return logging levels that were set via this service
+    /// @return a map with one entry per logger whose level was set via this service and has not been reset since:
+    /// - the key is the logger's name;
+    /// - the value is the name of the logger's level, such as `DEBUG`.
     Map<String, String> getLevelsByLoggerName();
 }

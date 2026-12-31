@@ -14,9 +14,11 @@ public interface TimeSeriesStream<T> {
     /// [TimeSeriesCache#defineStream]. A slot that `slotsComputation` omits from its result is absent from this method's result. The cache stores only the
     /// values that `slotsComputation` returned, so later calls compute the omitted slots again.
     ///
-    /// @return a future that completes with a map of `slotStart -> value`, in chronological order, for every slot in `[fromInclusive, toInclusive]` that
-    ///         has a value. Both ends are inclusive. A slot has a value when the cache holds a value for the slot, or when `slotsComputation` returned a
-    ///         value for the slot.
+    /// @return a future of a map with one entry per slot in `[fromInclusive, toInclusive]` that has a value, in chronological order:
+    /// - the key is the start of the slot;
+    /// - the value is the slot's value.
+    ///
+    /// A slot has a value when the cache holds a value for the slot, or when `slotsComputation` returned a value for the slot.
     /// @throws IllegalArgumentException if `fromInclusive` or `toInclusive` is not on a multiple of the configured resolution's step (including sub-second
     /// precision), or if `fromInclusive` is after `toInclusive`
     /// @implSpec Implementations MUST enforce the slot-alignment precondition on every call so off-grain rows can never be written into the cache.

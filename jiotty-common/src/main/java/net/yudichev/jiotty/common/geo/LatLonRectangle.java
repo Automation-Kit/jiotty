@@ -11,7 +11,7 @@ public record LatLonRectangle(double minLat, double maxLat, double minLon, doubl
                && another.minLon <= maxLon;
     }
 
-    /// @return whether `point` lies within these bounds, the edges counting as inside
+    /// @return `true` if `point` lies within these bounds, the edges counting as inside
     public boolean contains(LatLon point) {
         return point.lat() >= minLat
                && point.lat() <= maxLat

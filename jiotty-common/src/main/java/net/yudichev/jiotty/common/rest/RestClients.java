@@ -85,8 +85,9 @@ public final class RestClients {
     /// Makes the call as [#call(Call, TypeToken, int)] does.
     ///
     /// @param <T>                                the type of the call's value
-    /// @param attemptParsingUnsuccessfulResponse whether the body of an unsuccessful response is parsed as `responseType` too. A response with status
-    ///                                           {@value HttpStatuses#UNAUTHORIZED_401} always fails the returned future with an [HttpResponseException].
+    /// @param attemptParsingUnsuccessfulResponse `true` if the body of an unsuccessful response is parsed as `responseType`, as the body of a successful
+    ///                                           response is. A response with status {@value HttpStatuses#UNAUTHORIZED_401} always fails the returned
+    ///                                           future with an [HttpResponseException].
     public static <T> CompletableFuture<T> call(Call theCall, TypeToken<? extends T> responseType, int retryCount, boolean attemptParsingUnsuccessfulResponse) {
         return call(theCall, responseType, retryCount, attemptParsingUnsuccessfulResponse, ResponseBodyLogging.WITHHELD, null);
     }
@@ -416,7 +417,7 @@ public final class RestClients {
     ///
     /// @param <T>                     the type of the call's value
     /// @param parser                  turns the body into the call's value
-    /// @param acceptsNoContent        whether a {@value HttpStatuses#NO_CONTENT_204} completes the call with `null` rather than failing it
+    /// @param acceptsNoContent        `true` if a {@value HttpStatuses#NO_CONTENT_204} completes the call with `null`; `false` if it fails the call
     /// @param expectedBodyDescription names what the body was expected to hold, for the failure a {@value HttpStatuses#NO_CONTENT_204} otherwise causes
     private record ResponseReader<T>(Function<String, ? extends T> parser, boolean acceptsNoContent, Object expectedBodyDescription) {
         private ResponseReader {

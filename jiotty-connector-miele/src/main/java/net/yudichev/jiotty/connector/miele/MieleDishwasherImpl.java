@@ -430,7 +430,7 @@ public final class MieleDishwasherImpl extends BaseLifecycleComponent implements
             }
         }
 
-        /// @return whether `subscription` was the last subscription
+        /// @return `true` if no subscription remains
         boolean removeSubscription(Subscription subscription) {
             subscriptions.remove(subscription);
             return subscriptions.isEmpty();

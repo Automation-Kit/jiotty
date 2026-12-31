@@ -66,9 +66,13 @@ public interface EnergyProviderService extends EnergyPriceService {
     ///         [TariffUnitPrices.NotPublished] when the tariff's rates cannot be read
     CompletableFuture<TariffUnitPrices> queryUnitPrices(String productCode, String tariffCode, Instant from, Instant to);
 
-    /// Returns the daily standing charges for the given tariff over `[from, to]`, keyed by day start in chronological order. Each day maps to the charge whose
-    /// validity window covers it; days with no published charge are absent. Where Octopus prices the tariff per payment method, the direct-debit charge is
-    /// returned. A day that starts after now and falls under a charge with no end date is absent too.
+    /// Reads the daily standing charges for the given tariff over `[from, to]`.
+    ///
+    /// @return a future of a map in chronological order. The map has one entry per day that has a published charge, except a day that starts after now and
+    ///         falls under a charge with no end date:
+    /// - the key is the start of the day;
+    /// - the value is the [StandingCharge] whose validity window covers the day. Where Octopus prices the tariff per payment method, the value is the
+    ///   direct-debit charge.
     CompletableFuture<ImmutableMap<Instant, StandingCharge>> queryStandingCharges(String productCode, String tariffCode, Instant from, Instant to);
 
     /// Returns the products the provider lists as available at `availableAt`.

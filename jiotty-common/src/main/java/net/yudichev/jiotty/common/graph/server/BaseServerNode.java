@@ -57,8 +57,8 @@ public abstract class BaseServerNode extends BaseNode implements ServerNode {
     /// - each wave in which a parent reports a change;
     /// - each wave that follows a call of [#triggerInNewWave] or [#triggerMeAndParentsInNewWave] for this node.
     ///
-    /// @return whether this node's externally visible state, the values that its children can read, changed; `true` makes the graph call [Node#wave()]
-    ///         on this node's children in the same wave
+    /// @return `true` if any value that this node's children can read has changed, in which case the graph calls [Node#wave()] on the children in the same
+    ///         wave
     protected abstract boolean doWave();
 
     protected void triggerMeAndParentsInNewWave(String triggeredBy) {

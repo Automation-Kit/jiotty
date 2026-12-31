@@ -10,8 +10,7 @@ public interface Node extends Closeable {
     /// - each wave in which a parent reports a change;
     /// - each wave that follows a call of [NodeContext#triggerInNextWave()] or [NodeContext#triggerMeAndParentsInNextWave()] for this node.
     ///
-    /// @return whether this node's externally visible state, the values that its children can read, changed; `true` makes the graph call this method on
-    ///         this node's children in the same wave
+    /// @return `true` if any value that this node's children can read has changed, in which case the graph calls this method on the children in the same wave
     boolean wave();
 
     default void afterWave() {

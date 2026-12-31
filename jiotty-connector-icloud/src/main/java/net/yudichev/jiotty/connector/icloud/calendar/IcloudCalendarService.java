@@ -178,7 +178,7 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
         return submitWhileStarted(retrieval -> retrievalQueue.submit(retrieval), () -> retrieve(authenticationRetry));
     }
 
-    /// @param authenticationRetry whether the retrieval is a [#retryAuthentication()]
+    /// @param authenticationRetry `true` if [#retryAuthentication()] submitted the retrieval
     private CompletableFuture<RetrievalOutcome> retrieve(boolean authenticationRetry) {
         if (suspensionCause != null && !authenticationRetry) {
             return completedFuture(createSuspendedOutcome());
@@ -237,13 +237,13 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
     }
 
     /// Passes a rejection of the credentials to [#onRejection]. For any other failure, publishes an [AuthState.TransientFailure] when either of these holds:
-    /// - the failed retrieval is a [#retryAuthentication()];
+    /// - [#retryAuthentication()] submitted the failed retrieval;
     /// - the failure carries an HTTP status and this service is not suspended.
     ///
     /// @return what the retrieval fails with, which is:
     ///
     /// - for a rejection, the [CalendarAuthorisationException] that [#onRejection] returns;
-    /// - for any other failure of a retrieval that is not a [#retryAuthentication()], while this service is suspended, the
+    /// - for any other failure while this service is suspended, unless [#retryAuthentication()] submitted the retrieval, the
     ///   [CalendarAuthorisationException] of the rejection that suspended this service;
     /// - otherwise `failure`, wrapped in a [RuntimeException]
     private RetrievalOutcome.Failed onRetrievalFailure(Throwable failure, boolean authenticationRetry, int endedSuspensionCountWhenSent) {
@@ -265,7 +265,7 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
         return new AuthState.TransientFailure("HTTP " + httpFailure.statusCode());
     }
 
-    /// @return what a retrieval other than a [#retryAuthentication()] fails with while this service is suspended
+    /// @return the failure of a retrieval while this service is suspended, unless [#retryAuthentication()] submitted the retrieval
     private RetrievalOutcome.Failed createSuspendedOutcome() {
         assert suspensionCause != null : "only called while suspended";
         return new RetrievalOutcome.Failed(createAuthorisationException(suspensionCause));
@@ -308,14 +308,14 @@ public class IcloudCalendarService extends BaseLifecycleComponent implements Cal
     }
 
     /// @param httpFailure the HTTP failure to classify, or `null` for a failure that carries no HTTP status, which is never a rejection
-    /// @return whether the server rejected the credentials
+    /// @return `true` if the server rejected the credentials
     private static boolean isRejection(@Nullable HttpResponseException httpFailure) {
         return httpFailure != null && httpFailure.statusCode() == UNAUTHORIZED_401;
     }
 
-    /// Suspends this service and publishes the rejection when the rejected request is either of:
-    /// - a [#retryAuthentication()];
-    /// - a request rejected while this service is not suspended, when no suspension has ended since the request was sent.
+    /// Suspends this service and publishes the rejection in either of these cases:
+    /// - [#retryAuthentication()] submitted the retrieval whose request was rejected;
+    /// - this service is not suspended, and no suspension has ended since the rejected request was sent.
     ///
     /// @param endedSuspensionCountWhenSent how many suspensions had ended when the rejected request was sent
     /// @return what the rejected request fails with

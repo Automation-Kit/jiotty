@@ -11,8 +11,8 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 
-/// Full payload from `/products/{code}/`. The tariff maps are keyed first by region (Octopus uses an underscore-prefixed letter, e.g. `_A`) and then by payment
-/// method ({@value OctopusEnergy#DIRECT_DEBIT_MONTHLY_PAYMENT_METHOD}, `direct_debit_quarterly`, `non_direct_debit`, `varying`).
+/// Full payload from `/products/{code}/`. Octopus' payment methods are {@value OctopusEnergy#DIRECT_DEBIT_MONTHLY_PAYMENT_METHOD}, `direct_debit_quarterly`,
+/// `non_direct_debit` and `varying`.
 @Immutable
 @PublicImmutablesStyle
 @JsonDeserialize
@@ -49,16 +49,29 @@ interface BaseProductDetails {
         return false;
     }
 
+    /// Tariffs for a meter with a single register.
+    ///
+    /// @return a map with one entry per region:
+    /// - the key is the region, an underscore followed by a letter, such as `_A`;
+    /// - the value is a map from the payment method to the [TariffVariant] for that region and payment method.
     @JsonProperty("single_register_electricity_tariffs")
     Map<String, Map<String, TariffVariant>> singleRegisterElectricityTariffs();
 
     /// Tariffs for a meter with separate day and night registers (Economy 7); their unit rates come from [OctopusRegionService#getDayUnitRates] and
     /// [OctopusRegionService#getNightUnitRates].
+    ///
+    /// @return a map with one entry per region:
+    /// - the key is the region, an underscore followed by a letter, such as `_A`;
+    /// - the value is a map from the payment method to the [TariffVariant] for that region and payment method.
     @JsonProperty("dual_register_electricity_tariffs")
     Map<String, Map<String, TariffVariant>> dualRegisterElectricityTariffs();
 
     /// Tariffs with day, night and EV-device rates on a single meter, as on the Intelligent Octopus Go `IOG-SMB-` products; their unit rates come from
     /// [OctopusRegionService#getDayUnitRates] and [OctopusRegionService#getNightUnitRates], never from [OctopusRegionService#getStandardUnitRates].
+    ///
+    /// @return a map with one entry per region:
+    /// - the key is the region, an underscore followed by a letter, such as `_A`;
+    /// - the value is a map from the payment method to the [TariffVariant] for that region and payment method.
     @JsonProperty("four_rate_ev_electricity_tariffs")
     Map<String, Map<String, TariffVariant>> fourRateEvElectricityTariffs();
 }

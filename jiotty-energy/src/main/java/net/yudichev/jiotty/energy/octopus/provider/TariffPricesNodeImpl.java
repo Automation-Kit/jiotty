@@ -8,6 +8,7 @@ import net.yudichev.jiotty.common.lang.BaseIdempotentCloseable;
 import net.yudichev.jiotty.common.lang.Closeable;
 import net.yudichev.jiotty.common.lang.StringFormattable;
 import net.yudichev.jiotty.energy.PriceResult;
+import net.yudichev.jiotty.energy.TariffPricing;
 import net.yudichev.jiotty.energy.octopus.OctopusTariffPriceService;
 import net.yudichev.jiotty.energy.octopus.TariffPriceSource;
 import net.yudichev.jiotty.energy.octopus.provider.AgreementPrices.TariffPriceState;
@@ -122,7 +123,7 @@ final class TariffPricesNodeImpl extends BaseServerNode implements TariffPricesN
 
         /// Applies the result and the next refresh time that the service has delivered since the last wave.
         ///
-        /// @param dynamic whether the prices of the tariff are dynamic
+        /// @param dynamic `true` if the tariff's pricing is [TariffPricing#DYNAMIC]
         /// @return the price state of the tariff with every delivery applied
         public TariffPriceState applyDeliveries(boolean dynamic) {
             if (pendingResult != null) {

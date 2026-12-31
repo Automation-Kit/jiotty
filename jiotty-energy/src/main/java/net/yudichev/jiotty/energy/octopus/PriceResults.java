@@ -13,7 +13,7 @@ public final class PriceResults {
     }
 
     /// @param currentResult the published result, `null` before the first one
-    /// @return whether `result` equals `currentResult`, or both are [Failure.PriceRetrievalError]s whose causes have the same
+    /// @return `true` if `result` equals `currentResult`, or both are [Failure.PriceRetrievalError]s whose causes have the same
     ///         [HumanReadableExceptionMessage#humanReadableMessage(Throwable)]. Two such errors are not equal otherwise, since their causes compare by
     ///         identity.
     public static boolean isUnchanged(PriceResult result, @Nullable PriceResult currentResult) {

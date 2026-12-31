@@ -14,9 +14,13 @@ import static com.google.common.base.Preconditions.checkNotNull;
 /// The data that [UserPersistence] stores for a user in addition to the user's profile.
 ///
 /// @param userId                  internal user id
-/// @param activityDaysByKind      the UTC days recorded by [UserPersistence#recordActivity], keyed by the kind of activity recorded with each day
-/// @param activityHistoryDisabled whether [UserPersistence#setActivityHistoryDisabled] has switched the recording of activity days off
-/// @param attachmentsByName       the JSON value of each attachment stored by [UserPersistence#putAttachment], keyed by the attachment's name
+/// @param activityDaysByKind      the days on which the user was active:
+/// - the key is the kind of activity;
+/// - the values are the UTC days recorded for that kind.
+/// @param activityHistoryDisabled `true` if the recording of the user's activity days is switched off
+/// @param attachmentsByName       the attachments stored for the user:
+/// - the key is the attachment's name;
+/// - the value is the attachment's JSON value.
 public record UserRecord(String userId,
                          SetMultimap<String, LocalDate> activityDaysByKind,
                          boolean activityHistoryDisabled,

@@ -44,7 +44,7 @@ final class KrakenGraphQlException extends RuntimeException {
         return errorCode;
     }
 
-    /// @return whether Octopus rejected the token that authenticated the request
+    /// @return `true` if Octopus rejected the token that authenticated the request
     public boolean isTokenRejection() {
         return TOKEN_REJECTION_ERROR_CODES.contains(errorCode);
     }
