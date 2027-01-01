@@ -49,4 +49,12 @@ public interface BaseExpoPushMessage {
     /// an omitted value as 0: the message is discarded unless the device is reachable at send time.
     @JsonProperty("ttl")
     OptionalInt ttlSeconds();
+
+    /// iOS-only. The same setting on Android is the importance of the notification channel referenced by [#channelId()].
+    @JsonProperty("interruptionLevel")
+    Optional<ExpoPushInterruptionLevel> interruptionLevel();
+
+    /// Expo treats an omitted value as [ExpoPushPriority#DEFAULT].
+    @JsonProperty("priority")
+    Optional<ExpoPushPriority> priority();
 }

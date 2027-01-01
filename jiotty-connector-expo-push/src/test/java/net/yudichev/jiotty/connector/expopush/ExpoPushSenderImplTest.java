@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -115,8 +116,44 @@ class ExpoPushSenderImplTest {
         assertThat(message.get("data").get("category").asText()).isEqualTo("PLUG_IN");
         assertThat(message.get("channelId").asText()).isEqualTo("default");
         assertThat(message.get("ttl").asInt()).isEqualTo(3600);
+        assertThat(message.has("interruptionLevel")).isFalse();
+        assertThat(message.has("priority")).isFalse();
 
         verifyNoInteractions(listener);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ACTIVE, active",
+            "CRITICAL, critical",
+            "PASSIVE, passive",
+            "TIME_SENSITIVE, time-sensitive"
+    })
+    void send_postsInterruptionLevelAsExpoSpellsIt(ExpoPushInterruptionLevel interruptionLevel, String expectedValue) {
+        JsonNode message = sendAndCapture(messageFor(TOKEN_A).withInterruptionLevel(interruptionLevel));
+
+        assertThat(message.get("interruptionLevel").asText()).isEqualTo(expectedValue);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "DEFAULT, default",
+            "NORMAL, normal",
+            "HIGH, high"
+    })
+    void send_postsPriorityAsExpoSpellsIt(ExpoPushPriority priority, String expectedValue) {
+        JsonNode message = sendAndCapture(messageFor(TOKEN_A).withPriority(priority));
+
+        assertThat(message.get("priority").asText()).isEqualTo(expectedValue);
+    }
+
+    private JsonNode sendAndCapture(ExpoPushMessage message) {
+        startSender(Optional.empty());
+        cannedResponses.add(CompletableFuture.completedFuture(okSendResponse(List.of("rcpt-1"))));
+
+        assertThat(sendAndTick(message)).succeedsWithin(NO_WAIT);
+
+        return Json.parse(capturedRequests.getFirst().body(), JsonNode.class).get(0);
     }
 
     @Test
